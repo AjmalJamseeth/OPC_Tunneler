@@ -1,0 +1,14 @@
+build/
+out/
+dist/
+testfiles/
+*.user
+*.suo
+.vs/
+CMakeUserPresets.json
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.log
