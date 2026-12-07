@@ -62,3 +62,12 @@ No file, comment, string, test fixture or document in this repository may refer 
 
 - Repository: `D:\Dev\OPC_Tunneler`, GitHub `AjmalJamseeth/OPC_Tunneler` (private).
 - Tools found: Visual Studio 2026 Build Tools (MSVC 14.52 and 14.16, CMake, vcpkg), Windows SDK 10 / 8.1 / 8.0, Git. Verify versions in WP-0.1 and record them in `docs/adr/`.
+
+## Continuous run
+
+When the owner starts a session with "start" or "continue", keep working without waiting for him:
+1. Finish the current sub-task, commit, push, update "Current position", then go straight on to the next sub-task and the next work package in the sequence of Part 3, 5.4.
+2. Do not stop to ask for confirmation between sub-tasks or work packages, and do not stop to summarise.
+3. When a step needs the owner (a lab run on a legacy system, a licence or cost decision, a test-lab machine he must provide, anything in "What must wait for the owner"), write it under "Owner actions open" in `docs/PROGRESS.md` with exactly what he must do, then continue with the next step that does not depend on it.
+4. Stop only when every remaining step is blocked on the owner, or when a gate (G-0 to G-6) cannot be passed without him. Before stopping, make sure `docs/PROGRESS.md` states plainly: what was finished, what is blocked and why, and the exact next action.
+5. If the session is cut off, the next session resumes from "Current position" (see Resume-safe working).
