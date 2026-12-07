@@ -1,0 +1,134 @@
+# Imported functions of the legacy trial program (v141, x86), WP-0.2
+# Generated with dumpbin /IMPORTS from build/legacy (Release). Every one of these
+# must exist on the oldest target; the lab run on Server 2008 SP2 proves it.
+
+
+WINTRUST.dll
+  WinVerifyTrust
+
+bcrypt.dll
+  BCryptGenRandom
+
+WS2_32.dll
+  getaddrinfo
+  freeaddrinfo
+  inet_pton
+
+KERNEL32.dll
+  DeleteTimerQueueTimer
+  SetEndOfFile
+  WriteConsoleW
+  DecodePointer
+  HeapReAlloc
+  HeapSize
+  CreateFileW
+  GetProcessHeap
+  GetStringTypeW
+  SetStdHandle
+  SetEnvironmentVariableW
+  FreeEnvironmentStringsW
+  GetEnvironmentStringsW
+  GetCPInfo
+  GetOEMCP
+  GetACP
+  IsValidCodePage
+  FindFirstFileExW
+  DeleteFileW
+  ReadConsoleW
+  SetFilePointerEx
+  GetFileSizeEx
+  GetConsoleMode
+  GetConsoleOutputCP
+  FlushFileBuffers
+  GetFileType
+  GetModuleFileNameW
+  GetModuleHandleW
+  GetProcAddress
+  FindClose
+  FindNextFileW
+  GetLastError
+  MultiByteToWideChar
+  WideCharToMultiByte
+  Sleep
+  GetSystemTimeAsFileTime
+  MoveFileExA
+  CloseHandle
+  DuplicateHandle
+  WaitForSingleObjectEx
+  GetCurrentProcess
+  SwitchToThread
+  GetCurrentThread
+  GetCurrentThreadId
+  GetExitCodeThread
+  QueryPerformanceCounter
+  QueryPerformanceFrequency
+  EnterCriticalSection
+  LeaveCriticalSection
+  TryEnterCriticalSection
+  DeleteCriticalSection
+  SetLastError
+  InitializeCriticalSectionAndSpinCount
+  CreateEventW
+  TlsAlloc
+  TlsGetValue
+  TlsSetValue
+  TlsFree
+  GetTickCount
+  UnhandledExceptionFilter
+  SetUnhandledExceptionFilter
+  TerminateProcess
+  IsProcessorFeaturePresent
+  GetCurrentProcessId
+  InitializeSListHead
+  IsDebuggerPresent
+  GetStartupInfoW
+  CreateTimerQueue
+  SetEvent
+  SignalObjectAndWait
+  CreateThread
+  SetThreadPriority
+  GetThreadPriority
+  GetLogicalProcessorInformation
+  CreateTimerQueueTimer
+  ChangeTimerQueueTimer
+  GetNumaHighestNodeNumber
+  GetProcessAffinityMask
+  SetThreadAffinityMask
+  RegisterWaitForSingleObject
+  UnregisterWait
+  EncodePointer
+  GetThreadTimes
+  FreeLibrary
+  FreeLibraryAndExitThread
+  GetModuleHandleA
+  LoadLibraryExW
+  GetVersionExW
+  VirtualAlloc
+  VirtualProtect
+  VirtualFree
+  ReleaseSemaphore
+  InterlockedPopEntrySList
+  InterlockedPushEntrySList
+  InterlockedFlushSList
+  QueryDepthSList
+  UnregisterWaitEx
+  LoadLibraryW
+  RaiseException
+  RtlUnwind
+  ExitProcess
+  GetModuleHandleExW
+  ReadFile
+  ExitThread
+  GetStdHandle
+  WriteFile
+  GetCommandLineA
+  GetCommandLineW
+  HeapAlloc
+  HeapFree
+  FlsAlloc
+  FlsGetValue
+  FlsSetValue
+  FlsFree
+  InitializeCriticalSectionEx
+  CompareStringW
+  LCMapStringW

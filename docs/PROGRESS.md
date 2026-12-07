@@ -2,10 +2,10 @@
 
 ## Current position
 
-- **Last finished:** WP-0.2 sub-task 5 (trial program; `build.cmd full`: 21 of 21 tests pass in legacy, modern and AddressSanitizer builds; static analysis clean), 7 December 2026.
+- **Last finished:** WP-0.2 sub-task 6 (lab kit with test signing; dry run on the build laptop: all results as expected; legacy server and modern client connect with TLS 1.2 as two processes), 7 December 2026.
 - **In progress:** WP-0.2 — TLS library and legacy tool-chain trial. Brief: `docs/wp/WP-0.2.md`.
 - **Branch:** `wp/0.2-tls-trial`.
-- **Next action:** WP-0.2 sub-task 6 (lab kit, test signing).
+- **Next action:** WP-0.2 sub-task 7 (decision records, owner actions, merge).
 
 WP-0.2 sub-tasks:
 
@@ -14,7 +14,7 @@ WP-0.2 sub-tasks:
 - [x] 3. Build the library in both variants with the cipher policy
 - [x] 4. Tests first for the trial program
 - [x] 5. Trial program; tests pass in both variants
-- [ ] 6. Lab kit; code-signing test script
+- [x] 6. Lab kit; code-signing test script
 - [ ] 7. Decision records (provisional); owner actions; merge
 
 ## Gate status
