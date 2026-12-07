@@ -60,3 +60,7 @@ Cipher policy (Part 2, 5.9): TLS 1.2 minimum; ECDHE-ECDSA with AES-GCM or ChaCha
 5. Trial program; tests pass in both variants.
 6. Lab kit for the target systems; code-signing test script with a self-signed test certificate.
 7. Decision records (TLS library, legacy tool-chain and minimum, signing), each *provisional* until the lab results arrive; owner actions written; merge.
+
+## Status (7 December 2026)
+
+Sub-tasks 1–7 done. Open: the lab run on the legacy systems and the owner's agreement to the legacy minimum. When the reports arrive: read them, complete ADR-0005 to ADR-0007 (change *provisional* to *accepted* or record the failure), tick WP-0.2 in `docs/PROGRESS.md`.
