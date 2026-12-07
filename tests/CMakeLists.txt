@@ -16,6 +16,12 @@ foreach(t
     unit.version
     unit.version_semver_parser)
   add_test(NAME ${t} COMMAND spancom_unit_tests ${t})
+  if(SPANCOM_ASAN)
+    # The AddressSanitizer run-time DLL lives beside the compiler.
+    get_filename_component(_cl_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    set_tests_properties(${t} PROPERTIES
+      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_cl_dir}")
+  endif()
 endforeach()
 
 # PE checks on every shipped executable (PLT-004, legacy sub-system version).

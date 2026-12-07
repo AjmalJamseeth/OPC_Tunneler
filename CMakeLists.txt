@@ -1,6 +1,6 @@
 # SpanCOM OPC Tunneler — one CMake project, two builds (Part 2, 6.3; Part 3, 5.2).
 # Use the presets in CMakePresets.json; build.cmd builds and tests both.
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.22)
 
 project(SpanComOpcTunneler
   VERSION 0.1.0

@@ -63,7 +63,11 @@ endif()
 
 if(SPANCOM_ANALYZE)
   # Static analysis; with /WX its warnings are errors.
-  target_compile_options(spancom_build_flags INTERFACE /analyze /analyze:external-)
+  target_compile_options(spancom_build_flags INTERFACE /analyze)
+  if(MSVC_VERSION GREATER_EQUAL 1920)
+    # Not known to v141: do not analyse system headers.
+    target_compile_options(spancom_build_flags INTERFACE /analyze:external-)
+  endif()
 endif()
 
 if(SPANCOM_ASAN)
