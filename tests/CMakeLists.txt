@@ -16,13 +16,25 @@ foreach(t
     unit.version
     unit.version_semver_parser)
   add_test(NAME ${t} COMMAND spancom_unit_tests ${t})
-  if(SPANCOM_ASAN)
-    # The AddressSanitizer run-time DLL lives beside the compiler.
-    get_filename_component(_cl_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    set_tests_properties(${t} PROPERTIES
-      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_cl_dir}")
-  endif()
 endforeach()
+
+# Settings for every test of a directory: a time limit, so that a hung test
+# fails instead of blocking the run; and, in the AddressSanitizer build, the
+# path to its run-time DLL (without it Windows shows a "DLL not found" dialog
+# and the test waits for ever).
+function(spancom_test_defaults dir)
+  get_property(_tests DIRECTORY ${dir} PROPERTY TESTS)
+  foreach(_t IN LISTS _tests)
+    set_tests_properties(${_t} PROPERTIES TIMEOUT 120)
+    if(SPANCOM_ASAN)
+      get_filename_component(_cl_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+      set_tests_properties(${_t} PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_cl_dir}")
+    endif()
+  endforeach()
+endfunction()
+
+add_subdirectory(tls)
 
 # PE checks on every shipped executable (PLT-004, legacy sub-system version).
 # The newest host-x64 dumpbin is used for both variants: the v141 host tools
@@ -35,7 +47,7 @@ list(GET _dumpbins 0 _dumpbin_newest)
 find_program(SPANCOM_DUMPBIN dumpbin HINTS "${_dumpbin_newest}/.." REQUIRED NO_DEFAULT_PATH)
 
 get_property(_shipped GLOBAL PROPERTY SPANCOM_SHIPPED_TARGETS)
-foreach(exe_target IN LISTS _shipped ITEMS spancom_unit_tests)
+foreach(exe_target IN LISTS _shipped ITEMS spancom_unit_tests spancom_tlstrial)
   add_test(NAME pe.no_crt_imports.${exe_target}
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:${exe_target}>
@@ -64,3 +76,5 @@ add_test(NAME pe.selftest_detects_dynamic_crt
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_pe.cmake)
 set_tests_properties(pe.selftest_detects_dynamic_crt PROPERTIES
   PASS_REGULAR_EXPRESSION "Run-time DLL imported")
+
+spancom_test_defaults(${CMAKE_CURRENT_SOURCE_DIR})
