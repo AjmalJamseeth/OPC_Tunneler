@@ -42,6 +42,7 @@ esults\` (or paste them to the next session).
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 0.3 | Done | 7 Dec 2026 | Templates for briefs and decision records; `docs/README.md` index |
 | 0.6 | Note written; owner decision open | 7 Dec 2026 | `docs/legal/WP-0.6-licence-note.md`: findings on the OPC Foundation terms, recommendation "require, do not carry" (provisional) |
 | 0.5 | Desk part done; lab run open | 7 Dec 2026 | COM trial: activation, call, callback from a server thread, server exit; 25/25 tests both builds; service mode built, needs administrator run. ADR-0008 provisional |
 | 0.2 | Desk part done; lab run open | 7 Dec 2026 | Mbed TLS 4.1.2 vendored; trial program; 21/21 tests in legacy, modern, ASan builds; lab kit ready. ADR-0005, 0006, 0007 provisional |
