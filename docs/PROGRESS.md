@@ -2,18 +2,22 @@
 
 ## Current position
 
-- **Last finished:** WP-0.5 desk part merged to `main`, 7 December 2026. The COM hosting model works on the build laptop: COM starts our program, the client calls it, the program calls back from its own thread (25 of 25 tests pass in both builds). The service variant is built; running it needs administrator rights (owner). ADR-0008 *provisional*. WP-0.2 desk part was merged earlier.
-- WP-0.6 licence note written (`docs/legal/WP-0.6-licence-note.md`); the decision is yours.
-- **Waiting for the owner:** one lab visit with the Phase 0 lab kit covers both WP-0.2 and WP-0.5 (see "Owner actions open").
-- **In progress:** none.
+**Continuous run stopped on 7 December 2026: every remaining step is blocked on the owner (gate G-0).**
+
+- **Finished:** WP-0.1 (two builds, one command `build.cmd`), WP-0.3 (templates). Desk parts of WP-0.2 (TLS library Mbed TLS 4.1.2 and legacy tool-chain trial) and WP-0.5 (COM service-hosting trial). WP-0.6 licence note. All merged to `main`. Last full run (`build.cmd full`): 25 of 25 tests pass in the legacy, modern and AddressSanitizer builds; static analysis clean in both builds.
+- **Blocked, and why:**
+  - WP-0.2 and WP-0.5 need the **lab run on the legacy systems** (only you have the machines; the COM service test needs administrator rights).
+  - WP-0.6 needs your **licence decision** (OPC Foundation terms; Mbed TLS licence option).
+  - Gate G-0 also needs you to **agree the legacy minimum** (ADR-0006).
+  - WP-0.4 (test lab) needs your virtual machines; no other package may start before G-0 (Part 3, 5.4).
+- **Exact next action (you):** the first two items under "Owner actions open" — the Phase 0 lab run and the WP-0.6 licence decision. Then start a session with "continue": it reads the results, closes WP-0.2, 0.5, 0.6 and gate G-0, and starts WP-1.1.
 - **Branch:** main.
-- **Next action:** WP-0.3 (work-package and decision-record templates), then stop: gate G-0 needs the owner.
 
 ## Gate status
 
 | Gate | Condition | State |
 |---|---|---|
-| G-0 | WP-0.2, 0.5, 0.6 decided | Open |
+| G-0 | WP-0.2, 0.5, 0.6 decided | Open — desk work done; waiting for the owner's lab run and licence decision |
 | G-1 | Protocol suite, 24 h fuzz, review 1.9 | Open |
 | G-2 | First client read through the tunnel on oldest and newest systems | Open |
 | G-3 | Equality run TC-315, review 2.13 | Open |
@@ -35,7 +39,7 @@ esults\` (or paste them to the next session).
 - **Check the first CI run.** On GitHub, open the repository, tab "Actions", workflow "build", the run for the WP-0.1 merge. Green means both builds passed on a clean GitHub machine. If the legacy step fails with a message about the v141 tool-set, tell the next session (ADR-0004, "Open").
 - **Executable names (no action unless you object).** The programs are now called `spancom.exe`, `spancom-cfg.exe`, `spancom-com32.exe` (ADR-0003). Say if you want other names before the installer is built.
 
-- Test lab virtual machines: Server 2008 SP2, 2008 R2, 2012, 2012 R2 (and XP SP3 / Server 2003 SP2 for the stretch trial), a simulation OPC server, at least three OPC clients (WP-0.4, VR-5, VR-6).
+- Test lab virtual machines (WP-0.4; VMware Player is on the build laptop, if that is what you use): Server 2008 SP2, 2008 R2, 2012, 2012 R2 (and XP SP3 / Server 2003 SP2 for the stretch trial), a simulation OPC server, at least three OPC clients (WP-0.4, VR-5, VR-6).
 - OPC Foundation specifications DA 2.05a and 3.0 to hand before WP-2.2 (VR-1).
 
 ## Work package log
