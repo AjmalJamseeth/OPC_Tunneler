@@ -2,19 +2,11 @@
 
 ## Current position
 
-- **Last finished:** WP-0.5 sub-task 3 (COM trial, per-user mode: activation, call, callback from a server thread, server exit after release; 25 of 25 tests pass in both builds), 7 December 2026. WP-0.2 desk part merged; its lab run waits for the owner.
-- **Waiting for the owner:** the WP-0.2 lab run on the legacy systems (see "Owner actions open"). WP-0.2 is not closed until then.
-- **In progress:** WP-0.5 — COM local server hosted by a service, run-time registration, callback. Brief: `docs/wp/WP-0.5.md`.
-- **Branch:** `wp/0.5-com-trial`.
-- **Next action:** WP-0.5 sub-task 4 (service mode, lab instructions).
-
-WP-0.5 sub-tasks:
-
-- [x] 1. Brief and progress entry
-- [x] 2. Tests first
-- [x] 3. Trial program, per-user mode; tests pass in both builds
-- [ ] 4. Service mode; lab instructions; owner action
-- [ ] 5. Decision record (provisional); merge
+- **Last finished:** WP-0.5 desk part merged to `main`, 7 December 2026. The COM hosting model works on the build laptop: COM starts our program, the client calls it, the program calls back from its own thread (25 of 25 tests pass in both builds). The service variant is built; running it needs administrator rights (owner). ADR-0008 *provisional*. WP-0.2 desk part was merged earlier.
+- **Waiting for the owner:** one lab visit with the Phase 0 lab kit covers both WP-0.2 and WP-0.5 (see "Owner actions open").
+- **In progress:** none.
+- **Branch:** main.
+- **Next action:** WP-0.6 (licence note: OPC Foundation terms and third-party register) and WP-0.3 (templates), then stop: gate G-0 needs the owner.
 
 ## Gate status
 
@@ -28,10 +20,10 @@ WP-0.5 sub-tasks:
 
 ## Owner actions open
 
-- **WP-0.2 lab run on the legacy systems (needed to pass gate G-0; about 30 minutes in total).**
+- **Phase 0 lab run on the legacy systems — WP-0.2 and WP-0.5 together (needed to pass gate G-0; about 30 minutes in total).**
   1. On the build laptop, in `D:\Dev\OPC_Tunneler`: run `build.cmd`, then `tests\lab\wp-0.2\make-kit.cmd`. The kit appears in `dist\wp02-lab-kit`.
   2. Copy that folder to each test machine (Server 2008 SP2, 2008 R2, 2012, 2012 R2; XP SP3 / 2003 SP2 too if you have them — they are expected to fail) and to one modern machine.
-  3. On each machine, follow `README.md` in the kit: run `run-trial.cmd` (step 1), and between the oldest and the newest machine run the two-machine test (step 2).
+  3. On each machine, follow `README.md` in the kit: open a command prompt **as administrator** and run `run-trial.cmd` (step 1; it also installs and removes a temporary test service), and between the oldest and the newest machine run the two-machine test (step 2). Also run `run-trial.cmd` once as administrator on the build laptop.
   4. Put the `report-*.txt` and `two-machine-*.txt` files into `tests\lab\wp-0.2
 esults\` (or paste them to the next session).
 - **Agree the legacy minimum (after the lab run).** Proposal in ADR-0006: Vista SP2 / Server 2008 SP2 and later; XP / 2003 left out of R1 unless a real site needs it. Reply "agree" or say what you want instead.
@@ -48,5 +40,6 @@ esults\` (or paste them to the next session).
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 0.5 | Desk part done; lab run open | 7 Dec 2026 | COM trial: activation, call, callback from a server thread, server exit; 25/25 tests both builds; service mode built, needs administrator run. ADR-0008 provisional |
 | 0.2 | Desk part done; lab run open | 7 Dec 2026 | Mbed TLS 4.1.2 vendored; trial program; 21/21 tests in legacy, modern, ASan builds; lab kit ready. ADR-0005, 0006, 0007 provisional |
 | 0.1 | Done | 7 Dec 2026 | `build.cmd`: legacy and modern build and test (8/8 each), static analysis clean, AddressSanitizer build 8/8. ADR-0002, 0003, 0004. CI result to be checked by the owner |

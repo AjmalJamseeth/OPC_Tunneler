@@ -57,3 +57,7 @@ The service-mode acceptance is a lab step (owner), not an automated test: it nee
 - Per-user class: `{E9BA28A7-504F-4953-A81B-A14AFF5C4B07}`, ProgID `SpanCOM.ComTrial.User.1`
 - Service class: `{BE049760-CC3E-4D5D-AABD-069766EEFAAA}`, ProgID `SpanCOM.ComTrial.Service.1`
 - Service AppID: `{194C7BAB-38EE-4A08-95BC-D6EC48ED45E6}`, service name `SpanCOMComTrial`
+
+## Status (7 December 2026)
+
+Sub-tasks 1–5 done. Open: the service-mode run as administrator on the build laptop and on the legacy lab machines (Phase 0 lab kit, `tests/lab/wp-0.2/README.md`). When the reports arrive: confirm ADR-0008 and tick WP-0.5 in `docs/PROGRESS.md`.
