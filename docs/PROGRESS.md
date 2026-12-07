@@ -2,10 +2,20 @@
 
 ## Current position
 
-- **Last finished:** WP-0.1 complete and merged to `main`, 7 December 2026. Both builds (legacy x86 v141, modern x64 v145) build and test with one command, `build.cmd`; 8 of 8 tests pass in each, including the check that no run-time DLL is imported.
-- **In progress:** none.
-- **Branch:** main.
-- **Next action:** WP-0.2 (TLS library and legacy tool-chain trial), branch `wp/0.2-tls-trial`.
+- **Last finished:** WP-0.2 sub-task 1 (brief), 7 December 2026. WP-0.1 is merged.
+- **In progress:** WP-0.2 — TLS library and legacy tool-chain trial. Brief: `docs/wp/WP-0.2.md`.
+- **Branch:** `wp/0.2-tls-trial`.
+- **Next action:** WP-0.2 sub-task 2 (vendor Mbed TLS).
+
+WP-0.2 sub-tasks:
+
+- [x] 1. Brief and progress entry
+- [ ] 2. Vendor Mbed TLS (pinned, checksum, licence); third-party register
+- [ ] 3. Build the library in both variants with the cipher policy
+- [ ] 4. Tests first for the trial program
+- [ ] 5. Trial program; tests pass in both variants
+- [ ] 6. Lab kit; code-signing test script
+- [ ] 7. Decision records (provisional); owner actions; merge
 
 ## Gate status
 
