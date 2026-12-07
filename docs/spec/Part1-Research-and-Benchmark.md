@@ -1,4 +1,4 @@
-# AJ OPC Tunneler — Part 1 of 3: Research and Benchmark
+# SpanCOM OPC Tunneler — Part 1 of 3: Research and Benchmark
 
 **Category:** OPC Classic tunnelling (DCOM bypass). **Reference product:** Matrikon OPC UA Tunneller.
 **Deliverables in this part:** Document 1 (commercial software research), Document 2 (feature comparison matrix), gap analysis.

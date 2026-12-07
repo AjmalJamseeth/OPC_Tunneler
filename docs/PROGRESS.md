@@ -1,8 +1,8 @@
-# Progress — AJ OPC Tunneler
+# Progress — SpanCOM OPC Tunneler
 
 ## Current position
 
-- **Last finished:** repository reset to the complete specification (docs/spec, Parts 1–3), 7 December 2026.
+- **Last finished:** repository reset to the complete specification (docs/spec, Parts 1–3); product named SpanCOM OPC Tunneler (ADR-0001), 7 December 2026.
 - **In progress:** none.
 - **Branch:** main.
 - **Next action:** WP-0.1 (repository, CMake project, legacy and modern presets, static run-time, static analysis). Verify on the build laptop that MSVC 14.52, MSVC 14.16 (v141), CMake and the Windows SDK work, and record the versions.

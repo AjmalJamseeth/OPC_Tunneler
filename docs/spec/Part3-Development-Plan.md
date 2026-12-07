@@ -1,4 +1,4 @@
-# AJ OPC Tunneler — Part 3 of 3: Development Plan, Backlog and Validation
+# SpanCOM OPC Tunneler — Part 3 of 3: Development Plan, Backlog and Validation
 
 **Deliverables in this part:** Document 8 (implementation roadmap), Document 9 (development backlog), Document 10 (testing and validation), Document 12 (execution guide), traceability, risk register, completeness review, progress register.
 **Companion parts:** Part 1 (research and benchmark), Part 2 (specification).

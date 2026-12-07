@@ -1,4 +1,4 @@
-# AJ OPC Tunneler — Part 2 of 3: Specification
+# SpanCOM OPC Tunneler — Part 2 of 3: Specification
 
 **Deliverables in this part:** Document 3 (consolidated feature register), Document 4 (software requirements), Document 5 (technical specification: the COM mapping, the wire protocol and the link rules that take the place of engineering calculations in this category), Document 6 (architecture), Document 7 (user interface), Document 11 (differentiation).
 **Companion parts:** Part 1 (research and benchmark), Part 3 (development plan, backlog, validation).
@@ -11,7 +11,7 @@
 
 ## 1.1 Purpose
 
-AJ OPC Tunneler carries OPC Classic traffic between two Windows computers without DCOM on the network. It is one small native Windows service that the user installs on the OPC client computer and on the OPC server computer. On the client computer it appears as a local OPC server. On the server computer it acts as a local OPC client. Between the two it uses one encrypted TCP connection.
+SpanCOM OPC Tunneler carries OPC Classic traffic between two Windows computers without DCOM on the network. It is one small native Windows service that the user installs on the OPC client computer and on the OPC server computer. On the client computer it appears as a local OPC server. On the server computer it acts as a local OPC client. Between the two it uses one encrypted TCP connection.
 
 The product is one application with one architecture that covers every feature kept in the feature register (Section 3). The features are delivered in three releases so that a useful product exists early. This is the "all in one" product. It is not three products.
 
@@ -64,7 +64,7 @@ Requirements are numbered **AREA-nnn** with a release tier: **R1** first release
 
 ## 2.3 Capability against the benchmark
 
-| Capability | Matrikon UA Tunneller | Closest alternative | AJ OPC Tunneler |
+| Capability | Matrikon UA Tunneller | Closest alternative | SpanCOM OPC Tunneler |
 |---|---|---|---|
 | DA 2.05a and 3.0 tunnel | Yes | DataHub, OPCNet Broker, Softing | R1 |
 | HDA and A&E tunnel | Yes (priced tiers) | OPCNet Broker | R2 |
@@ -497,9 +497,9 @@ These are design targets. They are not measurements and not vendor benchmarks.
 
 | Data | Location |
 |---|---|
-| Programs | `%ProgramFiles%\AJ OPC Tunneler\` |
-| Configuration, identity, licence | `%ProgramData%\AJ OPC Tunneler\` (the all-users application-data folder on systems without it) |
-| Logs, audit, trace, buffer, crash dumps | `…\AJ OPC Tunneler\data\` under the same folder, with size limits |
+| Programs | `%ProgramFiles%\SpanCOM OPC Tunneler\` |
+| Configuration, identity, licence | `%ProgramData%\SpanCOM OPC Tunneler\` (the all-users application-data folder on systems without it) |
+| Logs, audit, trace, buffer, crash dumps | `…\SpanCOM OPC Tunneler\data\` under the same folder, with size limits |
 
 Configuration schema outline is in Appendix C.
 

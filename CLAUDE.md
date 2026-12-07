@@ -1,4 +1,4 @@
-# CLAUDE.md — AJ OPC Tunneler
+# CLAUDE.md — SpanCOM OPC Tunneler
 
 Read this file first in every session, then `docs/PROGRESS.md` ("Current position").
 
