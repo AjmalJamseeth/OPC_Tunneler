@@ -1,0 +1,23 @@
+# Builds and tests both variants on a clean GitHub-hosted Windows machine
+# (WP-0.1). Runs on pushes to main, on pull requests and on demand; not on
+# every branch push, to save Actions minutes (ADR-0004).
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test both variants
+        shell: cmd
+        run: build.cmd ci

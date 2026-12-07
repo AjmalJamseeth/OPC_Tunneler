@@ -2,10 +2,10 @@
 
 ## Current position
 
-- **Last finished:** WP-0.1 sub-task 5 (static analysis clean in both builds and proven to stop the build on a planted null dereference; AddressSanitizer build passes 8 of 8), 7 December 2026.
+- **Last finished:** WP-0.1 sub-task 6 (build.cmd, CI workflow, ADR-0003 executable names, ADR-0004 CI), 7 December 2026.
 - **In progress:** WP-0.1 — repository, CMake project, two builds, static run-time, static analysis. Brief: `docs/wp/WP-0.1.md`.
 - **Branch:** `wp/0.1-build`.
-- **Next action:** WP-0.1 sub-task 6 (build.cmd, CI workflow, executable names).
+- **Next action:** WP-0.1 sub-task 7 (full run, merge).
 
 WP-0.1 sub-tasks:
 
@@ -14,7 +14,7 @@ WP-0.1 sub-tasks:
 - [x] 3. Tests first (runner, version, PE checks)
 - [x] 4. CMake project, presets, flags, skeleton executable
 - [x] 5. Static analysis and sanitiser presets clean
-- [ ] 6. `build.cmd`, CI workflow, executable names (ADR-0003)
+- [x] 6. `build.cmd`, CI workflow, executable names (ADR-0003)
 - [ ] 7. Full run reported verbatim; merge; progress updated
 
 ## Gate status
