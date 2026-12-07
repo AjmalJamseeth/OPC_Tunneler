@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 project(SpanComOpcTunneler
   VERSION 0.1.0
   DESCRIPTION "SpanCOM OPC Tunneler"
-  LANGUAGES CXX)
+  LANGUAGES C CXX)
 
 if(NOT MSVC)
   message(FATAL_ERROR "SpanCOM OPC Tunneler is built with the Microsoft compiler only.")
@@ -32,6 +32,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(SpanComCompilerFlags)
+include(SpanComMbedTls)
 
 add_subdirectory(src)
 

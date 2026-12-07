@@ -2,16 +2,16 @@
 
 ## Current position
 
-- **Last finished:** WP-0.2 sub-task 2 (Mbed TLS 4.1.2 vendored with checksum and licence; third-party register), 7 December 2026.
+- **Last finished:** WP-0.2 sub-task 3 (Mbed TLS builds as a static library with v141 x86 and v145 x64, no warnings), 7 December 2026.
 - **In progress:** WP-0.2 — TLS library and legacy tool-chain trial. Brief: `docs/wp/WP-0.2.md`.
 - **Branch:** `wp/0.2-tls-trial`.
-- **Next action:** WP-0.2 sub-task 3 (build the library in both variants).
+- **Next action:** WP-0.2 sub-task 4 (tests first for the trial program).
 
 WP-0.2 sub-tasks:
 
 - [x] 1. Brief and progress entry
 - [x] 2. Vendor Mbed TLS (pinned, checksum, licence); third-party register
-- [ ] 3. Build the library in both variants with the cipher policy
+- [x] 3. Build the library in both variants with the cipher policy
 - [ ] 4. Tests first for the trial program
 - [ ] 5. Trial program; tests pass in both variants
 - [ ] 6. Lab kit; code-signing test script
