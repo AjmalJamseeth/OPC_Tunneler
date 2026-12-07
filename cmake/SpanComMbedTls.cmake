@@ -53,3 +53,7 @@ target_compile_definitions(spancom_mbedtls PRIVATE _CRT_SECURE_NO_WARNINGS)
 
 # Random numbers (BCryptGenRandom, Vista and later) and Winsock.
 target_link_libraries(spancom_mbedtls PUBLIC bcrypt ws2_32)
+
+# Some upstream source files are empty in this configuration (for example
+# the Arm-only code); the librarian's note about them is not a defect.
+set_target_properties(spancom_mbedtls PROPERTIES STATIC_LIBRARY_OPTIONS "/IGNORE:4221")

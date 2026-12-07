@@ -2,17 +2,17 @@
 
 ## Current position
 
-- **Last finished:** WP-0.5 sub-tasks 1–2 (brief; tests written, failing because the trial program does not exist), 7 December 2026. WP-0.2 desk part merged; its lab run waits for the owner.
+- **Last finished:** WP-0.5 sub-task 3 (COM trial, per-user mode: activation, call, callback from a server thread, server exit after release; 25 of 25 tests pass in both builds), 7 December 2026. WP-0.2 desk part merged; its lab run waits for the owner.
 - **Waiting for the owner:** the WP-0.2 lab run on the legacy systems (see "Owner actions open"). WP-0.2 is not closed until then.
 - **In progress:** WP-0.5 — COM local server hosted by a service, run-time registration, callback. Brief: `docs/wp/WP-0.5.md`.
 - **Branch:** `wp/0.5-com-trial`.
-- **Next action:** WP-0.5 sub-task 3 (trial program, per-user mode).
+- **Next action:** WP-0.5 sub-task 4 (service mode, lab instructions).
 
 WP-0.5 sub-tasks:
 
 - [x] 1. Brief and progress entry
 - [x] 2. Tests first
-- [ ] 3. Trial program, per-user mode; tests pass in both builds
+- [x] 3. Trial program, per-user mode; tests pass in both builds
 - [ ] 4. Service mode; lab instructions; owner action
 - [ ] 5. Decision record (provisional); merge
 
