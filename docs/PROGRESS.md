@@ -2,11 +2,19 @@
 
 ## Current position
 
-- **Last finished:** WP-0.2 desk part merged to `main`, 7 December 2026. The TLS library (Mbed TLS 4.1.2) and the legacy tool-chain work on the build laptop in both builds: 21 of 21 tests pass in each. Decision records ADR-0005 (TLS library), ADR-0006 (legacy tool-chain and minimum), ADR-0007 (code signing) are written as *provisional*.
+- **Last finished:** WP-0.5 sub-tasks 1–2 (brief; tests written, failing because the trial program does not exist), 7 December 2026. WP-0.2 desk part merged; its lab run waits for the owner.
 - **Waiting for the owner:** the WP-0.2 lab run on the legacy systems (see "Owner actions open"). WP-0.2 is not closed until then.
-- **In progress:** none.
-- **Branch:** main.
-- **Next action:** WP-0.5 (COM local server hosted by a service, with run-time class registration and a callback), branch `wp/0.5-com-trial`.
+- **In progress:** WP-0.5 — COM local server hosted by a service, run-time registration, callback. Brief: `docs/wp/WP-0.5.md`.
+- **Branch:** `wp/0.5-com-trial`.
+- **Next action:** WP-0.5 sub-task 3 (trial program, per-user mode).
+
+WP-0.5 sub-tasks:
+
+- [x] 1. Brief and progress entry
+- [x] 2. Tests first
+- [ ] 3. Trial program, per-user mode; tests pass in both builds
+- [ ] 4. Service mode; lab instructions; owner action
+- [ ] 5. Decision record (provisional); merge
 
 ## Gate status
 
@@ -24,7 +32,8 @@
   1. On the build laptop, in `D:\Dev\OPC_Tunneler`: run `build.cmd`, then `tests\lab\wp-0.2\make-kit.cmd`. The kit appears in `dist\wp02-lab-kit`.
   2. Copy that folder to each test machine (Server 2008 SP2, 2008 R2, 2012, 2012 R2; XP SP3 / 2003 SP2 too if you have them — they are expected to fail) and to one modern machine.
   3. On each machine, follow `README.md` in the kit: run `run-trial.cmd` (step 1), and between the oldest and the newest machine run the two-machine test (step 2).
-  4. Put the `report-*.txt` and `two-machine-*.txt` files into `tests\lab\wp-0.2esults\` (or paste them to the next session).
+  4. Put the `report-*.txt` and `two-machine-*.txt` files into `tests\lab\wp-0.2
+esults\` (or paste them to the next session).
 - **Agree the legacy minimum (after the lab run).** Proposal in ADR-0006: Vista SP2 / Server 2008 SP2 and later; XP / 2003 left out of R1 unless a real site needs it. Reply "agree" or say what you want instead.
 - **Code-signing certificate (not urgent; before the installer, WP-5.2).** ADR-0007. A purchase, so your decision.
 
