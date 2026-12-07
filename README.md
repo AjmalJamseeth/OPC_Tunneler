@@ -1,14 +1,9 @@
-# OPC Tunneler
+# AJ OPC Tunneler
 
-A Windows service that carries classic OPC data between two computers without DCOM, for installations that still depend on classic OPC, including old servers (Windows Server 2008 and 2012).
+Carries OPC Classic traffic (DA 2.05a and 3.0 in Release 1; HDA, A&E and DA 1.0a in Release 2) between two Windows computers without DCOM on the network. One small native service runs beside the OPC client and one beside the OPC server; between them is one encrypted TCP connection on one port.
 
-Status: planning. No program yet. Start with `docs/PLAN.md`.
+**Status:** specified, not built. No work package has started and no test has been run.
 
-| File | What it is |
-|---|---|
-| `CLAUDE.md` | Working rules for the coding model |
-| `docs/REQUIREMENTS.md` | What the product must do |
-| `docs/TUNNEL_PROTOCOL.md` | How the two copies talk to each other |
-| `docs/PLAN.md` | The ordered steps |
-| `docs/PROGRESS.md` | Where the work stands |
-| `docs/OWNER_DECISIONS.md` | Decisions made and open |
+- Specification: [`docs/spec/`](docs/spec/)
+- Current position: [`docs/PROGRESS.md`](docs/PROGRESS.md)
+- Rules for development sessions: [`CLAUDE.md`](CLAUDE.md)

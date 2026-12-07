@@ -1,53 +1,64 @@
-# CLAUDE.md — OPC Tunneler
+# CLAUDE.md — AJ OPC Tunneler
 
-Read this file first in every session. Owner: Ajmal Jamseeth Rahim (power electrical maintenance engineer). The owner is an experienced SCADA engineer but not a software developer: explain decisions in plain language, keep the repository easy to build, and never leave `main` broken.
+Read this file first in every session, then `docs/PROGRESS.md` ("Current position").
 
-## What this is
-**OPC Tunneler**: a Windows service that carries classic OPC data between two computers without DCOM. One copy is installed beside the OPC server, one beside the OPC client program; the two copies talk over one encrypted network port. The role of each copy (server side or client side) is chosen in its settings.
+Owner: Ajmal Jamseeth Rahim. Experienced SCADA engineer, not a software developer. He cannot review code himself, so explain decisions in plain language, report test results verbatim, and never leave `main` broken. He follows progress from the Claude mobile app, so `docs/PROGRESS.md` must always tell him where things stand.
 
-It exists for legacy installations that cannot move away from classic OPC, so it must run on **Windows Server 2008 and Windows Server 2012** as well as on current Windows. It is also the bridge through which the owner's SCADA product (PowerStudio – NEXUS SCADA, repository `SCADA_APP`) reaches classic OPC programs. It may later be released on its own as shareware.
+## The specification is binding
 
-Requirements: `docs/REQUIREMENTS.md`. Plan: `docs/PLAN.md`. Tunnel protocol: `docs/TUNNEL_PROTOCOL.md`.
+The complete specification is in `docs/spec/`:
 
-## How the work is organised
-- **`docs/PLAN.md`**: the ordered steps (T-00, T-01, …). Work strictly in that order, one step per pull request.
-- **`docs/PROGRESS.md`**: the handover file. Its top section **"Current position"** always says: last finished step, step in progress with its sub-task checklist, the branch, and the next action.
-- **`docs/OWNER_DECISIONS.md`**: decisions that belong to the owner, made or open, in plain language with a recommendation.
-- **`docs/DECISIONS.md`**: technical decisions, one line each (decision, reason).
+| File | Content |
+|---|---|
+| `Part1-Research-and-Benchmark.md` | Market research, feature matrix (F-xxx), gap analysis |
+| `Part2-Specification.md` | Feature register, requirements (AREA-nnn), COM mapping, protocol AJTP, architecture, modules M-01..M-21, user interface |
+| `Part3-Development-Plan.md` | Roadmap, backlog (work packages WP-x.y), test cases (TC-xxx, TB-xx), gates G-0..G-6, execution guide |
 
-### Resume-safe working
-Sessions can stop at any time. Split each step into numbered sub-tasks. After each sub-task: run the checks for what changed, commit and push to the working branch, tick it in "Current position" (same commit). Never keep more than one sub-task uncommitted. On resume: read this file and "Current position", check out the named branch, pull, continue with the first unticked sub-task.
+Do not change the specification silently. A deviation becomes a decision record in `docs/adr/` with the reason, and the owner is told. Items marked **[confirm]** in the specification are not facts until the work package named beside them confirms them.
 
-### Owner decisions
-**Must wait for the owner:** changing the technology below; costs, licences, code signing, publishing or anything leaving the repository; anything that weakens the safety rules below. Everything else: take the recommended reversible option, mark it *provisional* in `docs/OWNER_DECISIONS.md` and `docs/DECISIONS.md`, and go on.
+## Technology (spec decisions D1–D9; do not change without asking the owner)
 
-## Technology (decided 2026-12-06; do not change without asking)
-- **Language: C++17**, one set of source code, built twice with the Microsoft compiler:
-  - **legacy build**: toolset v141 (Visual Studio 2017 generation), for Windows Server 2008 and later;
-  - **modern build**: the current toolset, for Windows 10 / Server 2016 and later.
-  Both builds in 32-bit and 64-bit. C runtime linked statically: nothing to install on the target except our own files.
-- **Build system: CMake**, with presets for the four Windows builds and one for Linux.
-- **Two layers of code:**
-  - `core/`: tunnel protocol, encryption session, configuration, logging. Portable C++ with no Windows headers. It builds and its tests run on Linux (the development container).
-  - `win/`: Windows service, COM, OPC DA client and server, settings window. Windows only; built and tested on the owner's build laptop.
-- Third-party libraries: permissive licences only (MIT / BSD / Apache-2.0; MPL-2.0 accepted for an OPC UA library), source kept in `third_party/` so builds need no download. Record each in `docs/DECISIONS.md`.
-- No .NET, no runtime installers, no dependency on the encryption built into the operating system (too old on Server 2008).
+- **C++14 common subset**, one source tree. **Not C# / .NET**: the NEW_APP_BUILD project instructions about .NET 10 do **not** apply to this repository, because .NET cannot run on the legacy targets.
+- Two builds from the same source with one CMake project and two presets:
+  - **legacy**: x86, the VS 2017 generation toolset (v141, MSVC 14.16 is installed on the build laptop), for Server 2008 SP2 / 2008 R2 / 2012 / 2012 R2; XP SP3 / Server 2003 SP2 only if WP-0.2 succeeds;
+  - **modern**: x64 with the current toolset (MSVC 14.52 installed), plus the optional 32-bit COM helper.
+- Static C run-time. No .NET, no redistributables, no run-time installers (PLT-004).
+- Own protocol AJTP inside TLS 1.2+ with a statically linked TLS library (chosen in WP-0.2). No vendor protocol is copied or imitated.
+- Third-party code only under licences that allow closed-source commercial distribution with static linking; pinned sources and licence texts in `third_party/`.
 
-## Non-negotiable rules
-1. **Read-only by default.** Writing a value to an OPC server is possible only when it is enabled in the settings of **both** copies. Every write is logged with time, item and source address.
-2. **Only named partners.** A copy accepts a tunnel connection only from addresses on its permitted list and only after the partner proves it holds the shared secret or certificate. No open listening port without both.
-3. **Never crash the OPC server or client beside us.** Time-outs on every COM call; a failing item or partner must not stop the others.
-4. **The legacy build is a first-class target.** A change that does not build with the legacy toolset, or uses a Windows function missing on Server 2008, is not finished.
-5. **Protocol changes are versioned.** Two copies of different versions must either work together or refuse with a clear message; never misread data. Every protocol message has a known-good and a known-bad test.
-6. **Original work only.** Do not copy another vendor's product, screens, names or texts. Cite standards by name and version; never paste their text.
-7. Never commit company data, real plant item lists, real IP addresses, captures from site or credentials. Test files go in `testfiles/` (ignored).
+## Coding rules (Part 3, 5.2)
 
-## Checks
-On Linux, before every push:
-```sh
-cmake --preset linux && cmake --build --preset linux && ctest --preset linux
-```
-Windows builds (legacy and modern, 32-bit and 64-bit) and all COM behaviour are checked on the owner's build laptop at the end of each step that touches `win/`. State plainly in the pull request what was and was not tested on Windows.
+- Warnings as errors. Static analysis on every build.
+- No exceptions across COM boundaries. No raw owning pointers: COM smart pointers and standard smart pointers only.
+- No lock held across a COM call or a network call.
+- Every length and count from the network checked against a limit before allocating (NFR-004).
+- Writes are never queued during a link break (D7, REL-004).
+- Only Windows functions present on the oldest target; newer ones loaded at run time when present.
+- M-06 (facade) and M-07 (connector) never call each other directly; they meet only through M-05.
 
-## Commits
-Short imperative subject, then a line naming the step (e.g. `Step T-03`). End with the attribution lines the session gives.
+## Order of work
+
+- **Gate G-0 first:** WP-0.1, then WP-0.2, WP-0.5 and WP-0.6 must be decided before any other package starts. Follow the R1 sequence in Part 3, section 5.4.
+- One work package per branch and pull request, using the protocol in Part 3, 5.3: brief in `docs/wp/WP-x.y.md` → tests first → implementation → full test run reported verbatim → lab run where COM or the installer is touched → merge → progress updated.
+- A failing test is never edited to make it pass. Expected results from the OPC specifications are transcribed with a citation in `tests/citations/`, never written from memory, and no specification text is copied.
+
+## Resume-safe working
+
+Sessions can stop at any time.
+- Split each work package into numbered sub-tasks.
+- After each sub-task: run the checks for what changed, commit and push to the working branch, tick it in "Current position" in `docs/PROGRESS.md` in the same commit.
+- Never keep more than one sub-task uncommitted.
+- On resume: read this file and "Current position", check out the named branch, pull, continue with the first unticked sub-task.
+
+## What must wait for the owner
+
+Changing the technology above; costs, licences, code signing, publishing or anything that leaves the repository; legacy-system lab runs he has to perform; anything that weakens the security or safety rules (SEC-xxx, REL-004, NFR-007). For anything else, take the recommended reversible option, record it as *provisional* in `docs/adr/`, and continue.
+
+## Content rule
+
+No file, comment, string, test fixture or document in this repository may refer to the owner's employer or its contractors by name. Use neutral words such as "site" or "plant".
+
+## Build laptop
+
+- Repository: `D:\Dev\OPC_Tunneler`, GitHub `AjmalJamseeth/OPC_Tunneler` (private).
+- Tools found: Visual Studio 2026 Build Tools (MSVC 14.52 and 14.16, CMake, vcpkg), Windows SDK 10 / 8.1 / 8.0, Git. Verify versions in WP-0.1 and record them in `docs/adr/`.
