@@ -24,6 +24,8 @@ foreach(t
   endif()
 endforeach()
 
+add_subdirectory(tls)
+
 # PE checks on every shipped executable (PLT-004, legacy sub-system version).
 # The newest host-x64 dumpbin is used for both variants: the v141 host tools
 # cannot load their PDB library outside a developer prompt, and dumpbin reads
@@ -35,7 +37,7 @@ list(GET _dumpbins 0 _dumpbin_newest)
 find_program(SPANCOM_DUMPBIN dumpbin HINTS "${_dumpbin_newest}/.." REQUIRED NO_DEFAULT_PATH)
 
 get_property(_shipped GLOBAL PROPERTY SPANCOM_SHIPPED_TARGETS)
-foreach(exe_target IN LISTS _shipped ITEMS spancom_unit_tests)
+foreach(exe_target IN LISTS _shipped ITEMS spancom_unit_tests spancom_tlstrial)
   add_test(NAME pe.no_crt_imports.${exe_target}
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:${exe_target}>
