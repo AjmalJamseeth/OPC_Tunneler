@@ -1,5 +1,5 @@
 @echo off
-rem WP-0.2 lab run: writes report-<COMPUTERNAME>.txt beside this script.
+rem Phase 0 lab run (WP-0.2 TLS trial, WP-0.5 COM trial): writes report-<COMPUTERNAME>.txt beside this script.
 rem Changes nothing on the machine. See README.md.
 setlocal EnableExtensions
 cd /d "%~dp0"
@@ -43,6 +43,19 @@ call :run %1 "refuses wrong pin" selftest --expect refused --client-wrong-pin
 call :run %1 "refuses no client cert" selftest --expect refused --client-no-cert
 call :run %1 "refuses no client cert TLS 1.2" selftest --expect refused --client-no-cert --tls 1.2
 call :run %1 "code signature" verify-signature
+set "EXE=%~dp0%1\spancom-comtrial.exe"
+if not exist "%EXE%" (
+  >> "%REPORT%" echo ===== %1: program missing: %EXE%
+  goto :eof
+)
+call :run %1 "COM trial, per user" selftest
+net session >nul 2>&1
+if errorlevel 1 (
+  >> "%REPORT%" echo.
+  >> "%REPORT%" echo ===== COM trial, service started by COM: SKIPPED - not run as administrator
+) else (
+  call :run %1 "COM trial, service started by COM" service-selftest
+)
 goto :eof
 
 :run

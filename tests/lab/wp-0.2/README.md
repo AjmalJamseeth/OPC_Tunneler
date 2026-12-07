@@ -1,6 +1,8 @@
-# WP-0.2 lab kit — TLS and tool-chain trial on the target systems
+# Phase 0 lab kit — TLS trial (WP-0.2) and COM trial (WP-0.5) on the target systems
 
-This kit answers three questions for each Windows version: does a program from the **legacy build** start, does it make a correct **TLS connection**, and can Windows **check its code signature**. It changes nothing on the machine (no installation, no registry, no service). It only opens one TCP port while the two-machine test runs.
+This kit answers four questions for each Windows version: does a program from the **legacy build** start, does it make a correct **TLS connection**, can Windows **check its code signature**, and can **COM start our program as a service** and let it call back into a client (the way the product will serve OPC clients).
+
+What it changes on the machine, all temporary and removed by the script itself: a per-user COM registration (under the current user's registry), and — only when run as administrator — a test service `SpanCOMComTrial` with its COM registration. If a run is interrupted, `legacy\spancom-comtrial.exe service-remove` (as administrator) and `legacy\spancom-comtrial.exe unregister-user` remove them. The two-machine TLS test opens one TCP port while it runs.
 
 ## What you need
 
@@ -9,7 +11,7 @@ This kit answers three questions for each Windows version: does a program from t
 
 ## Step 1 — on every machine (about 1 minute)
 
-1. Open a command prompt (on 2008 and later: "Run as administrator" is **not** needed).
+1. Open a command prompt **as administrator** (right-click "Command Prompt" → "Run as administrator"). Without administrator rights everything runs except the service test, which the report then marks as SKIPPED.
 2. `cd C:\wp02`
 3. `run-trial.cmd`
 4. The script writes `report-<COMPUTERNAME>.txt` in the same folder. Keep it.
@@ -34,11 +36,11 @@ This proves acceptance of WP-0.2: a TLS 1.2 connection between the oldest and th
 
 ## Step 3 — send the results
 
-Put all `report-*.txt` and `two-machine-*.txt` files in the repository folder `tests/lab/wp-0.2/results/` (or send them in the chat to the next session). The next session reads them, completes the decision records ADR-0005 to ADR-0007 and closes WP-0.2.
+Put all `report-*.txt` and `two-machine-*.txt` files in the repository folder `tests/lab/wp-0.2/results/` (or send them in the chat to the next session). The next session reads them, completes the decision records ADR-0005 to ADR-0008 and closes WP-0.2 and WP-0.5.
 
 ## What the report contains
 
-Windows version and service pack, list of installed updates (from `systeminfo`), the trial program's self-test results (handshake with TLS 1.2 and 1.3, refusal of TLS 1.1, of static-RSA key exchange, of CBC suites, of a wrong certificate pin and of a client without certificate) and the code-signature check. No secret or personal data. The computer name appears in the file name and the `systeminfo` output; rename or remove it if it is sensitive.
+Windows version and service pack, list of installed updates (from `systeminfo`), the trial program's self-test results (handshake with TLS 1.2 and 1.3, refusal of TLS 1.1, of static-RSA key exchange, of CBC suites, of a wrong certificate pin and of a client without certificate) the code-signature check, and the COM trial (per user, and as a service started by COM). No secret or personal data. The computer name appears in the file name and the `systeminfo` output; rename or remove it if it is sensitive.
 
 ## XP SP3 and Server 2003 SP2
 
