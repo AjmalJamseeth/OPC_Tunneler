@@ -2,10 +2,20 @@
 
 ## Current position
 
-- **Last finished:** repository reset to the complete specification (docs/spec, Parts 1–3); product named SpanCOM OPC Tunneler (ADR-0001), 7 December 2026.
-- **In progress:** none.
-- **Branch:** main.
-- **Next action:** WP-0.1 (repository, CMake project, legacy and modern presets, static run-time, static analysis). Verify on the build laptop that MSVC 14.52, MSVC 14.16 (v141), CMake and the Windows SDK work, and record the versions.
+- **Last finished:** WP-0.1 sub-task 1 (brief written), 7 December 2026.
+- **In progress:** WP-0.1 — repository, CMake project, two builds, static run-time, static analysis. Brief: `docs/wp/WP-0.1.md`.
+- **Branch:** `wp/0.1-build`.
+- **Next action:** WP-0.1 sub-task 2 (verify tool-chain, ADR-0002).
+
+WP-0.1 sub-tasks:
+
+- [x] 1. Brief and progress entry
+- [ ] 2. Verify the tool-chain; ADR-0002 with the versions
+- [ ] 3. Tests first (runner, version, PE checks)
+- [ ] 4. CMake project, presets, flags, skeleton executable
+- [ ] 5. Static analysis and sanitiser presets clean
+- [ ] 6. `build.cmd`, CI workflow, executable names (ADR-0003)
+- [ ] 7. Full run reported verbatim; merge; progress updated
 
 ## Gate status
 
