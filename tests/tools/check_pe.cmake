@@ -1,0 +1,50 @@
+# Checks one executable for PLT-004 (no run-time DLL imported) and for the
+# declared sub-system version. Run with:
+#   cmake -DEXE=<path> -DDUMPBIN=<path> -DCHECK=imports|subsystem
+#         [-DMAX_SUBSYSTEM=6.00] -P check_pe.cmake
+# Fails (non-zero exit) with a message naming the offending import or value.
+
+if(NOT EXISTS "${EXE}")
+  message(FATAL_ERROR "Executable not found: ${EXE}")
+endif()
+if(NOT EXISTS "${DUMPBIN}")
+  message(FATAL_ERROR "dumpbin not found: ${DUMPBIN}")
+endif()
+
+if(CHECK STREQUAL "imports")
+  execute_process(COMMAND "${DUMPBIN}" /NOLOGO /DEPENDENTS "${EXE}"
+                  OUTPUT_VARIABLE out RESULT_VARIABLE rc)
+  if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "dumpbin /DEPENDENTS failed (${rc})")
+  endif()
+  string(TOLOWER "${out}" lower)
+  string(REGEX MATCHALL "[a-z0-9_.-]+\\.dll" dlls "${lower}")
+  list(REMOVE_DUPLICATES dlls)
+  set(bad "")
+  foreach(dll IN LISTS dlls)
+    if(dll MATCHES "^(msvcp|msvcr|vcruntime|ucrtbase|concrt|vcomp|vccorlib|api-ms-win-crt-)")
+      list(APPEND bad "${dll}")
+    endif()
+  endforeach()
+  message(STATUS "Imported DLLs of ${EXE}: ${dlls}")
+  if(bad)
+    message(FATAL_ERROR "Run-time DLL imported (PLT-004 violated): ${bad}")
+  endif()
+elseif(CHECK STREQUAL "subsystem")
+  execute_process(COMMAND "${DUMPBIN}" /NOLOGO /HEADERS "${EXE}"
+                  OUTPUT_VARIABLE out RESULT_VARIABLE rc)
+  if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "dumpbin /HEADERS failed (${rc})")
+  endif()
+  string(REGEX MATCH "([0-9]+\\.[0-9]+) subsystem version" m "${out}")
+  if(NOT m)
+    message(FATAL_ERROR "No sub-system version found in the headers")
+  endif()
+  set(ver "${CMAKE_MATCH_1}")
+  message(STATUS "Sub-system version of ${EXE}: ${ver} (maximum ${MAX_SUBSYSTEM})")
+  if(ver VERSION_GREATER MAX_SUBSYSTEM)
+    message(FATAL_ERROR "Sub-system version ${ver} is above ${MAX_SUBSYSTEM}: the executable would not start on the oldest target")
+  endif()
+else()
+  message(FATAL_ERROR "CHECK must be imports or subsystem")
+endif()
