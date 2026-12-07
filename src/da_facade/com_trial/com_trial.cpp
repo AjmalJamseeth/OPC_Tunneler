@@ -565,8 +565,13 @@ int run_client(const ClientOptions& o, bool* ran_as_service) {
         std::printf("RESULT: FAIL (CoInitializeEx 0x%08lX)\n", static_cast<unsigned long>(hr));
         return 1;
     }
-    ::CoInitializeSecurity(nullptr, -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_DEFAULT,
-                           RPC_C_IMP_LEVEL_IDENTIFY, nullptr, EOAC_NONE, nullptr);
+    hr = ::CoInitializeSecurity(nullptr, -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_DEFAULT,
+                                RPC_C_IMP_LEVEL_IDENTIFY, nullptr, EOAC_NONE, nullptr);
+    if (FAILED(hr) && hr != RPC_E_TOO_LATE) {
+        // Not fatal: COM then applies the machine defaults.
+        std::printf("note: CoInitializeSecurity 0x%08lX; machine defaults apply\n",
+                    static_cast<unsigned long>(hr));
+    }
     int rc = 1;
     {
         const CLSID& clsid = o.service ? kClsidService : kClsidUser;
