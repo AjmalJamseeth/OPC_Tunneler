@@ -2,17 +2,17 @@
 
 ## Current position
 
-- **Last finished:** WP-0.1 sub-task 3 (tests written first), 7 December 2026.
+- **Last finished:** WP-0.1 sub-task 4 (CMake project and both builds; 8 of 8 tests pass in each), 7 December 2026.
 - **In progress:** WP-0.1 — repository, CMake project, two builds, static run-time, static analysis. Brief: `docs/wp/WP-0.1.md`.
 - **Branch:** `wp/0.1-build`.
-- **Next action:** WP-0.1 sub-task 4 (CMake project, presets, skeleton executable).
+- **Next action:** WP-0.1 sub-task 5 (static analysis and sanitiser presets).
 
 WP-0.1 sub-tasks:
 
 - [x] 1. Brief and progress entry
 - [x] 2. Verify the tool-chain; ADR-0002 with the versions
 - [x] 3. Tests first (runner, version, PE checks)
-- [ ] 4. CMake project, presets, flags, skeleton executable
+- [x] 4. CMake project, presets, flags, skeleton executable
 - [ ] 5. Static analysis and sanitiser presets clean
 - [ ] 6. `build.cmd`, CI workflow, executable names (ADR-0003)
 - [ ] 7. Full run reported verbatim; merge; progress updated

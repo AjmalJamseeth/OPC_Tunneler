@@ -5,7 +5,8 @@ add_executable(spancom_unit_tests
   unit/test_runner_self.cpp
   unit/test_version.cpp
 )
-target_link_libraries(spancom_unit_tests PRIVATE spancom_core)
+target_link_libraries(spancom_unit_tests PRIVATE spancom_core spancom_build_flags)
+spancom_console_executable(spancom_unit_tests)
 target_include_directories(spancom_unit_tests PRIVATE unit)
 target_compile_definitions(spancom_unit_tests PRIVATE
   SPANCOM_EXPECTED_VARIANT="${SPANCOM_VARIANT}")
@@ -18,10 +19,17 @@ foreach(t
 endforeach()
 
 # PE checks on every shipped executable (PLT-004, legacy sub-system version).
-get_filename_component(_linker_dir "${CMAKE_LINKER}" DIRECTORY)
-find_program(SPANCOM_DUMPBIN dumpbin HINTS "${_linker_dir}" REQUIRED)
+# The newest host-x64 dumpbin is used for both variants: the v141 host tools
+# cannot load their PDB library outside a developer prompt, and dumpbin reads
+# executables of any target.
+file(GLOB _dumpbins
+  "${CMAKE_GENERATOR_INSTANCE}/VC/Tools/MSVC/*/bin/HostX64/x64/dumpbin.exe")
+list(SORT _dumpbins COMPARE NATURAL ORDER DESCENDING)
+list(GET _dumpbins 0 _dumpbin_newest)
+find_program(SPANCOM_DUMPBIN dumpbin HINTS "${_dumpbin_newest}/.." REQUIRED NO_DEFAULT_PATH)
 
-foreach(exe_target IN LISTS SPANCOM_SHIPPED_TARGETS spancom_unit_tests)
+get_property(_shipped GLOBAL PROPERTY SPANCOM_SHIPPED_TARGETS)
+foreach(exe_target IN LISTS _shipped ITEMS spancom_unit_tests)
   add_test(NAME pe.no_crt_imports.${exe_target}
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:${exe_target}>
@@ -33,6 +41,20 @@ foreach(exe_target IN LISTS SPANCOM_SHIPPED_TARGETS spancom_unit_tests)
       -DEXE=$<TARGET_FILE:${exe_target}>
       -DDUMPBIN=${SPANCOM_DUMPBIN}
       -DCHECK=subsystem
-      -DMAX_SUBSYSTEM=6.00
+      -DMAX_SUBSYSTEM=${SPANCOM_SUBSYSTEM_VERSION}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_pe.cmake)
 endforeach()
+
+# Self-test of the import check: an executable deliberately linked against the
+# DLL run-time must be reported. Not shipped.
+add_executable(spancom_pe_selftest_dynamic_crt unit/pe_selftest_main.cpp)
+set_property(TARGET spancom_pe_selftest_dynamic_crt PROPERTY
+  MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+add_test(NAME pe.selftest_detects_dynamic_crt
+  COMMAND ${CMAKE_COMMAND}
+    -DEXE=$<TARGET_FILE:spancom_pe_selftest_dynamic_crt>
+    -DDUMPBIN=${SPANCOM_DUMPBIN}
+    -DCHECK=imports
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_pe.cmake)
+set_tests_properties(pe.selftest_detects_dynamic_crt PROPERTIES
+  PASS_REGULAR_EXPRESSION "Run-time DLL imported")

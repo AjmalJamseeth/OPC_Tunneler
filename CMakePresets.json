@@ -1,0 +1,65 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 21, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Visual Studio 18 2026",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_SYSTEM_VERSION": "10.0.26100.0"
+      }
+    },
+    {
+      "name": "legacy",
+      "displayName": "Legacy build: x86, v141 (MSVC 14.16), Server 2008 SP2 and later",
+      "inherits": "base",
+      "architecture": { "value": "Win32", "strategy": "set" },
+      "toolset": { "value": "v141,host=x64", "strategy": "set" },
+      "cacheVariables": { "SPANCOM_VARIANT": "legacy" }
+    },
+    {
+      "name": "modern",
+      "displayName": "Modern build: x64, v145 (MSVC 14.52), Windows 10 / Server 2016 and later",
+      "inherits": "base",
+      "architecture": { "value": "x64", "strategy": "set" },
+      "toolset": { "value": "v145,host=x64", "strategy": "set" },
+      "cacheVariables": { "SPANCOM_VARIANT": "modern" }
+    },
+    {
+      "name": "legacy-analyze",
+      "displayName": "Legacy build with static analysis",
+      "inherits": "legacy",
+      "cacheVariables": { "SPANCOM_ANALYZE": "ON" }
+    },
+    {
+      "name": "modern-analyze",
+      "displayName": "Modern build with static analysis",
+      "inherits": "modern",
+      "cacheVariables": { "SPANCOM_ANALYZE": "ON" }
+    },
+    {
+      "name": "modern-asan",
+      "displayName": "Modern build with AddressSanitizer",
+      "inherits": "modern",
+      "cacheVariables": { "SPANCOM_ASAN": "ON" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "legacy", "configurePreset": "legacy", "configuration": "Release" },
+    { "name": "modern", "configurePreset": "modern", "configuration": "Release" },
+    { "name": "legacy-debug", "configurePreset": "legacy", "configuration": "Debug" },
+    { "name": "modern-debug", "configurePreset": "modern", "configuration": "Debug" },
+    { "name": "legacy-analyze", "configurePreset": "legacy-analyze", "configuration": "Release" },
+    { "name": "modern-analyze", "configurePreset": "modern-analyze", "configuration": "Release" },
+    { "name": "modern-asan", "configurePreset": "modern-asan", "configuration": "Debug" }
+  ],
+  "testPresets": [
+    { "name": "legacy", "configurePreset": "legacy", "configuration": "Release", "output": { "outputOnFailure": true } },
+    { "name": "modern", "configurePreset": "modern", "configuration": "Release", "output": { "outputOnFailure": true } },
+    { "name": "legacy-debug", "configurePreset": "legacy", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "modern-debug", "configurePreset": "modern", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "modern-asan", "configurePreset": "modern-asan", "configuration": "Debug", "output": { "outputOnFailure": true } }
+  ]
+}
