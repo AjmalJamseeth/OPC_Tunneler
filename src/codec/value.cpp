@@ -205,6 +205,15 @@ bool decode_value(Reader& r, Value* out, std::size_t depth) {
         return r.fail("format.truncated", std::to_string(n) + " elements cannot fit in " +
                                               std::to_string(r.remaining()) + " bytes");
     }
+    // The memory the elements take once decoded, charged before allocating
+    // (review finding R-07). String contents are charged as they are read.
+    const std::size_t memory_each = fixed > 0                ? fixed
+                                    : element == kVtBstr    ? sizeof(std::wstring) + 1
+                                    : element == kVtDecimal ? sizeof(Decimal)
+                                                            : sizeof(Value);
+    if (!r.charge(sizeof(ArrayData) + n * memory_each, "an array")) {
+        return false;
+    }
     if (fixed > 0) {
         a->fixed.resize(n * fixed);
         if (!r.raw(a->fixed.data(), a->fixed.size())) return false;
@@ -214,6 +223,7 @@ bool decode_value(Reader& r, Value* out, std::size_t depth) {
         for (std::size_t i = 0; i < n; ++i) {
             bool is_null = false;
             if (!r.string(&a->strings[i], &is_null)) return false;
+            if (!r.charge(a->strings[i].size() * sizeof(wchar_t), "a string")) return false;
             a->string_null[i] = is_null ? 1 : 0;
         }
     } else if (element == kVtDecimal) {

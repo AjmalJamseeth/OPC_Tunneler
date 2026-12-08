@@ -25,6 +25,10 @@ struct Limits {
     std::size_t max_array_dims = 8;
     std::size_t max_variant_depth = 4;
     std::size_t max_list_count = 100000;
+    // Memory one decode may allocate for decoded values, counted before it
+    // is allocated (limit.memory). The wire size alone does not bound it: a
+    // 2-byte VARIANT on the wire takes about 80 bytes in memory (R-07).
+    std::size_t max_decoded_bytes = 64u * 1024u * 1024u;
 };
 
 // Why decoding stopped. check is a stable name such as "limit.string" or
@@ -103,6 +107,10 @@ public:
     // hold (limit.count).
     bool count(std::uint32_t* out, std::size_t min_item_bytes, const char* what);
 
+    // Counts memory about to be allocated for decoded data against
+    // max_decoded_bytes (limit.memory). Call before allocating.
+    bool charge(std::size_t bytes, const char* what);
+
     // Refuses trailing bytes (format.trailing).
     bool expect_end();
 
@@ -122,6 +130,7 @@ private:
     std::size_t size_;
     std::size_t pos_;
     const Limits limits_;  // a copy: callers may pass a temporary
+    std::size_t charged_ = 0;  // charge()
     CodecError error_;
 };
 

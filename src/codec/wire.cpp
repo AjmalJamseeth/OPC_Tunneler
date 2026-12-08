@@ -192,6 +192,16 @@ void Writer::string(const std::wstring& text, bool is_null) {
 Reader::Reader(const void* data, std::size_t size, const Limits& limits)
     : data_(static_cast<const std::uint8_t*>(data)), size_(size), pos_(0), limits_(limits) {}
 
+bool Reader::charge(std::size_t bytes, const char* what) {
+    if (bytes > limits_.max_decoded_bytes - charged_) {
+        return fail("limit.memory", std::string(what) + " would need more than " +
+                                        std::to_string(limits_.max_decoded_bytes) +
+                                        " bytes of memory");
+    }
+    charged_ += bytes;
+    return true;
+}
+
 bool Reader::fail(const char* check, const std::string& detail) {
     if (error_.ok()) {
         error_.check = check;

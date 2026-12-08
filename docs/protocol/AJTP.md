@@ -71,7 +71,7 @@ An array is encoded as:
 - for each dimension, u32 element count and i32 lower bound;
 - then the elements, in safe-array memory order. Fixed-size elements form one block; strings and decimals follow one after another; VT_VARIANT elements are values. Nesting is limited to 4 levels.
 
-The total number of elements may not exceed 4 000 000.
+The total number of elements may not exceed 4 000 000. In addition, the memory that the decoded values of one message would take may not exceed 64 MiB (check `limit.memory`); a receiver counts it before allocating.
 
 The element type is any fixed-size type above, VT_BSTR, VT_DECIMAL or VT_VARIANT. Interface pointers, records and by-reference values are not carried; the tunnel reports TUNNEL_E_TYPE_NOT_SUPPORTED instead. The type facts are cited in `tests/citations/variant-types.md`.
 
