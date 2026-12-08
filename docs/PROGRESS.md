@@ -2,17 +2,22 @@
 
 ## Current position
 
-**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.2 merged.**
+**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.3 merged.**
 
-- **Working on:** WP-1.3 TLS on the transport, cipher policy, node identity, secrets at rest. Brief: `docs/wp/WP-1.3.md`. **Branch:** `wp/1.3-tls`.
-  - [x] 1. Brief and progress entry
-  - [x] 2. Tests first, with stubs (they compile and fail: 19 new tests fail; all earlier tests still pass)
-  - [x] 3. Crypto start-up, secret store, node identity; configuration refuses encryption switches (65 of 65 unit and security tests pass, both builds; TC-207: a standard user gets "access denied" on the key file)
-  - [x] 4. TLS session (33 transport, TLS and security tests pass 10 times in a row in both builds; two real races in the WP-1.2 connection code and one in the dialer were found and fixed, see the brief)
-  - [ ] 5. Full run, merge, progress
-- **Finished:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note; WP-1.1 (core library); WP-1.2 (transport: sockets, listener and dialer, default port 4855, allow-list). Fix to the TLS library (thread safety, ADR-0005 addendum).
-- **Last full run (`build.cmd full`, WP-1.2 merge):** `100% tests passed, 0 tests failed out of 97` in legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
-- **Still waiting for the owner (not blocking Phase 1):** the legacy lab run; Mbed TLS Apache-2.0 confirmation; Core Components package check before shipping; two provisional choices (default port, empty allow-list). Phase 2 stays blocked until the lab runs pass.
+- **Next:** WP-1.4 (codec: frames, message set, VARIANT encoding, limits on every length and count, tunnel error codes). Brief to be written: `docs/wp/WP-1.4.md`. Branch: `wp/1.4-codec`.
+- **Finished:**
+  - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
+  - WP-1.1: core library.
+  - WP-1.2: transport.
+  - WP-1.3: TLS session, node identity, protected secret files.
+  - A fix to the TLS library (thread safety, ADR-0005 addendum).
+- **Last full run (`build.cmd full`, WP-1.3 merge):** `100% tests passed, 0 tests failed out of 118` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+- **Still waiting for the owner (not blocking Phase 1):**
+  - the legacy lab run;
+  - confirmation of the Apache-2.0 licence option for Mbed TLS;
+  - the Core Components package check, before anything ships;
+  - two provisional choices: the default port and the empty allow-list.
+  Phase 2 stays blocked until the lab runs pass.
 
 ## Gate status
 
@@ -47,6 +52,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 1.3 | Done | 8 Dec 2026 | TLS session on the transport with the fixed policy and fingerprint pinning; node identity (P-256, self-signed); secret files protected by the data-protection service (machine scope) and a protected access list. TC-201, TC-202, TC-207 pass. Repeated runs found and fixed two races in the WP-1.2 code (an operation started as the connection aborted; colliding local port on dial). Full run 118/118 in all three builds |
 | 1.2 | Done | 8 Dec 2026 | Transport: completion-port I/O service, connections with bounded send queue, dual-stack listener with allow-list checked before any byte, dialer with name resolution; default port 4855 (ADR-0011). TC-101 (transport part), TC-102, TC-103, TC-104 pass. One test written first was corrected (Windows lists a dual-stack socket twice). Full run 97/97 in all three builds |
 | 1.1 | Done | 8 Dec 2026 | Core library: errors, logging base, strict JSON (own code, ADR-0010), configuration model with line/field/reason errors, store with atomic save, backup at start-up, notification. 46 new tests; the kill-during-save test was shown to fail against a deliberately broken save. Full run 72/72 in all three builds |
 | Fix | Done | 8 Dec 2026 | TLS library made thread-safe (ADR-0005 addendum): parallel handshakes failed about 1 in 1 000 before; new test `tls.stress_parallel`; full run 26/26 in legacy, modern, ASan; analysis clean |

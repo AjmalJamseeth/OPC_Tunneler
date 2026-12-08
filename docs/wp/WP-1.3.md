@@ -111,3 +111,29 @@ Nothing for this package. The access-list test runs as the logged-on user. If th
 3. Crypto start-up, secret store, node identity.
 4. TLS session.
 5. Full run (`build.cmd full`) reported verbatim; merge; progress updated.
+
+## Result (8 December 2026)
+
+`build.cmd full`:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 118
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 118
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 118
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+Evidence printed by the tests:
+
+- TC-207: `access list: D:P(A;;FA;;;SY)(A;;FA;;;BA)` and `standard user opening the key file: error 5` (access denied).
+- Pinning: `client closed: io_error: TLS handshake failed: peer certificate not authorised (fingerprint …) (-0x2700)`.
+
+Other changes during the run:
+
+- The AddressSanitizer build found a read past the end of a string literal in one of the new security tests. The test's length argument was wrong (28 instead of 25); it was corrected, and the test still checks the same thing.
+- Static analysis asked for the 16 KiB receive buffer to move off the stack, into the session.

@@ -159,6 +159,7 @@ struct TlsSession::State {
     bool peer_rejected = false;
     std::string seen_fingerprint;
     Error fail_reason;         // set when the session failed
+    std::vector<unsigned char> read_buffer = std::vector<unsigned char>(16384);  // one record
     State() { mbedtls_ssl_init(&ssl); }
     ~State() { mbedtls_ssl_free(&ssl); }
     State(const State&) = delete;
@@ -352,10 +353,9 @@ void TlsSession::on_bytes(const std::uint8_t* data, std::size_t size) {
             }
         }
         while (!st.finished && st.handshake_done) {
-            unsigned char buf[16384];
-            const int ret = mbedtls_ssl_read(&st.ssl, buf, sizeof buf);
+            const int ret = mbedtls_ssl_read(&st.ssl, st.read_buffer.data(), st.read_buffer.size());
             if (ret > 0) {
-                ev.data.push_back(std::string(reinterpret_cast<const char*>(buf),
+                ev.data.push_back(std::string(reinterpret_cast<const char*>(st.read_buffer.data()),
                                               static_cast<std::size_t>(ret)));
                 continue;
             }

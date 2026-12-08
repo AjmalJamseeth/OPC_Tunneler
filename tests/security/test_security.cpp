@@ -38,7 +38,7 @@ int count(const std::string& s, const std::string& part) {
 }  // namespace
 
 TEST_CASE("security.secret_round_trip") {
-    const std::string secret("node private key \x01\x02\x00\xFF end", 28);
+    const std::string secret("node private key \x01\x02\x00\xFF end", 25);  // 25 characters, one of them a NUL
     auto blob = sec::protect(secret);
     CHECK(blob.ok());
     auto back = sec::unprotect(blob.value());
