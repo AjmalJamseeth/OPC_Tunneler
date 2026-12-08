@@ -214,7 +214,17 @@ Error Link::start() {
         if (!le.ok()) {
             return le;
         }
-        set_state(LinkState::waiting, "waiting for the peer to connect");
+        if (settings_.allow.empty()) {
+            // Shown in the status and the overview: nobody can connect until
+            // the partner's address is listed (owner decision).
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                status_.last_error = transport::kEmptyAllowListText;
+            }
+            set_state(LinkState::waiting, transport::kEmptyAllowListText);
+        } else {
+            set_state(LinkState::waiting, "waiting for the peer to connect");
+        }
     } else {
         tls_client_ = ctx.take();
         dial();

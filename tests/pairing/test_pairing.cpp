@@ -121,6 +121,8 @@ link::LinkSettings settings(const Node& n, const char* link_name) {
 bool start_exporter(Env& env, Node& a) {
     link::LinkSettings s = settings(a, "importers");
     s.mode = spancom::config::LinkMode::listen;
+    std::string why_allow;  // an empty allow-list admits nobody
+    spancom::net::AllowList::parse(std::vector<std::string>{"127.0.0.0/8", "::1"}, &s.allow, &why_allow);
     s.port = 0;
     a.link = link::Link::create(env.io, env.timers, a.id, s, a.handlers());
     return a.link->start().ok();

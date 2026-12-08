@@ -91,7 +91,8 @@ public:
     static bool parse(const std::vector<std::string>& entries, AllowList* out,
                       std::string* reason);
 
-    // An empty list admits every address (provisional, WP-1.2 brief).
+    // An empty list admits nobody: every partner address must be listed
+    // (owner decision, 8 December 2026).
     bool empty() const { return ranges_.empty(); }
     bool admits(const IpAddress& address) const;
 

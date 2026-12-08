@@ -1,6 +1,6 @@
 # ADR-0005 — TLS library: Mbed TLS 4.1 (LTS)
 
-- **Date:** 7 December 2026. **Work package:** WP-0.2. **Status:** *provisional* — confirmed when the WP-0.2 lab reports from Server 2008 SP2 … 2012 R2 show `RESULT: PASS` (owner action), and the licence is confirmed in WP-0.6.
+- **Date:** 7 December 2026. **Work package:** WP-0.2. **Status:** *provisional* — confirmed when the WP-0.2 lab reports from Server 2008 SP2 … 2012 R2 show `RESULT: PASS` (owner action). The licence option (Apache-2.0) was confirmed by the owner on 8 December 2026.
 
 ## Decision
 
@@ -34,7 +34,7 @@ Policy built on it (Part 2, 5.9):
 ## Open
 
 - Lab results on each legacy system (owner).
-- Licence confirmation (WP-0.6, owner).
+- Licence confirmation: **done** — the owner confirmed the Apache-2.0 option on 8 December 2026 (`docs/adr/OWNER-REPLY-2026-12-08.md`, item 1).
 
 ## Addendum, 8 December 2026: thread safety switched on
 

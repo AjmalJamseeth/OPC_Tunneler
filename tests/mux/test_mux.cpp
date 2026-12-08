@@ -120,6 +120,8 @@ struct Pair {
         ls.name = "server";
         ls.node_id = "server";
         ls.mode = spancom::config::LinkMode::listen;
+        std::string why_allow;  // an empty allow-list admits nobody
+        spancom::net::AllowList::parse(std::vector<std::string>{"127.0.0.0/8", "::1"}, &ls.allow, &why_allow);
         ls.peer_check = transport::pin_fingerprint(client.id->fingerprint());
         ls.capabilities = compression_server ? link::kCapabilityCompression : 0;
         ls.keepalive_ms = 250;
