@@ -178,9 +178,12 @@ TEST_CASE("core.net_allow_list") {
     CHECK(net::parse_ip("fd00::5", &a) && list.admits(a));
     CHECK(net::parse_ip("::ffff:10.1.2.9", &a) && list.admits(a));
     CHECK(net::parse_ip("127.0.0.1", &a) && !list.admits(a));
-    // Empty list: everything admitted (provisional decision, WP-1.2).
+    // Empty list: nobody admitted. Changed by the owner's decision of
+    // 8 December 2026 (docs/adr/OWNER-REPLY-2026-12-08.md, item 3); it was
+    // "everything admitted" (provisional, WP-1.2).
     net::AllowList empty;
-    CHECK(empty.empty() && empty.admits(a));
+    CHECK(empty.empty() && !empty.admits(a));
+    CHECK(net::parse_ip("::1", &a) && !empty.admits(a));
     // A bad entry is named.
     CHECK(!net::AllowList::parse({"10.1.2.0/24", "10.1.2.3/24"}, &list, &why));
     CHECK(why.find("10.1.2.3/24") != std::string::npos);

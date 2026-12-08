@@ -735,7 +735,9 @@ void Listener::on_accept(AcceptOp* op, std::uint32_t error) {
         op->socket.reset_hard();
         refill();
         if (handlers_.on_refused) {
-            handlers_.on_refused(peer_text, "source address not in the allow-list");
+            handlers_.on_refused(peer_text, config_.allow.empty()
+                                                ? kEmptyAllowListText
+                                                : "source address not in the allow-list");
         }
         return;
     }

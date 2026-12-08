@@ -84,6 +84,7 @@ inline config::Config listen_config(const char* node, std::uint16_t port,
     config::Link l;
     l.name = "to-client";
     l.mode = config::LinkMode::listen;
+    l.allow = std::vector<std::string>{"127.0.0.0/8", "::1"};  // an empty allow-list admits nobody
     l.address = "127.0.0.1";
     l.port = port;
     l.peer_fingerprint = peer_fp;

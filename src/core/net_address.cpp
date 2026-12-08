@@ -292,9 +292,8 @@ bool AllowList::parse(const std::vector<std::string>& entries, AllowList* out,
 }
 
 bool AllowList::admits(const IpAddress& address) const {
-    if (ranges_.empty()) {
-        return true;
-    }
+    // Empty: nobody. Every partner address must be listed (owner decision,
+    // 8 December 2026; replaces the provisional "empty admits any" of WP-1.2).
     for (const IpRange& r : ranges_) {
         if (r.contains(address)) {
             return true;

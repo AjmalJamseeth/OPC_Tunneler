@@ -114,6 +114,9 @@ link::LinkSettings base_settings(const char* name, spancom::config::LinkMode mod
     s.build = "test build";
     s.reconnect_first_ms = 500;
     s.reconnect_max_ms = 5000;
+    // An empty allow-list admits nobody (owner decision, 8 December 2026).
+    std::string why;
+    spancom::net::AllowList::parse(std::vector<std::string>{"127.0.0.0/8", "::1"}, &s.allow, &why);
     return s;
 }
 
@@ -561,5 +564,23 @@ TEST_CASE("link.r13_allow_list_refusal_is_reported") {
         }
     }
     closesocket(s);
+    listener.link->stop();
+}
+
+TEST_CASE("link.empty_allow_list_shown_in_status") {
+    // Owner decision, 8 December 2026: the reason is visible in the link's
+    // status, so that the overview can show it.
+    Env env;
+    Node listener("listener");
+    link::LinkSettings ls = base_settings("listener", spancom::config::LinkMode::listen);
+    ls.port = 0;
+    ls.allow = spancom::net::AllowList();  // empty
+    listener.link = link::Link::create(env.io, env.timers, listener.id, ls, listener.handlers());
+    CHECK(listener.link->start().ok());
+    const link::LinkStatus st = listener.link->status();
+    std::printf("    state %s, last error: %s\n", link::link_state_name(st.state),
+                st.last_error.c_str());
+    CHECK(st.state == LinkState::waiting);
+    CHECK_STR_EQ(st.last_error, "allow-list empty: no partner can connect");
     listener.link->stop();
 }

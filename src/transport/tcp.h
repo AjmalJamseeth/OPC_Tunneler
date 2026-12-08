@@ -151,6 +151,9 @@ private:
     std::uint16_t local_port_ = 0;
 };
 
+// Why a listener with an empty allow-list refuses every connection.
+const char* const kEmptyAllowListText = "allow-list empty: no partner can connect";
+
 struct ListenerConfig {
     std::string bind_address;  // empty: every local address, IPv4 and IPv6
     std::uint16_t port = 0;    // 0 here means "any free port" (tests); the
