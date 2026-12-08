@@ -9,6 +9,8 @@ add_library(spancom_codec STATIC
   frame.h
   messages.cpp
   messages.h
+  session.cpp
+  session.h
   tunnel_errors.cpp
   tunnel_errors.h
   value.cpp

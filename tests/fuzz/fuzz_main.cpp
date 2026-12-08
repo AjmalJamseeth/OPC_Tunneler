@@ -23,6 +23,7 @@
 #include "codec/compress.h"
 #include "codec/frame.h"
 #include "codec/messages.h"
+#include "codec/session.h"
 #include "codec/value.h"
 #include "codec/wire.h"
 #include "core/config.h"
@@ -242,6 +243,132 @@ void run_messages(const std::string& in) {
     }
 }
 
+// Session messages (WP-2.1): a tag byte chooses the type.
+template <typename T>
+void add_seed(std::vector<std::string>* s, unsigned tag, const T& m) {
+    s->push_back(std::string(1, static_cast<char>(tag)) + codec::encode(m));
+}
+
+std::vector<std::string> seeds_session() {
+    std::vector<std::string> s;
+    codec::Open o;
+    o.exposure = L"Plant.Server";
+    add_seed(&s, 0, o);
+    codec::OpenAck oa;
+    oa.status.vendor_info = L"v";
+    add_seed(&s, 1, oa);
+    add_seed(&s, 2, codec::CloseSession());
+    add_seed(&s, 3, codec::StatusResult());
+    add_seed(&s, 4, codec::ShutdownNotice());
+    codec::AddGroup ag;
+    ag.name = L"g";
+    add_seed(&s, 5, ag);
+    add_seed(&s, 6, codec::AddGroupResult());
+    add_seed(&s, 7, codec::SetGroupState());
+    add_seed(&s, 8, codec::SetGroupStateResult());
+    add_seed(&s, 9, codec::RemoveGroup());
+    add_seed(&s, 10, codec::ResultOnly());
+    codec::AddItems ai;
+    codec::ItemDef d;
+    d.item_id = L"A.B";
+    d.blob = "bb";
+    ai.items.push_back(d);
+    ai.items.push_back(d);
+    add_seed(&s, 11, ai);
+    codec::AddItemsResult air;
+    air.items.resize(2);
+    add_seed(&s, 12, air);
+    codec::ItemHandles ih;
+    ih.handles = {1, 2, 3};
+    add_seed(&s, 13, ih);
+    codec::SetDatatypes sd;
+    sd.handles = {1, 2};
+    sd.types = {3, 5};
+    add_seed(&s, 14, sd);
+    codec::ItemErrors ie;
+    ie.errors = {0, 1};
+    add_seed(&s, 15, ie);
+    codec::Read rd;
+    rd.handles = {1};
+    add_seed(&s, 16, rd);
+    codec::ReadResult rr;
+    rr.items.resize(1);
+    rr.items[0].value = sample_value(1);
+    add_seed(&s, 17, rr);
+    codec::Write wr;
+    wr.handles = {1, 2};
+    wr.values = {sample_value(0), sample_value(2)};
+    add_seed(&s, 18, wr);
+    codec::AsyncRead ar;
+    ar.handles = {4};
+    add_seed(&s, 19, ar);
+    codec::AsyncWrite aw;
+    aw.handles = {4};
+    aw.values = {sample_value(3)};
+    add_seed(&s, 20, aw);
+    add_seed(&s, 21, codec::Refresh());
+    add_seed(&s, 22, codec::Cancel());
+    codec::ItemValues iv;
+    iv.items.resize(2);
+    iv.items[1].value = sample_value(4);
+    add_seed(&s, 23, iv);
+    codec::WriteComplete wc;
+    wc.clients = {1};
+    wc.errors = {0};
+    add_seed(&s, 24, wc);
+    add_seed(&s, 25, codec::CancelComplete());
+    return s;
+}
+
+template <typename T>
+void decode_as(const std::string& p) {
+    T m;
+    codec::CodecError e;
+    if (codec::decode(p, &m, &e)) {
+        // A message that decodes must encode to the same bytes.
+        if (codec::encode(m) != p) {
+            std::printf("FINDING: session message re-encodes differently\n");
+            std::fflush(stdout);
+            std::abort();
+        }
+    }
+}
+
+void run_session(const std::string& in) {
+    if (in.empty()) {
+        return;
+    }
+    const std::string p = in.substr(1);
+    switch (static_cast<unsigned char>(in[0]) % 26) {
+    case 0: decode_as<codec::Open>(p); break;
+    case 1: decode_as<codec::OpenAck>(p); break;
+    case 2: decode_as<codec::CloseSession>(p); break;
+    case 3: decode_as<codec::StatusResult>(p); break;
+    case 4: decode_as<codec::ShutdownNotice>(p); break;
+    case 5: decode_as<codec::AddGroup>(p); break;
+    case 6: decode_as<codec::AddGroupResult>(p); break;
+    case 7: decode_as<codec::SetGroupState>(p); break;
+    case 8: decode_as<codec::SetGroupStateResult>(p); break;
+    case 9: decode_as<codec::RemoveGroup>(p); break;
+    case 10: decode_as<codec::ResultOnly>(p); break;
+    case 11: decode_as<codec::AddItems>(p); break;
+    case 12: decode_as<codec::AddItemsResult>(p); break;
+    case 13: decode_as<codec::ItemHandles>(p); break;
+    case 14: decode_as<codec::SetDatatypes>(p); break;
+    case 15: decode_as<codec::ItemErrors>(p); break;
+    case 16: decode_as<codec::Read>(p); break;
+    case 17: decode_as<codec::ReadResult>(p); break;
+    case 18: decode_as<codec::Write>(p); break;
+    case 19: decode_as<codec::AsyncRead>(p); break;
+    case 20: decode_as<codec::AsyncWrite>(p); break;
+    case 21: decode_as<codec::Refresh>(p); break;
+    case 22: decode_as<codec::Cancel>(p); break;
+    case 23: decode_as<codec::ItemValues>(p); break;
+    case 24: decode_as<codec::WriteComplete>(p); break;
+    default: decode_as<codec::CancelComplete>(p); break;
+    }
+}
+
 std::vector<std::string> seeds_values() {
     std::vector<std::string> s;
     for (int k = 0; k < 6; ++k) {
@@ -365,6 +492,7 @@ const Target kTargets[] = {
     {"json", seeds_json, run_json},
     {"config", seeds_config, run_config},
     {"pairing", seeds_pairing, run_pairing},
+    {"session", seeds_session, run_session},
 };
 
 // --------------------------------------------------------------- mutator

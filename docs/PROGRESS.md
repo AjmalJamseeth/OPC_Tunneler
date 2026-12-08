@@ -9,7 +9,7 @@
   - [x] 2. OPC DA definitions and citations; all 14 interfaces match the Core Components registration (name, identifier, method count) in all three builds
   - [x] 3. Test simulation server: activation, groups, items, synchronous read and write (driven through the Core Components proxies in all three builds; confirms the method order of the definitions)
   - [x] 4. Test simulation server: subscriptions, IOPCAsyncIO2, shutdown, hang on command (5 OPC tests pass in all three builds)
-  - [ ] 5. Session messages: protocol description, codec, limits, fuzz target
+  - [x] 5. Session messages: protocol description (AJTP 6c), codec, limits, fuzz target. The new fuzz target found one defect at once (a null string accepted, so one message had two encodings), now refused with `format.null`
   - [ ] 6. Connector against the test simulation server
   - [ ] 7. Connector behind a link, driven by a scripted peer (acceptance); full run; merge
 - **Sources:**
