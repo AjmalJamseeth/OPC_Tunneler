@@ -7,7 +7,7 @@
 - **Working on:** WP-2.11 service host. Brief: `docs/wp/WP-2.11.md`. **Branch:** `wp/2.11-service-host`.
   - [x] 1. Brief and progress entry
   - [x] 2. Host library, status file; two hosts link up (3 tests pass in all three builds)
-  - [ ] 3. Console and service modes; install with recovery actions; administrator script
+  - [x] 3. Console and service modes; install with recovery actions; administrator script (`service.console_process` passes; the service-mode run is an owner action)
   - [ ] 4. Watchdog and crash dumps
   - [ ] 5. Full run, merge, progress
 - **Then:** WP-2.1 to WP-2.8 and WP-2.12, once the OPC DA specifications and a simulation server are on the laptop (Owner actions open).
@@ -43,6 +43,10 @@
   1. Put the OPC Foundation specifications for Data Access 2.05a and 3.0 (PDF files, as you have them from the OPC Foundation) in `D:\Dev\OPC_specs`. That folder is **outside** the repository on purpose: the documents are copyrighted and must not be committed or published.
   2. Install one OPC DA simulation server on the build laptop: any free one you know and trust, preferably one that supports both DA 2.05a and DA 3.0. Write its name here, or tell the next session.
   The OPC Core Components are already installed on the laptop (checked 8 December 2026).
+- **Service-mode run, WP-2.11 (weekend; about 5 minutes; needs administrator rights).**
+  1. Run `build.cmd` and check that it ends with `ALL STEPS PASSED`.
+  2. Open a command prompt with "Run as administrator", go to `D:\Dev\OPC_Tunneler`, and run `tests\service\run-as-service.cmd`.
+  3. It installs a test service named SpanComTest, starts it, links to it, checks the Windows recovery actions, and removes it. `RESULT: PASS` at the end means the acceptance test of WP-2.11 passed in service mode. Paste the output to the next session.
 - **24-hour fuzz run (TC-114; needed for gate G-1; start it when the laptop can run for a day untouched).**
   1. Run `build.cmd full` and check that it ends with `ALL STEPS PASSED (full)`.
   2. In a command prompt in `D:\Dev\OPC_Tunneler`, run `tests\fuzz\run-24h.cmd`. It runs for 24 hours.

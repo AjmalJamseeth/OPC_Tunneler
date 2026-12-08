@@ -6,6 +6,7 @@
 #include <string>
 
 #include "service/host.h"
+#include "service/service_control.h"
 #include "service_test_util.h"
 #include "testrunner.h"
 #include "transport/io_service.h"
@@ -109,4 +110,151 @@ TEST_CASE("service.host_refuses_to_start_without_configuration") {
     std::printf("    %s\n", e.to_string().c_str());
     CHECK(!e.ok());
     CHECK(e.message().find("no usable configuration") != std::string::npos);
+}
+
+namespace {
+
+// A spancom console process with its own process group, so that it alone
+// receives the Ctrl+Break sent to it.
+struct Child {
+    PROCESS_INFORMATION pi = {};
+    bool started = false;
+
+    bool start(const std::wstring& args, const wchar_t* extra_env = nullptr) {
+        std::wstring cmd = L"\"" + std::wstring(SPANCOM_EXE_PATH) + L"\" " + args;
+        STARTUPINFOW si = {};
+        si.cb = sizeof si;
+        if (extra_env != nullptr) {
+            SetEnvironmentVariableW(extra_env, L"1");
+        }
+        started = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE,
+                                 CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &si, &pi) != 0;
+        if (extra_env != nullptr) {
+            SetEnvironmentVariableW(extra_env, nullptr);
+        }
+        return started;
+    }
+    bool ctrl_break() { return GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pi.dwProcessId) != 0; }
+    // The exit code, or STILL_ACTIVE when it has not ended within ms.
+    DWORD wait(unsigned ms) {
+        if (!started) {
+            return 0xFFFFFFFFu;
+        }
+        WaitForSingleObject(pi.hProcess, ms);
+        DWORD code = STILL_ACTIVE;
+        GetExitCodeProcess(pi.hProcess, &code);
+        return code;
+    }
+    ~Child() {
+        if (started) {
+            if (wait(0) == STILL_ACTIVE) {
+                TerminateProcess(pi.hProcess, 99);
+                WaitForSingleObject(pi.hProcess, 5000);
+            }
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("service.console_process") {
+    // TUN-002: the program in console mode, two processes linked; Ctrl+Break
+    // stops each in order, with exit code 0.
+    if (GetConsoleWindow() == nullptr && !AllocConsole()) {
+        std::printf("    no console available\n");
+    }
+    spancom::transport::WinsockScope winsock;
+    DataRoot a;
+    DataRoot b;
+    const std::string fa = spancom::test::make_identity(a, "node-a");
+    const std::string fb = spancom::test::make_identity(b, "node-b");
+    const std::uint16_t port = spancom::test::free_port();
+    CHECK(spancom::test::write_config(a, spancom::test::listen_config("node-a", port, fb)));
+    CHECK(spancom::test::write_config(b, spancom::test::dial_config("node-b", port, fa)));
+    Child ca;
+    Child cb;
+    CHECK(ca.start(L"console --data \"" + a.path() + L"\""));
+    CHECK(cb.start(L"console --data \"" + b.path() + L"\""));
+    CHECK(wait_for([&] {
+        return status_field(a, "links.0.state") == "up" && status_field(b, "links.0.state") == "up";
+    }, 15000));
+    std::printf("    processes %s and %s: links %s / %s\n", status_field(a, "pid").c_str(),
+                status_field(b, "pid").c_str(), status_field(a, "links.0.state").c_str(),
+                status_field(b, "links.0.state").c_str());
+    CHECK(cb.ctrl_break());
+    CHECK(ca.ctrl_break());
+    const DWORD xa = ca.wait(10000);
+    const DWORD xb = cb.wait(10000);
+    std::printf("    exit codes %lu / %lu\n", xa, xb);
+    CHECK(xa == 0);
+    CHECK(xb == 0);
+    CHECK_STR_EQ(status_field(a, "state"), "stopped");
+    CHECK_STR_EQ(status_field(b, "state"), "stopped");
+}
+
+TEST_CASE("manual.as_windows_service") {
+    // TUN-002 and REL-009 in service mode. Needs administrator rights; run by
+    // tests/service/run-as-service.cmd, not by the normal test run. Installs
+    // spancom.exe as a test service (listening side), starts it through
+    // Windows, links a console host to it, reads back the recovery actions,
+    // and removes the service again.
+    const wchar_t* const kName = L"SpanComTest";
+    spancom::transport::WinsockScope winsock;
+    DataRoot a;  // the service
+    DataRoot b;  // the console host
+    const std::string fa = spancom::test::make_identity(a, "service-node");
+    const std::string fb = spancom::test::make_identity(b, "console-node");
+    const std::uint16_t port = spancom::test::free_port();
+    CHECK(spancom::test::write_config(a, spancom::test::listen_config("service-node", port, fb)));
+    CHECK(spancom::test::write_config(b, spancom::test::dial_config("console-node", port, fa)));
+    svc::uninstall_service(kName);  // a left-over from an interrupted run
+    const spancom::Error ie = svc::install_service(kName, a.path(), L"", L"", SPANCOM_EXE_PATH);
+    std::printf("    install: %s\n", ie.ok() ? "ok" : ie.to_string().c_str());
+    CHECK(ie.ok());
+    if (!ie.ok()) {
+        return;
+    }
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    SC_HANDLE s = scm ? OpenServiceW(scm, kName, SERVICE_START | SERVICE_QUERY_CONFIG |
+                                                     SERVICE_QUERY_STATUS)
+                      : nullptr;
+    CHECK(s != nullptr);
+    if (s != nullptr) {
+        // Recovery actions, as Windows stores them.
+        BYTE buf[1024] = {};
+        DWORD need = 0;
+        CHECK(QueryServiceConfig2W(s, SERVICE_CONFIG_FAILURE_ACTIONS, buf, sizeof buf, &need) != 0);
+        const SERVICE_FAILURE_ACTIONSW* fa_info = reinterpret_cast<SERVICE_FAILURE_ACTIONSW*>(buf);
+        CHECK(fa_info->cActions == 3);
+        CHECK(fa_info->dwResetPeriod == svc::kFailureResetSeconds);
+        for (DWORD i = 0; i < fa_info->cActions && i < 3; ++i) {
+            std::printf("    recovery action %lu: restart after %lu ms\n", i + 1,
+                        fa_info->lpsaActions[i].Delay);
+            CHECK(fa_info->lpsaActions[i].Type == SC_ACTION_RESTART);
+            CHECK(fa_info->lpsaActions[i].Delay == svc::kRestartDelaysMs[i]);
+        }
+        CHECK(StartServiceW(s, 0, nullptr) != 0);
+        CHECK(wait_for([&] { return status_field(a, "state") == "running"; }, 15000));
+        svc::HostOptions o = options(b);
+        svc::Host console_host(o);
+        CHECK(console_host.start().ok());
+        CHECK(wait_for([&] {
+            return status_field(a, "links.0.state") == "up" &&
+                   status_field(b, "links.0.state") == "up";
+        }, 15000));
+        std::printf("    service process %s: link %s; console host: link %s\n",
+                    status_field(a, "pid").c_str(), status_field(a, "links.0.state").c_str(),
+                    status_field(b, "links.0.state").c_str());
+        console_host.stop();
+        CloseServiceHandle(s);
+    }
+    if (scm != nullptr) {
+        CloseServiceHandle(scm);
+    }
+    const spancom::Error ue = svc::uninstall_service(kName);
+    std::printf("    uninstall: %s\n", ue.ok() ? "ok" : ue.to_string().c_str());
+    CHECK(ue.ok());
+    CHECK(wait_for([&] { return status_field(a, "state") == "stopped"; }, 15000));
 }

@@ -5,6 +5,8 @@ add_library(spancom_service STATIC
   host.h
   crash.cpp
   crash.h
+  service_control.cpp
+  service_control.h
 )
 target_include_directories(spancom_service PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(spancom_service
