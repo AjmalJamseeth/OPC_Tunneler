@@ -77,7 +77,10 @@ Result<std::string> unprotect(const std::string& blob) {
     std::unique_ptr<void, LocalFreeDeleter> owned(out.pbData);
     std::string secret(reinterpret_cast<const char*>(out.pbData), out.cbData);
     SecureZeroMemory(out.pbData, out.cbData);
-    return secret;
+    // Moved, not copied: Result takes its value by value, and under C++14 a
+    // plain "return secret;" would copy it, leaving an un-wiped copy of the
+    // key in freed memory (review note R-15).
+    return Result<std::string>(std::move(secret));
 }
 
 Result<std::string> current_account_sid() {

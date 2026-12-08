@@ -136,7 +136,7 @@ Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved
    - Otherwise it answers with HELLO_ACK: the adopted version and the agreed capabilities.
 3. The link is up when the peer's HELLO_ACK names the same version. A second HELLO, or a HELLO_ACK out of order, is a protocol error (`state.duplicate`, `state.unexpected`). So is any message on another channel before the link is up.
 4. **Keep-alive:**
-   - each side sends KEEPALIVE every interval (default 2 s, range 250 ms to 60 s). It may send up to a tenth of the interval early, never late;
+   - each side sends KEEPALIVE every interval (default 2 s, range 250 ms to 60 s). It may send up to one supervision tick early (a fifth of the interval, at most 100 ms), never late;
    - the receiver answers with KEEPALIVE_ACK carrying the token unchanged. The token is the sender's clock (timestamp), so the sender gets the round-trip time.
 5. **Loss detection:** any bytes received count as a sign of life. When nothing has arrived for interval × missed (default 3, range 2 to 10; at least 750 ms in total), the link is down.
 6. **Errors:** a frame that breaks a rule closes the link with ERROR, whose check names the rule (section 2, and the field checks of section 6). ERROR and CLOSE from the peer end the link with the peer's reason.

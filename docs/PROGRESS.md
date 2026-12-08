@@ -7,7 +7,7 @@
 - **Working on:** WP-1.9 independent review of protocol and security. Brief: `docs/wp/WP-1.9.md`. **Branch:** `wp/1.9-review`.
   - [x] 1. Brief and progress entry
   - [x] 2. Independent review (fresh-context reviewer); findings in `docs/reviews/WP-1.9-review.md`: 0 critical, 7 major (R-01 to R-07), 7 minor, 2 notes; the security design was judged sound
-  - [ ] 3. Findings closed. Done: R-01 to R-14. Next: R-15, R-16 (notes)
+  - [x] 3. Findings closed: R-01 to R-14 fixed, each with a test (two by reading only); R-15 and R-16 notes handled; three provisional ADRs (0015 to 0017)
   - [ ] 4. Full run, merge, progress and gate G-1 summary
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
@@ -53,6 +53,10 @@
   2. In a command prompt in `D:\Dev\OPC_Tunneler`, run `tests\fuzz\run-24h.cmd`. It runs for 24 hours.
   3. The report appears in `tests\fuzz\results\fuzz-24h-<computer>-<date>.txt`. Commit it, or paste its last lines to the next session.
   `RESULT: PASS` at the end means TC-114 passed. Any `FINDING` line comes with a saved input file: keep it for the next session.
+- **Three small decisions from the review (not urgent; about 10 minutes; read the three files).**
+  - `docs/adr/ADR-0015-enrolment-grace-after-expiry.md`: after a pairing token expires, unknown certificates can still reach the enrolment step for 24 hours, so that a late importer is told "expired". Choose (a) keep 24 hours, (b) 1 hour (recommended), or (c) close at expiry.
+  - `docs/adr/ADR-0017-merge-rule-reading.md`: confirm that a newer value may replace a waiting one at once (recommended), rather than only after the group's update period.
+  - `docs/adr/ADR-0016-shared-io-and-timer-threads.md`: for information only. The links share threads instead of one thread per link; nothing visible changes.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.
   - What the tunnel guarantees instead (NFR-003):

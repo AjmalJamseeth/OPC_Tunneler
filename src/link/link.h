@@ -101,6 +101,9 @@ struct LinkStatus {
 
 class Link : public std::enable_shared_from_this<Link> {
 public:
+    // Handlers run on the shared I/O and timer threads, under the link's
+    // callback lock, one at a time. They must not block (no COM call, disk
+    // write or wait): that would delay keep-alives on every link (ADR-0016).
     struct Handlers {
         // Every change of state, with the reason (empty when there is none).
         std::function<void(LinkState state, const std::string& reason)> on_state;

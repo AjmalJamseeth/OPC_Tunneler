@@ -14,12 +14,15 @@ namespace link {
 
 // Locks, in the order they may be taken:
 //   callback_mutex_ (recursive)  serialises callbacks to the layer above;
-//   mutex_                        link state; never held while sending or
-//                                 calling back, never held while cancelling
-//                                 a timer (a running timer may need it);
+//                                 taken through CallbackLock;
 //   Conn::send_mutex              keeps frames and sequence numbers in order;
 //                                 held while queuing on the TLS session,
-//                                 which never waits.
+//                                 which never waits nor calls back;
+//   mutex_                        link state; taken briefly, also inside
+//                                 send_mutex (send_on); never held while
+//                                 sending, calling back or cancelling a
+//                                 timer (a running timer may need it).
+// Nothing takes send_mutex while holding mutex_ (review note R-16).
 
 // Holds callback_mutex_ and records which thread holds it, so that stop()
 // can tell whether it runs inside a callback (review finding R-05).

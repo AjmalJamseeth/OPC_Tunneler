@@ -46,6 +46,9 @@ public:
     // id); otherwise a tunnel error code (codec/tunnel_errors.h).
     typedef std::function<void(std::uint32_t result, const std::string& body)> Completion;
 
+    // Handlers and request completions run on the shared I/O and timer
+    // threads. They must not block (no COM call, disk write or wait): hand
+    // such work to another thread (ADR-0016).
     struct Handlers {
         // A request from the peer: answer it with respond().
         std::function<void(std::uint32_t channel, std::uint16_t type, std::uint32_t request_id,
