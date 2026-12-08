@@ -8,7 +8,7 @@
   - [x] 1. Brief, ADR-0013 (own compressor, provisional), ADR-0014 (TC-110 reading, needs the owner), progress entry
   - [x] 2. Tests first, with stubs (they compile and fail: 10 new tests fail; the 163 earlier tests pass)
   - [x] 3. Compressor and compressed frames (19 of 19 codec tests pass, both builds; one WP-1.4 test input updated, see the brief)
-  - [ ] 4. Mux: channels, credit, queues and merging, request table
+  - [x] 4. Mux: channels, credit, queues and merging, request table (TC-109, TC-110 under ADR-0014, TC-113 pass 3 times in a row in both builds)
   - [ ] 5. Protocol description, full run, merge, progress
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.

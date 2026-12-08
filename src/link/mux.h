@@ -129,12 +129,13 @@ private:
     void on_link_message(const codec::Message& m);
     void deliver(const codec::Message& m);
     void consumed(std::uint32_t channel, std::size_t bytes);
-    void complete(std::uint32_t request_id, std::uint32_t result, const std::string& body);
+    bool complete(std::uint32_t request_id, std::uint32_t result, const std::string& body);
     void fail_all(bool link_lost);
 
     TimerService& timers_;
     Settings settings_;
     Handlers handlers_;
+    std::mutex send_mutex_;  // keeps the order of sends to the link
     mutable std::mutex mutex_;
     std::shared_ptr<Link> link_;
     bool dialing_side_ = true;

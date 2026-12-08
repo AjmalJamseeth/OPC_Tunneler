@@ -34,6 +34,21 @@ The second sentence of TC-110 cannot be met by any design.
 - No call is executed twice, and no call is reported done when it was not.
 - Only the wording of TC-110's pass criterion changes, from an impossible equality to the strongest statement that is true.
 
+## Measured (8 December 2026, WP-1.7)
+
+`mux.tc110_exactly_once`: 100 000 writes, 50 link resets.
+
+| Build | Done | Link down | Interrupted | Executed by the server |
+|---|---|---|---|---|
+| Legacy | 95 765 | 12 | 4 223 | 98 312 |
+| Modern | 92 895 | 5 | 7 100 | 97 266 |
+
+So 2 547 (legacy) and 4 371 (modern) writes were executed even though the client was told "interrupted". This is the uncertain window this record describes. It is real and it is large, which is why the manual must say it. In both builds:
+
+- nothing was executed twice;
+- no write that failed "link down" was executed;
+- every write reported done was executed.
+
 ## Owner
 
 **Decision needed (not blocking Phase 1):** accept this reading of TC-110, or say what else is wanted. Until then WP-1.7 tests the criteria above, and records TC-110 as "passed under ADR-0014, owner's confirmation open".

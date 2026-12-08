@@ -31,6 +31,7 @@ struct Link::Conn {
     bool hello_received = false;
     bool up = false;
     bool dead = false;
+    bool compress = false;            // compression agreed (NET-004)
     bool enrolling = false;           // server: accepted only to enrol (WP-1.6)
     bool awaiting_enrol_ack = false;  // client: ENROL sent, no answer yet
     std::uint16_t version = 0;
@@ -472,10 +473,15 @@ void Link::on_tls_data(const std::shared_ptr<Conn>& conn, const std::uint8_t* da
         conn->last_heard_ms = TimerService::now_ms();  // any bytes are a sign of life
     }
     std::vector<codec::Message> messages;
+    const std::size_t compressed_before = conn->decoder.compressed_frames();
     if (!conn->decoder.feed(data, n, &messages)) {
         const codec::CodecError& e = conn->decoder.error();
         fail_conn(conn, "protocol error: " + e.to_string(), e.check, true, false);
         return;
+    }
+    if (conn->decoder.compressed_frames() != compressed_before) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        status_.compressed_frames_received += conn->decoder.compressed_frames() - compressed_before;
     }
     for (const codec::Message& m : messages) {
         {
@@ -593,6 +599,7 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
                     conn->hello_received = true;
                     conn->version = common;
                     conn->capabilities = settings_.capabilities & h.capabilities;
+                    conn->compress = (conn->capabilities & kCapabilityCompression) != 0;
                     conn->peer_node = h.node_id;
                     conn->peer_build = h.build;
                     conn->clock_offset_ms =
@@ -604,6 +611,10 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
             if (duplicate) {
                 protocol_error("state.duplicate", "a second HELLO on the same connection");
                 return;
+            }
+            if (common != 0 && (settings_.capabilities & h.capabilities & kCapabilityCompression)) {
+                // The peer compresses from now on; this thread owns the decoder.
+                conn->decoder.set_compression_allowed(true);
             }
             if (common == 0) {
                 const std::string text = "no common protocol version: this node supports " +
@@ -736,6 +747,7 @@ void Link::went_up(const std::shared_ptr<Conn>& conn) {
         conn->handshake_timer = 0;
         status_.version = conn->version;
         status_.capabilities = conn->capabilities;
+        status_.compression = conn->compress;
         status_.peer_node_id = conn->peer_node;
         status_.peer_build = conn->peer_build;
         status_.peer_fingerprint = conn->peer_fingerprint;
@@ -918,9 +930,15 @@ Error Link::send_on(const std::shared_ptr<Conn>& conn, std::uint16_t type, std::
         return Error(ErrorCode::io_error, "no connection");
     }
     std::lock_guard<std::mutex> lock(conn->send_mutex);
+    bool compress = false;
+    {
+        std::lock_guard<std::mutex> state(mutex_);
+        compress = conn->compress && conn->up;  // only after both sides agreed
+    }
     std::uint32_t seq = conn->next_seq;
-    const std::vector<std::string> frames =
-        codec::encode_message(type, channel, payload, &seq, settings_.limits.max_frame_payload);
+    std::size_t compressed = 0;
+    const std::vector<std::string> frames = codec::encode_message(
+        type, channel, payload, &seq, settings_.limits.max_frame_payload, compress, &compressed);
     std::size_t total = 0;
     for (const std::string& f : frames) {
         total += f.size() + 64u * (f.size() / 16384u + 1u);
@@ -936,6 +954,11 @@ Error Link::send_on(const std::shared_ptr<Conn>& conn, std::uint16_t type, std::
         }
     }
     conn->next_seq = seq;
+    {
+        std::lock_guard<std::mutex> state(mutex_);
+        status_.frames_sent += frames.size();
+        status_.compressed_frames_sent += compressed;
+    }
     return Error::success();
 }
 
@@ -1021,8 +1044,16 @@ void Link::drop_peer(const std::string& fingerprint, const std::string& reason) 
 namespace spancom {
 namespace link {
 
-// Stub (WP-1.7 sub-task 2): implemented in sub-task 4.
-void Link::protocol_error(const std::string&, const std::string&) {}
+void Link::protocol_error(const std::string& check, const std::string& text) {
+    std::shared_ptr<Conn> conn;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        conn = current_;
+    }
+    if (conn) {
+        fail_conn(conn, "protocol error: " + check + ": " + text, check, true, false);
+    }
+}
 
 }  // namespace link
 }  // namespace spancom
