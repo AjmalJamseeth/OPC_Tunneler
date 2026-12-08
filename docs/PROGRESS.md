@@ -10,7 +10,7 @@
   - [x] 3. Test simulation server: activation, groups, items, synchronous read and write (driven through the Core Components proxies in all three builds; confirms the method order of the definitions)
   - [x] 4. Test simulation server: subscriptions, IOPCAsyncIO2, shutdown, hang on command (5 OPC tests pass in all three builds)
   - [x] 5. Session messages: protocol description (AJTP 6c), codec, limits, fuzz target. The new fuzz target found one defect at once (a null string accepted, so one message had two encodings), now refused with `format.null`
-  - [ ] 6. Connector against the test simulation server
+  - [x] 6. Connector against the test simulation server: open, groups, items, read, write, read-only exposure, subscription, async read, refresh, shutdown notice, hung server isolated (4 tests, all three builds)
   - [ ] 7. Connector behind a link, driven by a scripted peer (acceptance); full run; merge
 - **Sources:**
   - The DA 2.05a specification is in `D:\Dev\OPC_Specs` (received 9 December 2026).
