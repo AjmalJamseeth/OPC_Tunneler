@@ -8,7 +8,7 @@
   - [x] 1. Brief and progress entry
   - [x] 2. Tests first, with stubs (they compile and fail: 11 new tests fail; all earlier tests still pass)
   - [x] 3. Pairing file, enrolment store, authorised-peer list (4 of 4 store tests pass, both builds)
-  - [ ] 4. ENROL messages and enrolment on the link; revoke
+  - [x] 4. ENROL messages and enrolment on the link; revoke (TC-203 to TC-206 pass 3 times in a row in both builds)
   - [ ] 5. Protocol description, full run, merge, progress
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.

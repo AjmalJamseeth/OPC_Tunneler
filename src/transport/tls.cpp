@@ -220,6 +220,24 @@ int verify_peer(void* ctx, mbedtls_x509_crt* crt, int depth, uint32_t* flags) {
     return 0;
 }
 
+// A failure after the handshake. With TLS 1.3 the client finishes its side of
+// the handshake before the server has checked the client's certificate, so a
+// refusal reaches the client as a fatal alert or, when the alert cannot be
+// decoded with the new keys, as a record that fails authentication.
+std::string established_error_text(int code) {
+    if (code == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE) {
+        return "the peer closed the TLS link with a fatal alert; right after connecting this "
+               "usually means it refused this node's certificate (" +
+               code_text(code) + ")";
+    }
+    if (code == MBEDTLS_ERR_SSL_INVALID_MAC) {
+        return "a TLS record failed authentication; right after connecting this usually means "
+               "the peer refused this node's certificate (" +
+               code_text(code) + ")";
+    }
+    return "TLS error on an established link (" + code_text(code) + ")";
+}
+
 Error handshake_error(const TlsSession::State& st, int code) {
     std::string why;
     if (st.peer_rejected) {
@@ -377,8 +395,7 @@ void TlsSession::on_bytes(const std::uint8_t* data, std::size_t size) {
                 break;
             }
             st.fail_reason =
-                Error(ErrorCode::io_error, "TLS error on an established link (" + code_text(ret) +
-                                               ")");
+                Error(ErrorCode::io_error, established_error_text(ret));
             st.finished = true;
         }
         mbedtls_ssl_set_verify(&st.ssl, nullptr, nullptr);

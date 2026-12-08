@@ -199,18 +199,19 @@ std::string encode(const EnrolAck& m) {
     return w.take();
 }
 
-bool decode(const std::string&, Enrol*, CodecError* e, const Limits&) {
-    if (e != nullptr) {
-        e->check = "stub";
-    }
-    return false;  // stub (WP-1.6 sub-task 2)
+bool decode(const std::string& payload, Enrol* m, CodecError* e, const Limits& l) {
+    return decode_with(payload, e, l, [m](Reader& r) {
+        if (!r.bytes(&m->token)) return false;
+        if (m->token.size() != 32) {
+            return r.fail("format.token", "the enrolment token must be 32 bytes");
+        }
+        return r.utf8(&m->node_id, kMaxNodeIdBytes);
+    });
 }
 
-bool decode(const std::string&, EnrolAck*, CodecError* e, const Limits&) {
-    if (e != nullptr) {
-        e->check = "stub";
-    }
-    return false;  // stub (WP-1.6 sub-task 2)
+bool decode(const std::string& payload, EnrolAck* m, CodecError* e, const Limits& l) {
+    return decode_with(payload, e, l,
+                       [m](Reader& r) { return r.u32(&m->code) && r.utf8(&m->text, kMaxTextBytes); });
 }
 
 void write_request_id(Writer& w, std::uint32_t id) { w.u32(id); }

@@ -137,6 +137,9 @@ private:
     void on_tls_closed(const std::shared_ptr<Conn>& conn, const Error& reason);
     void handle(const std::shared_ptr<Conn>& conn, const codec::Message& m);
     void went_up(const std::shared_ptr<Conn>& conn);
+    void send_hello(const std::shared_ptr<Conn>& conn);
+    bool peer_known(const std::string& fingerprint);
+    bool peer_allowed(const std::string& fingerprint, bool server);
     void fail_conn(const std::shared_ptr<Conn>& conn, const std::string& reason,
                    const std::string& check, bool send_error, bool auth_failure);
     void lost(const std::shared_ptr<Conn>& conn, const std::string& reason, bool auth_failure);

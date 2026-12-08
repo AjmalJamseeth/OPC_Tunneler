@@ -331,10 +331,11 @@ Error EnrolmentStore::save_locked() {
 Result<std::string> EnrolmentStore::create(const std::string& link, std::uint64_t now_utc,
                                            std::uint64_t validity) {
     std::lock_guard<std::mutex> lock(mutex_);
-    // Forget used tokens and tokens long expired.
+    // Forget tokens a day after they expired. Used tokens are kept until
+    // then too, so that a second use is refused as "used" (TC-204).
     std::vector<Entry> kept;
     for (const Entry& en : entries_) {
-        if (!en.used && now_utc < en.expires_utc + kPurgeAfterExpiry) {
+        if (now_utc < en.expires_utc + kPurgeAfterExpiry) {
             kept.push_back(en);
         }
     }
