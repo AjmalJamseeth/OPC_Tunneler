@@ -2,25 +2,21 @@
 
 ## Current position
 
-**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.5 merged.**
+**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.6 merged.**
 
-- **Working on:** WP-1.6 pairing (pairing file, one-time token, authorised-peer list, revoke). Brief: `docs/wp/WP-1.6.md`. **Branch:** `wp/1.6-pairing`.
-  - [x] 1. Brief and progress entry
-  - [x] 2. Tests first, with stubs (they compile and fail: 11 new tests fail; all earlier tests still pass)
-  - [x] 3. Pairing file, enrolment store, authorised-peer list (4 of 4 store tests pass, both builds)
-  - [x] 4. ENROL messages and enrolment on the link; revoke (TC-203 to TC-206 pass 3 times in a row in both builds)
-  - [ ] 5. Protocol description, full run, merge, progress
+- **Next:** WP-1.7: channels, the request table, credit flow control, batching, the merge rule, compression and bounded queues. Brief to be written: `docs/wp/WP-1.7.md`. Branch: `wp/1.7-channels`.
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
-  - WP-1.1 to WP-1.4.
-  - WP-1.5 link state machine: HELLO and version negotiation, keep-alive, loss detection, reconnection.
-- **Last full run (`build.cmd full`, WP-1.5 merge):** `100% tests passed, 0 tests failed out of 148` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - WP-1.1 to WP-1.5.
+  - WP-1.6 pairing: pairing file, one-time token, authorised-peer list, revoke.
+- **Last full run (`build.cmd full`, WP-1.6 merge):** `100% tests passed, 0 tests failed out of 161` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Still waiting for the owner (not blocking Phase 1):**
   - the legacy lab run;
   - confirmation of the Apache-2.0 licence option for Mbed TLS;
   - the Core Components package check;
   - two provisional choices: the default port and the empty allow-list;
-  - the OPC DA specifications, before Phase 2 (VR-1).
+  - the OPC DA specifications, before Phase 2 (VR-1);
+  - a decision on compression (see "Owner actions open", added with WP-1.7).
   Phase 2 stays blocked until the lab runs pass.
 
 ## Gate status
@@ -60,6 +56,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 1.6 | Done | 8 Dec 2026 | Pairing: pairing file with one-time token (hash only stored, expiry, single use), authorised-peer list in protected files, ENROL on the link, revoke. TC-203 to TC-206 pass. Full run 161/161 in all three builds |
 | 1.5 | Done | 8 Dec 2026 | Link state machine: HELLO exchange with version and capability negotiation, keep-alive with round-trip time, loss detection, reconnection with spread, replacement of a stale connection. TC-105 to TC-108 pass (TC-106: 40 nodes in 4.0 to 6.1 s; TC-107: 0.55 to 0.80 s). Full run 148/148 in all three builds |
 | 1.4 | Done | 8 Dec 2026 | Codec: frames with named limit checks, values bit-exact through COM VARIANTs (cited from the Windows SDK headers), link-level messages, tunnel error facility 0x0A5 (ADR-0012), protocol description. TC-111, TC-112 pass. The sanitizer found a dangling reference in the reader (fixed). Full run 135/135 in all three builds |
 | 1.3 | Done | 8 Dec 2026 | TLS session on the transport with the fixed policy and fingerprint pinning; node identity (P-256, self-signed); secret files protected by the data-protection service (machine scope) and a protected access list. TC-201, TC-202, TC-207 pass. Repeated runs found and fixed two races in the WP-1.2 code (an operation started as the connection aborted; colliding local port on dial). Full run 118/118 in all three builds |

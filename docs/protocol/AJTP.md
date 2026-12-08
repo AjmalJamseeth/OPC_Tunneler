@@ -7,7 +7,7 @@ Status: **in progress**. Each work package adds its part. This document becomes 
 | Transport, TLS policy | WP-1.2, WP-1.3 | Done |
 | Frames, primitives, values, message codes, link-level messages, error codes | WP-1.4 | Done (this version) |
 | Version negotiation, keep-alive timing, link states | WP-1.5 | Done |
-| Pairing (ENROL) | WP-1.6 | Open |
+| Pairing (ENROL) | WP-1.6 | Done |
 | Channels, credit, merge rule, compression | WP-1.7 | Open |
 | OPC messages (session, group, item, input/output, browse, replay) | Phase 2 | Open (against the OPC specifications, VR-1) |
 
@@ -123,6 +123,8 @@ Every OPC request and its response begin with a u32 request identifier (Part 2, 
 | CREDIT | u32 bytes granted on the frame's channel |
 | ERROR | u32 code; text check name (≤ 64 bytes); text explanation (≤ 1024 bytes). The link is closed after it |
 | CLOSE | u32 code; text reason (≤ 1024 bytes) |
+| ENROL | bytes token (exactly 32 bytes); text node identifier (≤ 64 bytes) |
+| ENROL_ACK | u32 code (0 = accepted); text (≤ 1024 bytes) |
 
 Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved and sent as zero. The agreed set is the bitwise AND of both sides.
 
@@ -143,7 +145,14 @@ Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved
    - the delay returns to the first value after the link has been up;
    - after a refused peer certificate the next delay is the maximum.
    The listening side waits. A new authenticated connection from the same peer replaces an old one.
-8. **Clock difference:** taken from the HELLO clock at connection. It is shown in the status, and never applied to data (REL-010).
+8. **Pairing (WP-1.6):**
+   - The exporting node writes a pairing file (JSON). Its fields are `spancom_pairing` (1), `node`, `link`, `address`, `port`, `fingerprint`, `token` (64 hexadecimal digits) and `expires` (`YYYY-MM-DDTHH:MM:SSZ`, by default 24 hours ahead). The exporter keeps only the SHA-256 of the token.
+   - A listening node accepts a certificate in TLS that is not in its authorised-peer list only while an enrolment is open for that link.
+   - Such a connection must send ENROL with the token before anything else. Anything else first is refused with ERROR `enrol.required`.
+   - A valid token is voided, and the peer's fingerprint goes into the list; then ENROL_ACK and the HELLO exchange follow. Otherwise the answer is ERROR `enrol.invalid`, `enrol.used` or `enrol.expired`.
+   - The importer pins the fingerprint from the file and sends ENROL first. After ENROL_ACK it adds the exporter to its own list and never sends the token again.
+   - An expired token stays on record for 24 hours, so that a late importer is told `enrol.expired` rather than refused without a reason.
+9. **Clock difference:** taken from the HELLO clock at connection. It is shown in the status, and never applied to data (REL-010).
 
 ## 7. Tunnel error codes
 

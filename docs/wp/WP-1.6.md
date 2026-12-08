@@ -93,3 +93,35 @@ Nothing.
 3. Pairing file, enrolment store, authorised-peer list.
 4. ENROL messages and enrolment on the link; revoke.
 5. Protocol description; full run (`build.cmd full`) reported verbatim; merge; progress updated.
+
+## Result (8 December 2026)
+
+`build.cmd full`:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 161
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 161
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 161
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+Reasons the tests printed (modern build), one per case:
+
+- TC-204, another enrolment open: `the peer reported: enrol.used: the enrolment token has already been used`
+- TC-204, none open: `a TLS record failed authentication; right after connecting this usually means the peer refused this node's certificate (-0x7180)`
+- TC-205, exporter half: `the peer reported: enrol.expired: the enrolment token has expired`
+- TC-205, import half: `the pairing file expired at … UTC; ask the other node for a new one`
+- `enrol.required`, on both sides
+- Revoke: `exporter: peer revoked`
+
+Decisions and corrections made while passing the tests:
+
+1. **An expired, unused token keeps the enrolment "open" for 24 hours**, so that a late importer is told `enrol.expired` (TC-205) instead of being refused in TLS without a reason. The token itself is refused all the same. The store test written first was adjusted to this before it was ever run.
+2. **A used token is now kept until it is purged.** Before, creating a new token threw used ones away, and a second use was reported as `enrol.invalid` instead of `enrol.used` (TC-204).
+3. **With TLS 1.3 the client finishes its side of the handshake before the server checks its certificate**, so a refused client sees a fatal alert or an undecodable record (-0x7180) after the handshake. The TLS session now says that this usually means the peer refused the certificate.
+4. A peer's ERROR text is no longer prefixed twice with the check name.
