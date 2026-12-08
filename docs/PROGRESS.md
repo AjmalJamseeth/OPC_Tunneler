@@ -46,8 +46,8 @@
   4. Legacy lab: the owner will try to build a **Windows Server 2012** virtual machine this weekend.
 - **24-hour fuzz run (TC-114; needed for gate G-1; start it when the laptop can run for a day untouched).**
   1. Run `build.cmd full` and check that it ends with `ALL STEPS PASSED (full)`.
-  2. In a command prompt in `D:\Dev\OPC_Tunneler`, run `testsuzzun-24h.cmd`. It runs for 24 hours.
-  3. The report appears in `testsuzzesultsuzz-24h-<computer>-<date>.txt`. Commit it, or paste its last lines to the next session.
+  2. In a command prompt in `D:\Dev\OPC_Tunneler`, run `tests\fuzz\run-24h.cmd`. It runs for 24 hours.
+  3. The report appears in `tests\fuzz\results\fuzz-24h-<computer>-<date>.txt`. Commit it, or paste its last lines to the next session.
   `RESULT: PASS` at the end means TC-114 passed. Any `FINDING` line comes with a saved input file: keep it for the next session.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.
