@@ -2,22 +2,13 @@
 
 ## Current position
 
-**8 December 2026: Phase 1 is finished (WP-1.1 to WP-1.9, all merged). The continuous run has stopped, because every remaining step needs the owner.**
+**8 December 2026: Phase 1 finished (WP-1.1 to WP-1.9 merged). Phase 2 started under the owner exception ADR-0018 (no waiting for the legacy lab runs).**
 
-- **Finished in this run:**
-  - WP-1.8: fuzzer with 7 targets; scripted peer; 24-hour script.
-  - WP-1.9: independent review of protocol and security; all 16 findings closed (`docs/reviews/WP-1.9-review.md`).
-- **Finished before:** Phase 0 desk work (WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note) and WP-1.1 to WP-1.7.
+- **Next:** WP-2.11, the service host. It needs no OPC specification, so it comes first under ADR-0018. Brief to be written: `docs/wp/WP-2.11.md`. Branch: `wp/2.11-service-host`.
+- **Then:** WP-2.1 to WP-2.8 and WP-2.12, once the OPC DA specifications and a simulation server are on the laptop (Owner actions open).
+- **Finished:** Phase 0 desk work; WP-1.1 to WP-1.9 (independent review closed: `docs/reviews/WP-1.9-review.md`).
 - **Last full run (`build.cmd full`, WP-1.9 merge):** `100% tests passed, 0 tests failed out of 216` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
-- **Blocked, and why:**
-  - **Phase 2:** under ADR-0009, no Phase 2 work package starts until the legacy lab runs of WP-0.2 and WP-0.5 pass. Phase 2 also needs the OPC DA specifications (VR-1), for the citations in `tests/citations/`.
-  - **Gate G-1:** needs your 24-hour fuzz run (TC-114) and the lab runs.
-- **Exact next actions, for you** (details under "Owner actions open"):
-  1. the legacy lab run (WP-0.2 and WP-0.5);
-  2. the 24-hour fuzz run;
-  3. the OPC DA specifications.
-  The small decisions (ADR-0014, ADR-0015, ADR-0017, the licence and port choices) can be taken at any time.
-- **Next for the build agent:** once the lab runs pass and the specifications are in the repository, start Phase 2 with its first work package in Part 3, 5.4. Say "continue" to resume.
+- **Still open for gates G-1 and G-2 (weekend):** the legacy lab run, and the 24-hour fuzz run.
 
 ## Gate status
 
@@ -43,6 +34,10 @@
   2. Default port **4855: agreed** (ADR-0011 no longer provisional; no IANA application for now).
   3. Allow-list: **change the behaviour — every partner IP must be listed. An empty allow-list admits nobody.** This changes the WP-1.2 code and its tests (and the configuration check and log message). Do it as a small fix package after WP-1.4 is merged, with a full run.
   4. Legacy lab: the owner will try to build a **Windows Server 2012** virtual machine this weekend.
+- **OPC DA specifications and a simulation server (needed before the OPC parts of Phase 2; about 20 minutes).**
+  1. Put the OPC Foundation specifications for Data Access 2.05a and 3.0 (PDF files, as you have them from the OPC Foundation) in `D:\Dev\OPC_specs`. That folder is **outside** the repository on purpose: the documents are copyrighted and must not be committed or published.
+  2. Install one OPC DA simulation server on the build laptop: any free one you know and trust, preferably one that supports both DA 2.05a and DA 3.0. Write its name here, or tell the next session.
+  The OPC Core Components are already installed on the laptop (checked 8 December 2026).
 - **24-hour fuzz run (TC-114; needed for gate G-1; start it when the laptop can run for a day untouched).**
   1. Run `build.cmd full` and check that it ends with `ALL STEPS PASSED (full)`.
   2. In a command prompt in `D:\Dev\OPC_Tunneler`, run `tests\fuzz\run-24h.cmd`. It runs for 24 hours.
