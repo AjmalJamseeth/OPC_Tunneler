@@ -2,18 +2,18 @@
 
 ## Current position
 
-**8 December 2026: Phase 1 finished (WP-1.1 to WP-1.9 merged). Phase 2 started under the owner exception ADR-0018 (no waiting for the legacy lab runs).**
+**8 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11 (service host) merged. The continuous run has stopped: the rest of Phase 2 needs the OPC DA specifications and a simulation server.**
 
-- **Working on:** WP-2.11 service host. Brief: `docs/wp/WP-2.11.md`. **Branch:** `wp/2.11-service-host`.
-  - [x] 1. Brief and progress entry
-  - [x] 2. Host library, status file; two hosts link up (3 tests pass in all three builds)
-  - [x] 3. Console and service modes; install with recovery actions; administrator script (`service.console_process` passes; the service-mode run is an owner action)
-  - [x] 4. Watchdog and crash dumps (stalled worker detected in under 1 s with a 1 s watchdog; forced crash leaves a dump; 7 of 7 service tests pass in all three builds)
-  - [ ] 5. Full run, merge, progress
-- **Then:** WP-2.1 to WP-2.8 and WP-2.12, once the OPC DA specifications and a simulation server are on the laptop (Owner actions open).
-- **Finished:** Phase 0 desk work; WP-1.1 to WP-1.9 (independent review closed: `docs/reviews/WP-1.9-review.md`).
-- **Last full run (`build.cmd full`, WP-1.9 merge):** `100% tests passed, 0 tests failed out of 216` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
-- **Still open for gates G-1 and G-2 (weekend):** the legacy lab run, and the 24-hour fuzz run.
+- **Finished:**
+  - Phase 0 desk work; WP-1.1 to WP-1.9.
+  - WP-2.11: the service host. Start-up order, console and service modes, install with recovery actions, watchdog, crash dumps, status file.
+- **Last full run (`build.cmd full`, WP-2.11 merge):** `100% tests passed, 0 tests failed out of 225` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+- **Blocked, and why:** every other Phase 2 package works with OPC DA interfaces.
+  - The interface definitions and the expected test results must come from the specifications, not from memory (CLAUDE.md).
+  - WP-2.1 also needs a simulation server to test against.
+- **Exact next action for you:** put the OPC DA 2.05a and 3.0 specifications in `D:\Dev\OPC_specs` and install a simulation server (Owner actions open). Then say "continue".
+- **Next for the build agent:** WP-2.1, the DA connector (branch `wp/2.1-da-connector`), then WP-2.2, WP-2.3 and WP-2.4, in the sequence of Part 3, 5.4.
+- **Weekend runs for you:** the service-mode run (WP-2.11), the legacy lab run, and the 24-hour fuzz run.
 
 ## Gate status
 
@@ -52,9 +52,10 @@
   2. In a command prompt in `D:\Dev\OPC_Tunneler`, run `tests\fuzz\run-24h.cmd`. It runs for 24 hours.
   3. The report appears in `tests\fuzz\results\fuzz-24h-<computer>-<date>.txt`. Commit it, or paste its last lines to the next session.
   `RESULT: PASS` at the end means TC-114 passed. Any `FINDING` line comes with a saved input file: keep it for the next session.
-- **Three small decisions from the review (not urgent; about 10 minutes; read the three files).**
+- **Small decisions (not urgent; about 10 minutes; read the three files).**
   - `docs/adr/ADR-0015-enrolment-grace-after-expiry.md`: after a pairing token expires, unknown certificates can still reach the enrolment step for 24 hours, so that a late importer is told "expired". Choose (a) keep 24 hours, (b) 1 hour (recommended), or (c) close at expiry.
   - `docs/adr/ADR-0017-merge-rule-reading.md`: confirm that a newer value may replace a waiting one at once (recommended), rather than only after the group's update period.
+  - `docs/adr/ADR-0019-default-service-account.md`: confirm LocalSystem as the default service account (recommended), or name another.
   - `docs/adr/ADR-0016-shared-io-and-timer-threads.md`: for information only. The links share threads instead of one thread per link; nothing visible changes.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.
@@ -79,6 +80,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 2.11 | Done (service-mode run open) | 8 Dec 2026 | Service host, under ADR-0018 ahead of sequence: start-up order, identity created at first start, links from the configuration, status file, console mode, service mode, install with recovery actions (restart 5 s / 30 s / 60 s), watchdog, crash dumps (at most 5, protected folder). 7 tests; the service-mode run needs administrator rights (owner). Full run 225/225 in all three builds |
 | 1.9 | Done | 8 Dec 2026 | Independent review by a fresh-context reviewer: 0 critical, 7 major, 7 minor, 2 notes. All closed: 14 fixed with new tests (link liveness, bounded close, ordered link state, stop() from a handler, queue-full handling, value memory budget, handshake table, listener refill, idempotent enrolment, channel checks, authentication back-off, audit hooks, robustness items); notes recorded; ADR-0015 to ADR-0017 provisional. Full run 216/216 in all three builds |
 | 1.8 | Done (24-hour run open) | 8 Dec 2026 | Fuzzer with 7 targets, shown to find a planted bug; found and fixed a JSON-writer defect; scripted peer confirms every protocol check on the wire; link-level fuzz over TLS. Short runs pass in all builds. The 24-hour TC-114 run is an owner action. Full run 197/197 in all three builds |
 | 1.7 | Done | 8 Dec 2026 | Channels, request table (exactly one completion), credit flow control, merge rule, bounded queues, compression (own compressor, ADR-0013). TC-109, TC-113 pass; TC-110 passes under ADR-0014 (owner to confirm). Full run 173/173 in all three builds |

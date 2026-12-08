@@ -57,3 +57,40 @@ The service-mode run: `tests\service\run-as-service.cmd` in a command prompt ope
 3. Console and service modes, install and uninstall with recovery actions; test `service.console_process`; the administrator script.
 4. Supervisor watchdog and crash dumps; their tests.
 5. Full run, merge, progress.
+
+## Result (8 December 2026)
+
+`build.cmd full`, after the last change:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 225
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 225
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 225
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+Evidence printed by the tests (modern build):
+
+- **Two hosts in one process:** `node-a: role server-side, link up, peer node-b`; `node-b: role client-side, link up, peer node-a`.
+- **Two `spancom console` processes:** linked; Ctrl+Break gave `exit codes 0 / 0`, and both status files then said `stopped`.
+- **Watchdog (1 s):** `detected after 906 ms: the network worker pool has not answered for 1104 ms`, with no false alarm in the healthy second before.
+- **Crash:**
+  - The program exited with code `0xC0000005` and left `spancom-crash-…dmp`, 84 758 bytes; the legacy build left 64 152 bytes.
+  - Under AddressSanitizer the test sets `ASAN_OPTIONS=handle_segv=0`, because otherwise the checker takes the fault itself and the product's handler never runs.
+- **Start without a configuration:** refused with "no usable configuration", naming the file.
+
+**Notes:**
+- An earlier full run passed every test but stopped in static analysis:
+  - on the deliberate test fault, now raised explicitly;
+  - on unchecked handles in `main.cpp` and in the new tests.
+
+  All were fixed, and the full run was repeated with the result above.
+- The default service account, LocalSystem, is recorded as provisional in ADR-0019.
+- The host now fills the channel layer's call time-out from the configuration (review note R-16).
+
+**Open, an owner action:** the service-mode run, `tests\serviceun-as-service.cmd`, as administrator. Until it passes, the acceptance "the same test suite passes as a service" is shown for the console only.
