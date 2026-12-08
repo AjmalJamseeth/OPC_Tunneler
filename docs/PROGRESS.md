@@ -7,7 +7,7 @@
 - **Working on:** WP-1.2 transport (sockets, listener and dialer, default port, allow-list). Brief: `docs/wp/WP-1.2.md`. **Branch:** `wp/1.2-transport-sockets`.
   - [x] 1. Brief, ADR-0011 (default port 4855) and progress entry
   - [x] 2. Tests first, with stubs (they compile and fail: 8 new unit tests and 15 transport tests fail)
-  - [ ] 3. Addresses, allow-list and configuration checks
+  - [x] 3. Addresses, allow-list and configuration checks (57 of 57 unit tests pass, both builds)
   - [ ] 4. I/O service and connection
   - [ ] 5. Listener with allow-list; dialer
   - [ ] 6. Full run, merge, progress
