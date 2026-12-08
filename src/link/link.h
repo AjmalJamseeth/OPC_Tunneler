@@ -153,6 +153,7 @@ private:
     void on_dialed(std::uint64_t generation, Result<std::shared_ptr<transport::Connection>> r);
     void adopt(std::shared_ptr<transport::Connection> c, bool server);
     Error open_listener();
+    void enrol_acknowledged(const std::shared_ptr<Conn>& conn);
     void listener_failed(const Error& e);
     void on_tls_established(const std::shared_ptr<Conn>& conn, const transport::TlsInfo& info);
     void on_tls_data(const std::shared_ptr<Conn>& conn, const std::uint8_t* data, std::size_t n);

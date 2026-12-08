@@ -332,3 +332,33 @@ TEST_CASE("pairing.revoke_closes_and_refuses") {
     b.link->stop();
     a.link->stop();
 }
+
+TEST_CASE("pairing.r10_lost_enrol_ack_recovers") {
+    // Review finding R-10: the exporter consumed the token and stored the
+    // importer, but the link broke before ENROL_ACK arrived. Every later
+    // attempt failed: the importer sent ENROL again and the exporter, which
+    // now knew it, answered with a protocol error.
+    Env env;
+    Node a("exporter");
+    Node b("importer");
+    CHECK(start_exporter(env, a));
+    const std::string file = export_file(a, 3600 * kSecond);
+    sec::PairingFile f;
+    std::string why;
+    CHECK(sec::read_pairing_file(file, spancom::current_time_utc(), &f, &why));
+    // The state the lost ACK leaves behind, at the exporter.
+    CHECK(a.enrolments.consume("importers", f.token, spancom::current_time_utc()) ==
+          sec::EnrolResult::ok);
+    sec::AuthorisedPeer p;
+    p.fingerprint = b.id->fingerprint();
+    p.name = "importer";
+    p.link = "importers";
+    CHECK(a.peers.add(p).ok());
+    // The importer still has its token and does not list the exporter.
+    CHECK(import_and_dial(env, b, file, &why));
+    CHECK(wait_for([&] { return a.up_count() == 1 && b.up_count() == 1; }));
+    CHECK(b.peers.contains("to-exporter", a.id->fingerprint()));
+    std::printf("    importer: up %d, last down: %s\n", b.up_count(), b.down_reason().c_str());
+    b.link->stop();
+    a.link->stop();
+}

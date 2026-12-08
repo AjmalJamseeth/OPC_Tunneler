@@ -571,8 +571,8 @@ EnrolResult NodeAuthority::enrol(const std::string& link, const std::string& fin
     return EnrolResult::ok;
 }
 
-void NodeAuthority::enrolled_with(const std::string& link, const std::string& fingerprint,
-                                  const std::string& peer_name) {
+Error NodeAuthority::enrolled_with(const std::string& link, const std::string& fingerprint,
+                                   const std::string& peer_name) {
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     AuthorisedPeer p;
@@ -580,7 +580,7 @@ void NodeAuthority::enrolled_with(const std::string& link, const std::string& fi
     p.name = peer_name;
     p.link = link;
     p.added_utc = (static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-    peers_.add(p);
+    return peers_.add(p);  // reported, not ignored (review finding R-10)
 }
 
 void NodeAuthority::refused(const std::string& link, const std::string& fingerprint,

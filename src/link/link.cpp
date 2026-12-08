@@ -557,6 +557,27 @@ void Link::on_tls_established(const std::shared_ptr<Conn>& conn,
     send_hello(conn);
 }
 
+void Link::enrol_acknowledged(const std::shared_ptr<Conn>& conn) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        conn->awaiting_enrol_ack = false;
+        settings_.enrol_token.clear();  // one-time: never sent again
+    }
+    if (settings_.authority) {
+        const Error e = settings_.authority->enrolled_with(settings_.name, conn->peer_fingerprint,
+                                                           std::string());
+        if (!e.ok()) {
+            // This connection goes on (the exporter's certificate is pinned
+            // from the pairing file), but the next one will not be accepted
+            // without it: make it visible in the status.
+            std::lock_guard<std::mutex> lock(mutex_);
+            status_.last_error = "the exporter could not be added to the peer list: " +
+                                 e.to_string();
+        }
+    }
+    send_hello(conn);
+}
+
 void Link::send_hello(const std::shared_ptr<Conn>& conn) {
     codec::Hello hello;
     hello.versions = settings_.versions;
@@ -639,6 +660,21 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
         return;
     }
     if (m.channel == 0 && m.type == codec::msg::kEnrol) {
+        if (!enrolling && settings_.authority && conn->server) {
+            bool before_up = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                before_up = !conn->up && !conn->hello_received;
+            }
+            if (before_up) {
+                // An authorised peer enrolling again: its ENROL_ACK was lost
+                // after this node had stored it. Nothing is granted (it is
+                // authenticated by its certificate already) and no token is
+                // used; the HELLO this node has sent serves as the answer
+                // (review finding R-10).
+                return;
+            }
+        }
         if (!enrolling || !settings_.authority) {
             protocol_error("state.unexpected", "ENROL from a peer that is already authorised");
             return;
@@ -688,17 +724,17 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
             fail_conn(conn, "enrolment refused: " + ack.text, std::string(), false, false);
             return;
         }
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            conn->awaiting_enrol_ack = false;
-            settings_.enrol_token.clear();  // one-time: never sent again
-        }
-        if (settings_.authority) {
-            settings_.authority->enrolled_with(settings_.name, conn->peer_fingerprint,
-                                               std::string());
-        }
-        send_hello(conn);
+        enrol_acknowledged(conn);
         return;
+    }
+    if (awaiting_ack && m.channel == 0 && m.type == codec::msg::kHello) {
+        // HELLO instead of ENROL_ACK: the exporter already authorises this
+        // node, as it sends HELLO only to an authorised peer, and its own
+        // certificate was checked against the pairing file in TLS. An earlier
+        // ENROL_ACK was lost (review finding R-10). Take it as the answer and
+        // handle the HELLO below.
+        enrol_acknowledged(conn);
+        awaiting_ack = false;
     }
     if (awaiting_ack && !(m.channel == 0 && (m.type == codec::msg::kError ||
                                              m.type == codec::msg::kClose))) {
