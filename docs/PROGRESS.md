@@ -9,7 +9,7 @@
   - [x] 2. Tests first, with stubs (they compile and fail: 44 of 45 new tests fail in both builds; the one that passes tests `Result<T>`, which is header code)
   - [x] 3. Errors and logging base (9 of 9 error and log tests pass, both builds)
   - [x] 4. JSON reader and writer (14 of 14 JSON tests pass, both builds)
-  - [ ] 5. Configuration model and validation
+  - [x] 5. Configuration model and validation (12 of 12 configuration tests pass, both builds)
   - [ ] 6. Configuration store and the kill test
   - [ ] 7. Full run, merge, progress
 - **Finished before:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note. Owner decisions in ADR-0009.

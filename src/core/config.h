@@ -91,6 +91,7 @@ struct ConfigError {
     int column = 0;
     std::string path;    // "links[1].keepalive_ms"; empty for the document
     std::string reason;  // plain language
+    bool newer_version = false;  // the file was written by a newer product version
 
     // "line 7, column 21: links[1].keepalive_ms: must be between 250 and
     // 60000 (found 100)"
