@@ -4,7 +4,13 @@
 
 **8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.1 merged.**
 
-- **Next:** WP-1.2 (sockets, listener and dialer, default port, allow-list). Brief to be written: `docs/wp/WP-1.2.md`. Branch: `wp/1.2-transport-sockets`.
+- **Working on:** WP-1.2 transport (sockets, listener and dialer, default port, allow-list). Brief: `docs/wp/WP-1.2.md`. **Branch:** `wp/1.2-transport-sockets`.
+  - [x] 1. Brief, ADR-0011 (default port 4855) and progress entry
+  - [ ] 2. Tests first, with stubs (they compile and fail)
+  - [ ] 3. Addresses, allow-list and configuration checks
+  - [ ] 4. I/O service and connection
+  - [ ] 5. Listener with allow-list; dialer
+  - [ ] 6. Full run, merge, progress
 - **Finished:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note; WP-1.1 (core library). Fix to the TLS library (thread safety, ADR-0005 addendum).
 - **Last full run (`build.cmd full`, WP-1.1 merge):** `100% tests passed, 0 tests failed out of 72` in legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Still waiting for the owner (not blocking Phase 1):** the legacy lab run; Mbed TLS Apache-2.0 confirmation; Core Components package check before shipping. Phase 2 stays blocked until the lab runs pass.
@@ -28,6 +34,7 @@
   4. Put the `report-*.txt` and `two-machine-*.txt` files into `tests\lab\wp-0.2\results\` (or paste them to the next session).
 - **Agree the legacy minimum (after the lab run).** Proposal in ADR-0006: Vista SP2 / Server 2008 SP2 and later; XP / 2003 left out of R1 unless a real site needs it. Reply "agree" or say what you want instead.
 - **WP-0.6 licence decision (needed to pass gate G-0; read `docs/legal/WP-0.6-licence-note.md`, about 15 minutes).** The OPC Foundation page now says the Core Components (proxy/stub) package is under an MIT licence, but the older Redistributables Agreement v1.3 (with an indemnity clause) is still published and the page does not say which applies. Please: (1) log in or create a free account at opcfoundation.org, download the Classic Core Components package and check which licence file is inside and whether OPC interface definition files (IDL / .h) are included — tell the next session; (2) decide: *require* the components on each computer (recommended for now; the pre-flight check will report if missing) or *carry* them in our installer; (3) confirm the Apache-2.0 option for Mbed TLS (ADR-0005).
+- **Two provisional choices to confirm when convenient (nothing waits for them).** (1) Default port **4855** (ADR-0011); asking IANA to register it is optional, free, and an outside action, so your call. (2) A listening link with an **empty allow-list accepts any source address** (with a log warning); certificate pinning still refuses unknown peers. The alternative is "empty means nobody". Reply "keep" or say which to change.
 - **Code-signing certificate (not urgent; before the installer, WP-5.2).** ADR-0007. A purchase, so your decision.
 
 - **GitHub command-line login (5 minutes, optional but useful).** On the build laptop run `gh auth login` once (GitHub.com, HTTPS, log in with a browser). Without it, sessions cannot open pull requests or read CI results, so they merge work packages directly into `main` after the full local test run. Nothing else is blocked.
