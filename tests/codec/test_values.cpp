@@ -73,8 +73,13 @@ bool array_equal(SAFEARRAY* a, SAFEARRAY* b, VARTYPE element) {
     }
     void* pa = nullptr;
     void* pb = nullptr;
-    SafeArrayAccessData(a, &pa);
-    SafeArrayAccessData(b, &pb);
+    if (FAILED(SafeArrayAccessData(a, &pa))) {
+        return false;
+    }
+    if (FAILED(SafeArrayAccessData(b, &pb))) {
+        SafeArrayUnaccessData(a);
+        return false;
+    }
     bool same = true;
     if (element == VT_BSTR) {
         for (std::size_t i = 0; i < count && same; ++i) {
@@ -163,9 +168,12 @@ VARIANT fixed_array(VARTYPE element, const void* data, ULONG count, LONG lower =
     v.vt = static_cast<VARTYPE>(VT_ARRAY | element);
     v.parray = SafeArrayCreate(element, 1, &b);
     void* p = nullptr;
-    SafeArrayAccessData(v.parray, &p);
-    std::memcpy(p, data, count * variant_fixed_size(element));
-    SafeArrayUnaccessData(v.parray);
+    if (v.parray != nullptr && SUCCEEDED(SafeArrayAccessData(v.parray, &p))) {
+        if (count > 0) {
+            std::memcpy(p, data, count * variant_fixed_size(element));
+        }
+        SafeArrayUnaccessData(v.parray);
+    }
     return v;
 }
 
@@ -348,7 +356,11 @@ TEST_CASE("codec.tc111_arrays") {
         v.vt = VT_ARRAY | VT_I4;
         v.parray = SafeArrayCreate(VT_I4, 2, b);
         long* p = nullptr;
-        SafeArrayAccessData(v.parray, reinterpret_cast<void**>(&p));
+        CHECK(SUCCEEDED(SafeArrayAccessData(v.parray, reinterpret_cast<void**>(&p))));
+        if (p == nullptr) {
+            VariantClear(&v);
+            return;
+        }
         for (int i = 0; i < 12; ++i) {
             p[i] = i * 1000 - 5;
         }
@@ -364,7 +376,11 @@ TEST_CASE("codec.tc111_arrays") {
         v.vt = VT_ARRAY | VT_BSTR;
         v.parray = SafeArrayCreate(VT_BSTR, 1, &b);
         BSTR* p = nullptr;
-        SafeArrayAccessData(v.parray, reinterpret_cast<void**>(&p));
+        CHECK(SUCCEEDED(SafeArrayAccessData(v.parray, reinterpret_cast<void**>(&p))));
+        if (p == nullptr) {
+            VariantClear(&v);
+            return;
+        }
         p[0] = SysAllocString(L"first é");
         p[1] = nullptr;
         p[2] = SysAllocStringLen(L"x\0y", 3);
@@ -380,7 +396,11 @@ TEST_CASE("codec.tc111_arrays") {
         v.vt = VT_ARRAY | VT_DECIMAL;
         v.parray = SafeArrayCreate(VT_DECIMAL, 1, &b);
         DECIMAL* p = nullptr;
-        SafeArrayAccessData(v.parray, reinterpret_cast<void**>(&p));
+        CHECK(SUCCEEDED(SafeArrayAccessData(v.parray, reinterpret_cast<void**>(&p))));
+        if (p == nullptr) {
+            VariantClear(&v);
+            return;
+        }
         p[0].scale = 4;
         p[0].sign = 0;
         p[0].Hi32 = 7;
@@ -401,7 +421,11 @@ TEST_CASE("codec.tc111_arrays") {
         v.vt = VT_ARRAY | VT_VARIANT;
         v.parray = SafeArrayCreate(VT_VARIANT, 1, &b);
         VARIANT* p = nullptr;
-        SafeArrayAccessData(v.parray, reinterpret_cast<void**>(&p));
+        CHECK(SUCCEEDED(SafeArrayAccessData(v.parray, reinterpret_cast<void**>(&p))));
+        if (p == nullptr) {
+            VariantClear(&v);
+            return;
+        }
         p[0].vt = VT_I4;
         p[0].lVal = -7;
         p[1].vt = VT_BSTR;

@@ -121,7 +121,7 @@ private:
     const std::uint8_t* data_;
     std::size_t size_;
     std::size_t pos_;
-    const Limits& limits_;
+    const Limits limits_;  // a copy: callers may pass a temporary
     CodecError error_;
 };
 

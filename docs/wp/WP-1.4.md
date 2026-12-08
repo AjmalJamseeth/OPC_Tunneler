@@ -95,3 +95,25 @@ Nothing now. The OPC DA specifications are needed before Phase 2 (VR-1); they ar
 4. Values and COM conversion.
 5. Link-level messages, tunnel errors, protocol description.
 6. Full run (`build.cmd full`) reported verbatim; merge; progress updated.
+
+## Result (8 December 2026)
+
+`build.cmd full`:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 135
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 135
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 135
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+Found during the run:
+
+- **The AddressSanitizer build found a real defect.** The codec's `Reader` kept a reference to the limits it was given, and callers that passed a temporary (`Reader r(data, size, codec::Limits())`) left it pointing at freed stack memory. The reader now keeps its own copy. The ordinary builds had passed by luck.
+- Static analysis asked for the results of `SafeArrayAccessData` to be checked in the test helpers.
+- One hand-written double bit pattern in a test label was wrong (−657 434.0). It was checked with Python and corrected, before any run.
