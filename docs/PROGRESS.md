@@ -7,7 +7,7 @@
 - **Working on:** WP-1.6 pairing (pairing file, one-time token, authorised-peer list, revoke). Brief: `docs/wp/WP-1.6.md`. **Branch:** `wp/1.6-pairing`.
   - [x] 1. Brief and progress entry
   - [x] 2. Tests first, with stubs (they compile and fail: 11 new tests fail; all earlier tests still pass)
-  - [ ] 3. Pairing file, enrolment store, authorised-peer list
+  - [x] 3. Pairing file, enrolment store, authorised-peer list (4 of 4 store tests pass, both builds)
   - [ ] 4. ENROL messages and enrolment on the link; revoke
   - [ ] 5. Protocol description, full run, merge, progress
 - **Finished:**
