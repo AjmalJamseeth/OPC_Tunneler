@@ -1,0 +1,147 @@
+# AJTP — protocol description (working name)
+
+Status: **in progress**. Each work package adds its part. This document becomes the published protocol description of NET-009 (R2). The decisions behind it are in ADR-0012, and the requirements in Part 2, 5.5.
+
+| Part | Fixed in | State |
+|---|---|---|
+| Transport, TLS policy | WP-1.2, WP-1.3 | Done |
+| Frames, primitives, values, message codes, link-level messages, error codes | WP-1.4 | Done (this version) |
+| Version negotiation, keep-alive timing, link states | WP-1.5 | Open |
+| Pairing (ENROL) | WP-1.6 | Open |
+| Channels, credit, merge rule, compression | WP-1.7 | Open |
+| OPC messages (session, group, item, input/output, browse, replay) | Phase 2 | Open (against the OPC specifications, VR-1) |
+
+## 1. Layers
+
+TCP, one connection per link, on the configured port (default 4855, ADR-0011). Inside it, TLS 1.2 or 1.3 with mutual certificates and fingerprint pinning (policy in `src/transport/tls.h`). Inside TLS, a stream of frames.
+
+## 2. Frames
+
+All numbers are little-endian.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Payload length: the bytes after this 16-byte header |
+| 4 | 2 | Message type (section 5) |
+| 6 | 2 | Flags: bit 0 compressed, bit 1 more follows; all other bits must be zero |
+| 8 | 4 | Channel: 0 is control |
+| 12 | 4 | Sequence number: 0 for the first frame in each direction of a link, then +1 per frame (wrapping at 2^32) |
+
+- A frame payload is at most 1 MiB. A longer message is split into frames of the same type and channel; all but the last carry "more follows".
+- Frames of different channels may interleave. A message, once joined, is at most 16 MiB.
+- A receiver closes the link with an ERROR message naming the failed check when any of these happens:
+  - a payload length is over the limit;
+  - an unknown flag is set;
+  - the sequence number is out of order;
+  - a frame is compressed but compression was not agreed;
+  - a fragment changes the message type;
+  - a joined message is too large;
+  - more than 256 channels, or more than 32 MiB in total, are being joined at once.
+
+## 3. Primitives
+
+| Type | Encoding |
+|---|---|
+| u8, u16, u32, u64, i8 … i64 | Little-endian, two's complement |
+| f32, f64 | IEEE 754 bit pattern, copied unchanged (NaN payloads and signed zero kept) |
+| bytes | u32 length, then the bytes |
+| text | u32 length, then UTF-8 |
+| string | u32 length, then UTF-8. An unpaired UTF-16 surrogate is encoded as a three-byte form, like any code point below U+10000. A pair is always one four-byte form. The length 0xFFFFFFFF marks a null string, with no bytes following |
+| timestamp | u64: 100 ns intervals since 1601-01-01 UTC (Part 2, 5.4) |
+| count | u32. It may not exceed the list limit (100 000 by default), nor what the remaining payload can hold at the minimum size of one item |
+
+## 4. Values (VARIANT)
+
+A value is a u16 type code (the COM VARENUM value), followed by:
+
+| Type | Body |
+|---|---|
+| VT_EMPTY (0), VT_NULL (1) | Nothing |
+| VT_I1 (16), VT_UI1 (17) | 1 byte |
+| VT_I2 (2), VT_UI2 (18), VT_BOOL (11) | 2 bytes (VT_BOOL as stored, normally 0 or 0xFFFF) |
+| VT_I4 (3), VT_UI4 (19), VT_INT (22), VT_UINT (23), VT_R4 (4), VT_ERROR (10) | 4 bytes |
+| VT_I8 (20), VT_UI8 (21), VT_R8 (5), VT_CY (6), VT_DATE (7) | 8 bytes (VT_DATE is the OPC date value, a double) |
+| VT_BSTR (8) | string |
+| VT_DECIMAL (14) | u8 scale, u8 sign, u32 hi32, u64 lo64 |
+| VT_ARRAY (0x2000) with an element type | See below |
+
+An array is encoded as:
+
+- u8 number of dimensions (1 to 8);
+- for each dimension, u32 element count and i32 lower bound;
+- then the elements, in safe-array memory order. Fixed-size elements form one block; strings and decimals follow one after another; VT_VARIANT elements are values. Nesting is limited to 4 levels.
+
+The total number of elements may not exceed 4 000 000.
+
+The element type is any fixed-size type above, VT_BSTR, VT_DECIMAL or VT_VARIANT. Interface pointers, records and by-reference values are not carried; the tunnel reports TUNNEL_E_TYPE_NOT_SUPPORTED instead. The type facts are cited in `tests/citations/variant-types.md`.
+
+## 5. Message types
+
+The ranges are 0x00xx control, 0x01xx pairing, 0x02xx discovery, 0x03xx session, 0x04xx group, 0x05xx item, 0x06xx input/output, 0x07xx notification, 0x08xx browse and 0x09xx replay. In the group and item ranges, a request has an odd code and its result the next even code.
+
+| Code | Name | Code | Name |
+|---|---|---|---|
+| 0x0001 | HELLO | 0x0501 | ADD_ITEMS |
+| 0x0002 | HELLO_ACK | 0x0502 | ADD_ITEMS_RESULT |
+| 0x0003 | KEEPALIVE | 0x0503 | VALIDATE_ITEMS |
+| 0x0004 | KEEPALIVE_ACK | 0x0504 | VALIDATE_ITEMS_RESULT |
+| 0x0005 | CREDIT | 0x0505 | REMOVE_ITEMS |
+| 0x0006 | ERROR | 0x0506 | REMOVE_ITEMS_RESULT |
+| 0x0007 | CLOSE | 0x0507 | SET_ACTIVE |
+| 0x0101 | ENROL | 0x0508 | SET_ACTIVE_RESULT |
+| 0x0102 | ENROL_ACK | 0x0509 | SET_DATATYPE |
+| 0x0201 | LIST_SERVERS | 0x050A | SET_DATATYPE_RESULT |
+| 0x0202 | SERVER_LIST | 0x050B | SET_DEADBAND |
+| 0x0301 | OPEN | 0x050C | SET_DEADBAND_RESULT |
+| 0x0302 | OPEN_ACK | 0x050D | SET_SAMPLING |
+| 0x0303 | CLOSE_SESSION | 0x050E | SET_SAMPLING_RESULT |
+| 0x0304 | GET_STATUS | 0x0601 | READ |
+| 0x0305 | STATUS | 0x0602 | READ_RESULT |
+| 0x0306 | SHUTDOWN_NOTICE | 0x0603 | WRITE |
+| 0x0401 | ADD_GROUP | 0x0604 | WRITE_RESULT |
+| 0x0402 | ADD_GROUP_RESULT | 0x0605 | ASYNC_READ |
+| 0x0403 | SET_GROUP_STATE | 0x0606 | ASYNC_WRITE |
+| 0x0404 | SET_GROUP_STATE_RESULT | 0x0607 | REFRESH |
+| 0x0405 | REMOVE_GROUP | 0x0608 | CANCEL |
+| 0x0406 | REMOVE_GROUP_RESULT | 0x0609 | READ_COMPLETE |
+| 0x0701 | DATA_CHANGE | 0x060A | WRITE_COMPLETE |
+| 0x0801 | BROWSE | 0x060B | CANCEL_COMPLETE |
+| 0x0802 | BROWSE_RESULT | 0x0901 | REPLAY_BEGIN |
+| 0x0803 | GET_PROPERTIES | 0x0902 | BUFFERED_DATA |
+| 0x0804 | PROPERTIES | 0x0903 | REPLAY_END |
+
+Every OPC request and its response begin with a u32 request identifier (Part 2, 5.5 "Request and response").
+
+## 6. Link-level messages (channel 0)
+
+| Message | Payload |
+|---|---|
+| HELLO | u16 n (1 to 16), n × u16 protocol versions; text node identifier (≤ 64 bytes); text build (≤ 128 bytes); u64 capability bits; timestamp clock |
+| HELLO_ACK | u16 version adopted; u64 agreed capability bits; timestamp clock |
+| KEEPALIVE | u64 token |
+| KEEPALIVE_ACK | u64 token, returned unchanged (round-trip time) |
+| CREDIT | u32 bytes granted on the frame's channel |
+| ERROR | u32 code; text check name (≤ 64 bytes); text explanation (≤ 1024 bytes). The link is closed after it |
+| CLOSE | u32 code; text reason (≤ 1024 bytes) |
+
+The meaning of the capability bits and the version rules follow in WP-1.5.
+
+## 7. Tunnel error codes
+
+The tunnel's own HRESULTs have the severity and customer bits set and facility 0x0A5. Every other result passes through unchanged (DA-007).
+
+| Code | Name | Meaning |
+|---|---|---|
+| 0xA0A50001 | TUNNEL_E_LINK_DOWN | The link to the paired node is down; the call was not sent (REL-004) |
+| 0xA0A50002 | TUNNEL_E_TIMEOUT | No answer within the call time-out; reported as failed (NFR-003) |
+| 0xA0A50003 | TUNNEL_E_INTERRUPTED | The link broke while the call was outstanding; reported as failed |
+| 0xA0A50004 | TUNNEL_E_NOT_EXPOSED | The server is not made available to this node (SEC-005) |
+| 0xA0A50005 | TUNNEL_E_READ_ONLY | The exposure is read-only (SEC-006) |
+| 0xA0A50006 | TUNNEL_E_RULE_DENIED | An item rule does not allow the operation (SEC-007) |
+| 0xA0A50007 | TUNNEL_E_AUDIT_FAILED | The audit record could not be written, so the write was refused |
+| 0xA0A50008 | TUNNEL_E_NOT_LICENSED | The licence does not cover the feature |
+| 0xA0A50009 | TUNNEL_E_PROTOCOL | The peer broke the protocol; the link was closed |
+| 0xA0A5000A | TUNNEL_E_SERVER_UNAVAILABLE | The real OPC server is not available or not responding (REL-005) |
+| 0xA0A5000B | TUNNEL_E_TYPE_NOT_SUPPORTED | The value's type cannot be carried |
+| 0xA0A5000C | TUNNEL_E_TOO_LARGE | The value or request exceeds a limit |
+| 0xA0A5000D | TUNNEL_E_BUSY | Flow control: try again |

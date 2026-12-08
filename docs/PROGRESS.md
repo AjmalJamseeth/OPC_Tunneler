@@ -9,7 +9,7 @@
   - [x] 2. Tests first, with stubs (they compile and fail: 15 of 15 codec tests fail in both builds)
   - [x] 3. Wire primitives and frames (6 of 6 wire and frame tests pass, both builds)
   - [x] 4. Values and COM conversion (TC-111 bit-exact round trips and TC-112 hostile counts pass, both builds)
-  - [ ] 5. Link-level messages, tunnel errors, protocol description
+  - [x] 5. Link-level messages, tunnel errors, protocol description `docs/protocol/AJTP.md` (15 of 15 codec tests pass, both builds)
   - [ ] 6. Full run, merge, progress
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
