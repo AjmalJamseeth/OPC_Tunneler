@@ -1,4 +1,16 @@
-# M-01 service host. WP-0.1: skeleton only; the service logic is WP-2.11.
+# M-01 service host (WP-2.11): the host library, used by the service program
+# and by the tests, and the service program itself.
+add_library(spancom_service STATIC
+  host.cpp
+  host.h
+  crash.cpp
+  crash.h
+)
+target_include_directories(spancom_service PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(spancom_service
+  PUBLIC spancom_core spancom_link
+  PRIVATE spancom_build_flags dbghelp shell32 advapi32)
+
 add_executable(spancom main.cpp)
-target_link_libraries(spancom PRIVATE spancom_core spancom_build_flags)
+target_link_libraries(spancom PRIVATE spancom_service spancom_build_flags)
 spancom_console_executable(spancom SHIPPED)

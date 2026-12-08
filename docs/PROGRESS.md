@@ -6,7 +6,7 @@
 
 - **Working on:** WP-2.11 service host. Brief: `docs/wp/WP-2.11.md`. **Branch:** `wp/2.11-service-host`.
   - [x] 1. Brief and progress entry
-  - [ ] 2. Host library, status file; two hosts link up
+  - [x] 2. Host library, status file; two hosts link up (3 tests pass in all three builds)
   - [ ] 3. Console and service modes; install with recovery actions; administrator script
   - [ ] 4. Watchdog and crash dumps
   - [ ] 5. Full run, merge, progress
