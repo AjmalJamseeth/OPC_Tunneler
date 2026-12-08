@@ -81,7 +81,9 @@ public:
         std::function<void(const TlsInfo& info)> on_established;
         // Decrypted bytes, in order; valid during the call only.
         std::function<void(const std::uint8_t* data, std::size_t size)> on_data;
-        // Exactly once. ok: orderly close by the peer or by close().
+        // Exactly once. ok: orderly close by the peer or by close(). It can
+        // arrive after abort() has returned, so whatever the handlers refer
+        // to must stay alive until then.
         std::function<void(const Error& reason)> on_closed;
     };
 

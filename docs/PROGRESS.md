@@ -8,7 +8,7 @@
   - [x] 1. Brief and progress entry
   - [x] 2. Tests first, with stubs (they compile and fail: 19 new tests fail; all earlier tests still pass)
   - [x] 3. Crypto start-up, secret store, node identity; configuration refuses encryption switches (65 of 65 unit and security tests pass, both builds; TC-207: a standard user gets "access denied" on the key file)
-  - [ ] 4. TLS session
+  - [x] 4. TLS session (33 transport, TLS and security tests pass 10 times in a row in both builds; two real races in the WP-1.2 connection code and one in the dialer were found and fixed, see the brief)
   - [ ] 5. Full run, merge, progress
 - **Finished:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note; WP-1.1 (core library); WP-1.2 (transport: sockets, listener and dialer, default port 4855, allow-list). Fix to the TLS library (thread safety, ADR-0005 addendum).
 - **Last full run (`build.cmd full`, WP-1.2 merge):** `100% tests passed, 0 tests failed out of 97` in legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.

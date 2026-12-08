@@ -155,6 +155,9 @@ inline std::shared_ptr<transport::Connection> dial(transport::IoService& io,
     if (!result.ok()) {
         if (error != nullptr) {
             *error = result.error();
+        } else {
+            std::printf("    dial %s:%u failed: %s\n", host.c_str(), port,
+                        result.error().to_string().c_str());
         }
         return nullptr;
     }

@@ -242,6 +242,7 @@ TEST_CASE("transport.echo_16_mib") {
     CHECK(sink.size() == data.size());
     CHECK(sink.text() == data);
     c->abort();
+    CHECK(wait_for([&] { return sink.closed_count() == 1; }));  // before sink goes away
     server.stop();
 }
 
@@ -275,6 +276,9 @@ TEST_CASE("transport.many_connections") {
     CHECK(server.accepted.load() == kCount);
     for (auto& c : conns) {
         c->abort();
+    }
+    for (auto& s : sinks) {
+        CHECK(wait_for([&] { return s->closed_count() == 1; }));  // before the sinks go away
     }
     server.stop();
 }

@@ -14,6 +14,7 @@
 #include "transport/tcp.h"
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc != 3) {
         std::fprintf(stderr, "usage: dial_helper <host> <port>\n");
         return 2;
@@ -37,11 +38,19 @@ int main(int argc, char** argv) {
             }
             conn = r.take();
             spancom::transport::Connection::Handlers h;
-            h.on_data = [](const std::uint8_t*, std::size_t) {};
-            h.on_closed = [&state](const spancom::Error&) { state = 2; };
+            h.on_data = [](const std::uint8_t*, std::size_t n) {
+                std::printf("    [helper] received %u bytes\n", static_cast<unsigned>(n));
+            };
+            h.on_closed = [&state](const spancom::Error& e) {
+                std::printf("    [helper] closed: %s\n", e.to_string().c_str());
+                state = 2;
+            };
+            std::printf("    [helper] connected from %s\n", conn->local_endpoint().c_str());
+            // "Connected" before start(): the close can arrive at once and
+            // must not be overwritten.
+            state = 1;
             conn->start(h);
             conn->send("hello");
-            state = 1;
         });
     const ULONGLONG end = GetTickCount64() + 30000;
     while ((state == 0 || state == 1) && GetTickCount64() < end) {

@@ -149,10 +149,18 @@ struct TlsServer {
         std::lock_guard<std::mutex> lock(m);
         return sides.size();
     }
+    // Aborts every session and waits for their closed events: the events can
+    // arrive after abort() returns, and they refer to the Side objects.
     void stop() {
         listener->stop();
-        std::lock_guard<std::mutex> lock(m);
-        for (auto& s : sides) {
+        std::vector<Side*> all;
+        {
+            std::lock_guard<std::mutex> lock(m);
+            for (auto& s : sides) {
+                all.push_back(s.get());
+            }
+        }
+        for (Side* s : all) {
             std::shared_ptr<transport::TlsSession> sess;
             {
                 std::lock_guard<std::mutex> l2(s->m);
@@ -162,6 +170,9 @@ struct TlsServer {
             if (sess) {
                 sess->abort();
             }
+        }
+        for (Side* s : all) {
+            wait_for([s] { return s->closed_count() == 1; });
         }
     }
 };
@@ -251,6 +262,7 @@ void handshake_and_echo(transport::TlsVersions versions, const char* expect_vers
         CHECK(client.data == data);
     }
     client.session->abort();
+    CHECK(wait_for([&] { return client.closed_count() == 1; }));
     server.stop();
 }
 
@@ -443,6 +455,10 @@ TEST_CASE("tls.client_without_certificate_refused") {
         CHECK(server.side(0)->established_count() == 0);
         CHECK(server.side(0)->reason_text().find("certificate") != std::string::npos);
     }
+    if (client.session) {
+        client.session->abort();
+    }
+    wait_for([&] { return client.closed_count() == 1; });  // before client goes away
     server.stop();
 }
 
@@ -462,19 +478,34 @@ TEST_CASE("tls.parallel_sessions") {
                              transport::pin_fingerprint(server_id->fingerprint()),
                              *clients.back()));
     }
+    // A client whose connection failed has no session; the failure has been
+    // counted above, and the client is skipped instead of crashing the test.
     std::vector<std::string> texts;
     for (int i = 0; i < kCount; ++i) {
-        CHECK(wait_for([&] { return clients[i]->established_count() == 1; }));
         texts.push_back(pattern(256u * 1024u, static_cast<unsigned>(i + 10)));
+        if (!clients[i]->session) {
+            continue;
+        }
+        CHECK(wait_for([&] { return clients[i]->established_count() == 1; }));
         CHECK(clients[i]->session->send(texts[i]).ok());
     }
     for (int i = 0; i < kCount; ++i) {
+        if (!clients[i]->session) {
+            continue;
+        }
         CHECK(wait_for([&] { return clients[i]->size() >= texts[i].size(); }));
         std::lock_guard<std::mutex> lock(clients[i]->m);
         CHECK(clients[i]->data == texts[i]);
     }
     for (auto& c : clients) {
-        c->session->abort();
+        if (c->session) {
+            c->session->abort();
+        }
+    }
+    for (auto& c : clients) {
+        if (c->session) {
+            CHECK(wait_for([&] { return c->closed_count() == 1; }));
+        }
     }
     server.stop();
 }
@@ -554,6 +585,7 @@ TEST_CASE("tls.send_back_pressure") {
         CHECK(server.side(0)->data == accepted);
     }
     s->abort();
+    CHECK(wait_for([&] { return client.closed_count() == 1; }));
     server.stop();
 }
 

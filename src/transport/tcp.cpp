@@ -198,6 +198,7 @@ void Connection::start_read() {
         return;
     }
     op.release();  // owned by Windows until the completion port returns it
+    cancel_if_finished();
 }
 
 void Connection::on_read(std::uint32_t bytes, std::uint32_t error) {
@@ -286,6 +287,7 @@ void Connection::start_write(std::uintptr_t s, std::string data) {
         return;
     }
     op.release();  // owned by Windows until the completion port returns it
+    cancel_if_finished();
 }
 
 void Connection::on_write(WriteOp* op, std::uint32_t bytes, std::uint32_t error) {
@@ -393,6 +395,16 @@ void Connection::finish(const Error& reason) {
         // Pending operations complete at once with "aborted"; the last one
         // closes the socket. CancelIoEx returns at once.
         CancelIoEx(reinterpret_cast<HANDLE>(socket_.get()), nullptr);
+    }
+}
+
+// The operation was started outside the lock. If the connection finished in
+// the meantime, finish() found nothing to cancel, so cancel it now; the
+// socket stays open because an operation is pending.
+void Connection::cancel_if_finished() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (finished_ && socket_.valid()) {
+        CancelIoEx(reinterpret_cast<HANDLE>(socket_.get()), nullptr);  // returns at once
     }
 }
 
@@ -696,66 +708,80 @@ Result<std::shared_ptr<Connection>> Dialer::attempt() {
     Error last(ErrorCode::not_found, "cannot connect to " + target + ": no address");
     int tried = 0;
     for (addrinfo* ai = list.get(); ai != nullptr && tried < 16; ai = ai->ai_next, ++tried) {
-        if (cancelled_) {
-            return Error(ErrorCode::io_error, "cancelled");
-        }
-        const SOCKET s =
-            WSASocketW(ai->ai_family, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED);
-        if (s == INVALID_SOCKET) {
-            last = wsa_error("cannot create a socket for " + target);
-            continue;
-        }
-        UniqueSocket owned(static_cast<std::uintptr_t>(s));
-        u_long nonblocking = 1;
-        ioctlsocket(s, FIONBIO, &nonblocking);
-        const std::string where = "cannot connect to " + target + " (" +
-                                  net::endpoint_to_string(ai->ai_addr) + ")";
-        if (connect(s, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) == SOCKET_ERROR &&
-            WSAGetLastError() != WSAEWOULDBLOCK) {
-            last = wsa_error(where);
-            continue;
-        }
-        // Wait for the result in short slices so that cancel() is noticed.
-        bool connected = false;
-        int so_error = 0;
-        const ULONGLONG end = GetTickCount64() + config_.timeout_ms;
-        while (!cancelled_ && GetTickCount64() < end) {
-            fd_set writable;
-            fd_set failed;
-            FD_ZERO(&writable);
-            FD_ZERO(&failed);
-            FD_SET(s, &writable);
-            FD_SET(s, &failed);
-            timeval slice = {0, 100000};
-            const int n = select(0, nullptr, &writable, &failed, &slice);
-            if (n == SOCKET_ERROR) {
-                so_error = WSAGetLastError();
-                break;
+        // Windows sometimes picks a local port for the outgoing connection
+        // that collides with a listening socket (WSAEADDRINUSE). That is not
+        // the peer's fault: the same address is tried again with a new
+        // socket, and so a new local port, a few times.
+        for (int attempt_no = 0; attempt_no < 6; ++attempt_no) {
+            if (cancelled_) {
+                return Error(ErrorCode::io_error, "cancelled");
             }
-            if (n > 0) {
-                int len = sizeof so_error;
-                getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_error), &len);
-                connected = FD_ISSET(s, &writable) && so_error == 0;
+            Result<UniqueSocket> s = connect_one(ai, target);
+            if (s.ok()) {
+                return Connection::adopt(io_, s.take(), config_.limits);
+            }
+            last = s.error();
+            if (last.os_error() != static_cast<std::uint32_t>(WSAEADDRINUSE)) {
                 break;
             }
         }
-        if (cancelled_) {
-            return Error(ErrorCode::io_error, "cancelled");
-        }
-        if (!connected) {
-            last = so_error != 0
-                       ? Error(ErrorCode::io_error, where, static_cast<std::uint32_t>(so_error))
-                       : Error(ErrorCode::io_error,
-                               where + ": no answer within " +
-                                   std::to_string(config_.timeout_ms) + " ms",
-                               static_cast<std::uint32_t>(WSAETIMEDOUT));
-            continue;
-        }
-        u_long blocking = 0;
-        ioctlsocket(s, FIONBIO, &blocking);
-        return Connection::adopt(io_, std::move(owned), config_.limits);
     }
     return last;
+}
+
+Result<UniqueSocket> Dialer::connect_one(const addrinfo* ai, const std::string& target) {
+    const SOCKET s =
+        WSASocketW(ai->ai_family, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED);
+    if (s == INVALID_SOCKET) {
+        return wsa_error("cannot create a socket for " + target);
+    }
+    UniqueSocket owned(static_cast<std::uintptr_t>(s));
+    u_long nonblocking = 1;
+    ioctlsocket(s, FIONBIO, &nonblocking);
+    const std::string where =
+        "cannot connect to " + target + " (" + net::endpoint_to_string(ai->ai_addr) + ")";
+    if (connect(s, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) == SOCKET_ERROR &&
+        WSAGetLastError() != WSAEWOULDBLOCK) {
+        return wsa_error(where);
+    }
+    // Wait for the result in short slices so that cancel() is noticed.
+    bool connected = false;
+    int so_error = 0;
+    const ULONGLONG end = GetTickCount64() + config_.timeout_ms;
+    while (!cancelled_ && GetTickCount64() < end) {
+        fd_set writable;
+        fd_set failed;
+        FD_ZERO(&writable);
+        FD_ZERO(&failed);
+        FD_SET(s, &writable);
+        FD_SET(s, &failed);
+        timeval slice = {0, 100000};
+        const int n = select(0, nullptr, &writable, &failed, &slice);
+        if (n == SOCKET_ERROR) {
+            so_error = WSAGetLastError();
+            break;
+        }
+        if (n > 0) {
+            int len = sizeof so_error;
+            getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_error), &len);
+            connected = FD_ISSET(s, &writable) && so_error == 0;
+            break;
+        }
+    }
+    if (cancelled_) {
+        return Error(ErrorCode::io_error, "cancelled");
+    }
+    if (!connected) {
+        if (so_error != 0) {
+            return Error(ErrorCode::io_error, where, static_cast<std::uint32_t>(so_error));
+        }
+        return Error(ErrorCode::io_error,
+                     where + ": no answer within " + std::to_string(config_.timeout_ms) + " ms",
+                     static_cast<std::uint32_t>(WSAETIMEDOUT));
+    }
+    u_long blocking = 0;
+    ioctlsocket(s, FIONBIO, &blocking);
+    return Result<UniqueSocket>(std::move(owned));
 }
 
 void Dialer::run() {

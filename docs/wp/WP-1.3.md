@@ -76,6 +76,26 @@ No OPC behaviour. The TLS version and suite rules are the product's policy (Part
 | `tls.send_back_pressure` | A full queue gives too_large, and nothing is lost or reordered |
 | `tls.close_notify` | An orderly close reaches the peer as "closed", not as an error |
 
+## Defects found while making the tests pass (8 December 2026)
+
+Repeating the tests many times, in both builds, found these problems. Each is fixed and was checked by a loop that failed before the fix and passes after it:
+
+1. **Connection (WP-1.2 code): an operation started just as the connection was aborted could stay pending for ever.**
+   - Cause: `start_read` marks a receive as pending and then calls `WSARecv` outside the lock. An `abort()` in between found nothing to cancel.
+   - Effect: the connection never reported "closed". When the peer disconnected later, that report reached handler objects the owner had already freed. In the legacy build this was a fast-fail crash (0xC0000409), seen in about 1 run in 100 to 140 of `transport.allow_list_admits_listed`.
+   - Fix: after starting a receive or send, the connection checks under its lock whether it finished meanwhile, and if so cancels the operation it just started.
+   - Proof: 400 of 400 runs pass after the fix.
+2. **Dialer: Windows can pick a local port for an outgoing connection that collides with a listening socket**, giving error 10048 ("address in use") on `connect`.
+   - This happened when a test listener had been given port 49152, the first port of the range Windows also uses for outgoing connections. The product's default 4855 is outside that range, but a site may configure such a port.
+   - Fix: the dialer tries the same address again with a new socket, up to 5 more times.
+   - Proof: `tls.parallel_sessions` in the legacy build passes 80 of 80 runs, where 4 of 16 dials failed in a failing run.
+3. **Callback lifetime: a connection's or session's "closed" event can arrive after `abort()` has returned**, because a pending receive is cancelled first.
+   - Tests that destroyed their handler objects straight after `abort()` crashed in about 1 run in 10 of `tls.parallel_sessions`.
+   - Both headers now say that whatever the handlers refer to must stay alive until "closed" arrives. The tests wait for it.
+4. **Test helper race (test code only):** the TC-102 helper could overwrite its "closed" state with "connected" when the close arrived first. Fixed in the helper.
+
+To diagnose crashes, the transport test program prints a stack trace with function names when it crashes (`tests/unit/crash_trace.h`, test code only).
+
 ## Files allowed to change
 
 `src/security/**`, `src/transport/tls.*`, `src/transport/CMakeLists.txt`, `src/transport/tls_config/**`, `src/core/config.*`, `src/CMakeLists.txt`, `tests/unit/**`, `tests/security/**`, `tests/transport/**`, `tests/CMakeLists.txt`, `cmake/SpanComMbedTls.cmake`, `docs/wp/WP-1.3.md`, `docs/PROGRESS.md`.

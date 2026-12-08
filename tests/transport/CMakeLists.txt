@@ -13,7 +13,7 @@ add_executable(spancom_transport_tests
 )
 target_include_directories(spancom_transport_tests PRIVATE ../unit)
 target_link_libraries(spancom_transport_tests PRIVATE
-  spancom_transport spancom_build_flags iphlpapi)
+  spancom_transport spancom_build_flags iphlpapi dbghelp)
 spancom_console_executable(spancom_transport_tests)
 target_compile_definitions(spancom_transport_tests PRIVATE
   SPANCOM_DIAL_HELPER_PATH=L"$<TARGET_FILE:spancom_transport_dial_helper>")
