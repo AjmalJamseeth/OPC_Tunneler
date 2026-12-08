@@ -157,7 +157,7 @@ private:
     TimerService::TimerId reconnect_timer_ = 0;
     TimerService::TimerId supervise_timer_ = 0;
     bool ever_up_ = false;
-    std::mutex callback_mutex_;  // one state callback at a time, in order
+    std::recursive_mutex callback_mutex_;  // one callback at a time; stop() may be called from one
 };
 
 }  // namespace link

@@ -8,7 +8,7 @@
   - [x] 1. Brief and progress entry
   - [x] 2. Tests first, with stubs (they compile and fail: 11 of 11 link tests fail)
   - [x] 3. Timer service and reconnect policy (timer test and TC-108 policy bands pass, both builds)
-  - [ ] 4. Link: handshake, versions, keep-alive, detection, reconnect
+  - [x] 4. Link: handshake, versions, keep-alive, detection, reconnect (11 of 11 link tests pass 3 times in a row in both builds; TC-106 40 nodes down 4.0 to 6.1 s after the cut, TC-107 0.55 to 0.80 s)
   - [ ] 5. Protocol description, full run, merge, progress
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
