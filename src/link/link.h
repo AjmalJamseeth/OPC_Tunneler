@@ -1,0 +1,164 @@
+// Link between two nodes (M-05; Part 2, 5.5, 5.6, 6.6): connection (dial or
+// listen), TLS, HELLO exchange with version and capability negotiation
+// (NET-002), keep-alive with round-trip time and loss detection (REL-001),
+// reconnection with increasing delay and spread (REL-003).
+//
+// States: closed → connecting → handshaking → up → down → waiting → … A
+// listening link waits for the peer to connect; a dialing link dials again
+// after the reconnect delay.
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "codec/frame.h"
+#include "core/config.h"
+#include "core/error.h"
+#include "core/net_address.h"
+#include "link/reconnect.h"
+#include "link/timer.h"
+#include "security/identity.h"
+#include "transport/io_service.h"
+#include "transport/tcp.h"
+#include "transport/tls.h"
+
+namespace spancom {
+namespace link {
+
+enum class LinkState { closed, connecting, handshaking, up, down, waiting };
+
+// "closed", "connecting", "handshaking", "up", "down", "waiting".
+const char* link_state_name(LinkState state);
+
+// The protocol versions this build speaks, and its capability bits.
+const std::uint16_t kProtocolVersion = 1;
+const std::uint64_t kCapabilityCompression = 0x1;  // WP-1.7
+
+struct LinkSettings {
+    std::string name;
+    config::LinkMode mode = config::LinkMode::dial;
+    std::string address;      // dial: host; listen: local bind address or empty
+    std::uint16_t port = 0;   // the effective port (0 when listening: any free port)
+    net::AllowList allow;     // listen mode
+    transport::PeerCheck peer_check;
+    std::uint32_t keepalive_ms = 2000;
+    std::uint32_t missed = 3;
+    std::uint32_t reconnect_first_ms = 1000;
+    std::uint32_t reconnect_max_ms = 30000;
+    std::uint32_t dial_timeout_ms = 10000;
+    std::uint32_t handshake_timeout_ms = 15000;  // TLS and HELLO together
+    std::vector<std::uint16_t> versions = std::vector<std::uint16_t>(1, kProtocolVersion);
+    std::uint64_t capabilities = 0;
+    std::string node_id;
+    std::string build;
+    std::uint32_t random_seed = 0;  // 0: from the clock
+    codec::Limits limits;
+};
+
+// Settings from the configuration of one link (Part 2, Appendix C).
+LinkSettings settings_from_config(const config::Link& link, const std::string& node_id,
+                                  const std::string& build);
+
+struct LinkStatus {
+    LinkState state = LinkState::closed;
+    std::string last_error;
+    std::uint32_t rtt_last_ms = 0;
+    std::uint32_t rtt_avg_ms = 0;
+    std::uint32_t reconnects = 0;       // times the link came up again after the first
+    std::uint64_t up_since_ms = 0;      // TimerService::now_ms() when it came up
+    std::string peer_node_id;
+    std::string peer_build;
+    std::string peer_fingerprint;
+    std::uint16_t version = 0;
+    std::uint64_t capabilities = 0;
+    std::int64_t clock_offset_ms = 0;   // peer clock minus ours, at connection (REL-010)
+};
+
+class Link : public std::enable_shared_from_this<Link> {
+public:
+    struct Handlers {
+        // Every change of state, with the reason (empty when there is none).
+        std::function<void(LinkState state, const std::string& reason)> on_state;
+        // Messages for the layers above: data channels, and control messages
+        // the link does not handle itself (CREDIT). Only while up.
+        std::function<void(const codec::Message& message)> on_message;
+    };
+
+    static std::shared_ptr<Link> create(transport::IoService& io, TimerService& timers,
+                                        std::shared_ptr<const security::NodeIdentity> identity,
+                                        LinkSettings settings, Handlers handlers);
+    ~Link();
+
+    // Listen: opens the listening port. Dial: starts the first attempt.
+    Error start();
+    // Closes everything. No callback starts after stop() has returned.
+    void stop();
+
+    // Sends one message while the link is up. Refused when down
+    // (io_error), or when the connection's queue has no room (too_large).
+    Error send(std::uint16_t type, std::uint32_t channel, const std::string& payload);
+
+    LinkStatus status() const;
+    // The listening port actually used (tests listen on port 0).
+    std::uint16_t listen_port() const;
+
+    // Test hook: bytes sent as they are on the current TLS session, bypassing
+    // the frame encoder (to provoke protocol errors in the peer).
+    Error send_raw_for_tests(const std::string& bytes);
+
+    struct Conn;
+
+private:
+    Link(transport::IoService& io, TimerService& timers,
+         std::shared_ptr<const security::NodeIdentity> identity, LinkSettings settings,
+         Handlers handlers);
+
+    void dial();
+    void on_dialed(std::uint64_t generation, Result<std::shared_ptr<transport::Connection>> r);
+    void adopt(std::shared_ptr<transport::Connection> c, bool server);
+    void on_tls_established(const std::shared_ptr<Conn>& conn, const transport::TlsInfo& info);
+    void on_tls_data(const std::shared_ptr<Conn>& conn, const std::uint8_t* data, std::size_t n);
+    void on_tls_closed(const std::shared_ptr<Conn>& conn, const Error& reason);
+    void handle(const std::shared_ptr<Conn>& conn, const codec::Message& m);
+    void went_up(const std::shared_ptr<Conn>& conn);
+    void fail_conn(const std::shared_ptr<Conn>& conn, const std::string& reason,
+                   const std::string& check, bool send_error, bool auth_failure);
+    void lost(const std::shared_ptr<Conn>& conn, const std::string& reason, bool auth_failure);
+    void schedule_reconnect(bool auth_failure);
+    void supervise();
+    Error send_on(const std::shared_ptr<Conn>& conn, std::uint16_t type, std::uint32_t channel,
+                  const std::string& payload);
+    void set_state(LinkState s, const std::string& reason);
+
+    transport::IoService& io_;
+    TimerService& timers_;
+    std::shared_ptr<const security::NodeIdentity> identity_;
+    LinkSettings settings_;
+    Handlers handlers_;
+    std::shared_ptr<transport::TlsContext> tls_client_;
+    std::shared_ptr<transport::TlsContext> tls_server_;
+
+    mutable std::mutex mutex_;
+    LinkStatus status_;
+    bool started_ = false;
+    std::atomic<bool> stopped_;
+    std::shared_ptr<Conn> current_;            // the connection that is up
+    std::set<std::shared_ptr<Conn>> pending_;  // connections still handshaking
+    std::shared_ptr<transport::Listener> listener_;
+    std::shared_ptr<transport::Dialer> dialer_;
+    std::uint64_t generation_ = 0;
+    ReconnectPolicy policy_;
+    TimerService::TimerId reconnect_timer_ = 0;
+    TimerService::TimerId supervise_timer_ = 0;
+    bool ever_up_ = false;
+    std::recursive_mutex callback_mutex_;  // one callback at a time; stop() may be called from one
+};
+
+}  // namespace link
+}  // namespace spancom

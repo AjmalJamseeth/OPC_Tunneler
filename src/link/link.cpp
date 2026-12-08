@@ -1,0 +1,832 @@
+#include "link/link.h"
+
+#include <algorithm>
+#include <sstream>
+
+#include "codec/messages.h"
+#include "codec/tunnel_errors.h"
+#include "core/log.h"
+
+namespace spancom {
+namespace link {
+
+// Locks, in the order they may be taken:
+//   callback_mutex_ (recursive)  serialises callbacks to the layer above;
+//   mutex_                        link state; never held while sending or
+//                                 calling back, never held while cancelling
+//                                 a timer (a running timer may need it);
+//   Conn::send_mutex              keeps frames and sequence numbers in order;
+//                                 held while queuing on the TLS session,
+//                                 which never waits.
+
+struct Link::Conn {
+    bool server = false;
+    std::shared_ptr<transport::TlsSession> tls;
+    codec::FrameDecoder decoder;  // used only from the session's data callback
+    std::mutex send_mutex;
+    std::uint32_t next_seq = 0;
+    // Guarded by Link::mutex_:
+    bool established = false;
+    bool hello_received = false;
+    bool up = false;
+    bool dead = false;
+    std::uint16_t version = 0;
+    std::uint64_t capabilities = 0;
+    std::string peer_node;
+    std::string peer_build;
+    std::string peer_fingerprint;
+    std::int64_t clock_offset_ms = 0;
+    std::uint64_t last_heard_ms = 0;
+    std::uint64_t last_keepalive_ms = 0;
+    TimerService::TimerId handshake_timer = 0;
+
+    explicit Conn(const codec::Limits& l) : decoder(l) {}
+};
+
+namespace {
+
+const std::size_t kMaxPendingHandshakes = 8;
+
+// How often the link checks keep-alives and silence: a fifth of the
+// interval, between 10 ms and 100 ms.
+std::uint32_t supervision_tick_ms(const LinkSettings& s) {
+    return std::max<std::uint32_t>(10, std::min<std::uint32_t>(100, s.keepalive_ms / 5));
+}
+
+std::string list_versions(const std::vector<std::uint16_t>& v) {
+    std::ostringstream s;
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        s << (i ? ", " : "") << v[i];
+    }
+    return s.str();
+}
+
+}  // namespace
+
+const char* link_state_name(LinkState state) {
+    switch (state) {
+    case LinkState::closed: return "closed";
+    case LinkState::connecting: return "connecting";
+    case LinkState::handshaking: return "handshaking";
+    case LinkState::up: return "up";
+    case LinkState::down: return "down";
+    case LinkState::waiting: return "waiting";
+    }
+    return "unknown";
+}
+
+LinkSettings settings_from_config(const config::Link& link, const std::string& node_id,
+                                  const std::string& build) {
+    LinkSettings s;
+    s.name = link.name;
+    s.mode = link.mode;
+    s.address = link.address;
+    s.port = config::effective_port(link);
+    std::string ignored;
+    net::AllowList::parse(link.allow, &s.allow, &ignored);  // validated with the file
+    // The configured fingerprint; an unpaired link accepts nobody until the
+    // pairing of WP-1.6 adds the authorised-peer list.
+    s.peer_check = transport::pin_fingerprint(link.peer_fingerprint);
+    s.keepalive_ms = link.keepalive_ms;
+    s.missed = link.missed;
+    s.reconnect_first_ms = link.reconnect.first_ms;
+    s.reconnect_max_ms = link.reconnect.max_ms;
+    s.capabilities = link.compression ? kCapabilityCompression : 0;
+    s.node_id = node_id;
+    s.build = build;
+    return s;
+}
+
+Link::Link(transport::IoService& io, TimerService& timers,
+           std::shared_ptr<const security::NodeIdentity> identity, LinkSettings settings,
+           Handlers handlers)
+    : io_(io), timers_(timers), identity_(std::move(identity)), settings_(std::move(settings)),
+      handlers_(std::move(handlers)), stopped_(false),
+      policy_(settings_.reconnect_first_ms, settings_.reconnect_max_ms,
+              settings_.random_seed != 0
+                  ? settings_.random_seed
+                  : static_cast<std::uint32_t>(current_time_utc() ^
+                                               reinterpret_cast<std::uintptr_t>(this))) {}
+
+Link::~Link() { stop(); }
+
+std::shared_ptr<Link> Link::create(transport::IoService& io, TimerService& timers,
+                                   std::shared_ptr<const security::NodeIdentity> identity,
+                                   LinkSettings settings, Handlers handlers) {
+    return std::shared_ptr<Link>(
+        new Link(io, timers, std::move(identity), std::move(settings), std::move(handlers)));
+}
+
+Error Link::start() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (started_) {
+            return Error(ErrorCode::invalid_argument, "the link has already been started");
+        }
+        started_ = true;
+    }
+    const bool listen = settings_.mode == config::LinkMode::listen;
+    Result<std::shared_ptr<transport::TlsContext>> ctx = transport::TlsContext::create(
+        listen ? transport::TlsRole::server : transport::TlsRole::client, identity_);
+    if (!ctx.ok()) {
+        return ctx.error();
+    }
+    std::weak_ptr<Link> weak = shared_from_this();
+    if (listen) {
+        tls_server_ = ctx.take();
+        transport::ListenerConfig cfg;
+        cfg.bind_address = settings_.address;
+        cfg.port = settings_.port;
+        cfg.allow = settings_.allow;
+        transport::Listener::Handlers h;
+        h.on_accept = [weak](std::shared_ptr<transport::Connection> c) {
+            if (auto self = weak.lock()) {
+                self->adopt(c, true);
+            } else {
+                c->abort();
+            }
+        };
+        h.on_refused = [](const std::string&, const std::string&) {};  // audit: WP-3.2
+        h.on_error = [](const Error&) {};
+        Result<std::shared_ptr<transport::Listener>> l =
+            transport::Listener::create(io_, cfg, h);
+        if (!l.ok()) {
+            return l.error();
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            listener_ = l.take();
+        }
+        set_state(LinkState::waiting, "waiting for the peer to connect");
+    } else {
+        tls_client_ = ctx.take();
+        dial();
+    }
+    const std::uint32_t tick = supervision_tick_ms(settings_);
+    struct Ticker {
+        static void arm(std::weak_ptr<Link> w, TimerService& t, std::uint32_t ms) {
+            if (auto self = w.lock()) {
+                const TimerService::TimerId id = t.schedule(ms, [w, &t, ms]() {
+                    if (auto s = w.lock()) {
+                        if (s->stopped_) {
+                            return;
+                        }
+                        s->supervise();
+                        arm(w, t, ms);
+                    }
+                });
+                std::lock_guard<std::mutex> lock(self->mutex_);
+                self->supervise_timer_ = id;
+            }
+        }
+    };
+    Ticker::arm(weak, timers_, tick);
+    return Error::success();
+}
+
+void Link::stop() {
+    if (stopped_.exchange(true)) {
+        return;
+    }
+    std::shared_ptr<transport::Listener> listener;
+    std::shared_ptr<transport::Dialer> dialer;
+    std::shared_ptr<Conn> current;
+    std::set<std::shared_ptr<Conn>> pending;
+    std::vector<TimerService::TimerId> timers;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        listener.swap(listener_);
+        dialer.swap(dialer_);
+        current.swap(current_);
+        pending.swap(pending_);
+        timers.push_back(reconnect_timer_);
+        timers.push_back(supervise_timer_);
+        if (current) {
+            timers.push_back(current->handshake_timer);
+        }
+        for (const auto& c : pending) {
+            timers.push_back(c->handshake_timer);
+        }
+        status_.state = LinkState::closed;
+    }
+    for (TimerService::TimerId id : timers) {
+        if (id != 0) {
+            timers_.cancel(id);
+        }
+    }
+    if (listener) {
+        listener->stop();
+    }
+    dialer.reset();  // joins the dial thread, outside every lock
+    if (current && current->tls) {
+        current->tls->abort();
+    }
+    for (const auto& c : pending) {
+        if (c->tls) {
+            c->tls->abort();
+        }
+    }
+    // Wait for a callback that started before stop() (none starts after).
+    std::lock_guard<std::recursive_mutex> wait_for_callbacks(callback_mutex_);
+}
+
+void Link::set_state(LinkState s, const std::string& reason) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_) {
+            return;
+        }
+        status_.state = s;
+        if (s == LinkState::down && !reason.empty()) {
+            status_.last_error = reason;
+        }
+    }
+    std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
+    if (!stopped_ && handlers_.on_state) {
+        handlers_.on_state(s, reason);
+    }
+}
+
+void Link::dial() {
+    std::uint64_t generation = 0;
+    std::shared_ptr<transport::Dialer> old;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_) {
+            return;
+        }
+        reconnect_timer_ = 0;
+        generation = ++generation_;
+        old.swap(dialer_);
+    }
+    old.reset();  // a finished attempt's thread is joined outside the lock
+    set_state(LinkState::connecting, settings_.address + ":" + std::to_string(settings_.port));
+    transport::DialConfig cfg;
+    cfg.host = settings_.address;
+    cfg.port = settings_.port;
+    cfg.timeout_ms = settings_.dial_timeout_ms;
+    std::weak_ptr<Link> weak = shared_from_this();
+    std::shared_ptr<transport::Dialer> d = transport::Dialer::start(
+        io_, cfg, [weak, generation](Result<std::shared_ptr<transport::Connection>> r) {
+            if (auto self = weak.lock()) {
+                self->on_dialed(generation, std::move(r));
+            } else if (r.ok()) {
+                r.value()->abort();
+            }
+        });
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!stopped_) {
+        dialer_ = d;
+    } else {
+        // stop() ran meanwhile; the attempt is cancelled by its destructor.
+    }
+}
+
+void Link::on_dialed(std::uint64_t generation,
+                     Result<std::shared_ptr<transport::Connection>> r) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || generation != generation_) {
+            if (r.ok()) {
+                r.value()->abort();
+            }
+            return;
+        }
+    }
+    if (!r.ok()) {
+        lost(nullptr, "cannot connect: " + r.error().to_string(), false);
+        return;
+    }
+    adopt(r.take(), false);
+}
+
+void Link::adopt(std::shared_ptr<transport::Connection> c, bool server) {
+    std::shared_ptr<Conn> conn = std::make_shared<Conn>(settings_.limits);
+    conn->server = server;
+    std::weak_ptr<Link> weak = shared_from_this();
+    std::weak_ptr<Conn> weak_conn = conn;
+    transport::TlsSession::Handlers h;
+    h.on_established = [weak, weak_conn](const transport::TlsInfo& info) {
+        auto self = weak.lock();
+        auto cn = weak_conn.lock();
+        if (self && cn) {
+            self->on_tls_established(cn, info);
+        }
+    };
+    h.on_data = [weak, weak_conn](const std::uint8_t* p, std::size_t n) {
+        auto self = weak.lock();
+        auto cn = weak_conn.lock();
+        if (self && cn) {
+            self->on_tls_data(cn, p, n);
+        }
+    };
+    h.on_closed = [weak, weak_conn](const Error& e) {
+        auto self = weak.lock();
+        auto cn = weak_conn.lock();
+        if (self && cn) {
+            self->on_tls_closed(cn, e);
+        }
+    };
+    transport::TlsLimits tl;
+    tl.max_plaintext_send = settings_.limits.max_frame_payload + 1024;  // one whole frame
+    conn->tls = transport::TlsSession::create(server ? tls_server_ : tls_client_, c,
+                                              settings_.peer_check, h, tl);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || (server && pending_.size() >= kMaxPendingHandshakes)) {
+            conn->dead = true;
+        } else {
+            pending_.insert(conn);
+            conn->last_heard_ms = TimerService::now_ms();
+        }
+    }
+    if (conn->dead) {
+        c->abort();
+        return;
+    }
+    const TimerService::TimerId t = timers_.schedule(
+        settings_.handshake_timeout_ms, [weak, weak_conn, this]() {
+            auto self = weak.lock();
+            auto cn = weak_conn.lock();
+            if (self && cn) {
+                self->fail_conn(cn,
+                                "the handshake did not complete within " +
+                                    std::to_string(settings_.handshake_timeout_ms) + " ms",
+                                std::string(), false, false);
+            }
+        });
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        conn->handshake_timer = t;
+    }
+    if (!server) {
+        set_state(LinkState::handshaking, std::string());
+    }
+    conn->tls->begin();
+}
+
+void Link::on_tls_established(const std::shared_ptr<Conn>& conn,
+                              const transport::TlsInfo& info) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || conn->dead) {
+            return;
+        }
+        conn->established = true;
+        conn->peer_fingerprint = info.peer_fingerprint;
+        conn->last_heard_ms = TimerService::now_ms();
+    }
+    codec::Hello hello;
+    hello.versions = settings_.versions;
+    hello.node_id = settings_.node_id;
+    hello.build = settings_.build;
+    hello.capabilities = settings_.capabilities;
+    hello.clock_utc = current_time_utc();
+    send_on(conn, codec::msg::kHello, 0, codec::encode(hello));
+}
+
+void Link::on_tls_data(const std::shared_ptr<Conn>& conn, const std::uint8_t* data,
+                       std::size_t n) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || conn->dead) {
+            return;
+        }
+        conn->last_heard_ms = TimerService::now_ms();  // any bytes are a sign of life
+    }
+    std::vector<codec::Message> messages;
+    if (!conn->decoder.feed(data, n, &messages)) {
+        const codec::CodecError& e = conn->decoder.error();
+        fail_conn(conn, "protocol error: " + e.to_string(), e.check, true, false);
+        return;
+    }
+    for (const codec::Message& m : messages) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopped_ || conn->dead) {
+                return;
+            }
+        }
+        handle(conn, m);
+    }
+}
+
+void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
+    codec::CodecError ce;
+    auto protocol_error = [this, &conn](const std::string& check, const std::string& text) {
+        fail_conn(conn, "protocol error: " + check + ": " + text, check, true, false);
+    };
+    if (m.channel == 0) {
+        switch (m.type) {
+        case codec::msg::kHello: {
+            codec::Hello h;
+            if (!codec::decode(m.payload, &h, &ce, settings_.limits)) {
+                protocol_error(ce.check, ce.detail);
+                return;
+            }
+            std::uint16_t common = 0;
+            for (std::uint16_t v : settings_.versions) {
+                if (std::find(h.versions.begin(), h.versions.end(), v) != h.versions.end()) {
+                    common = std::max(common, v);
+                }
+            }
+            bool duplicate = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                duplicate = conn->hello_received;
+                if (!duplicate && common != 0) {
+                    conn->hello_received = true;
+                    conn->version = common;
+                    conn->capabilities = settings_.capabilities & h.capabilities;
+                    conn->peer_node = h.node_id;
+                    conn->peer_build = h.build;
+                    conn->clock_offset_ms =
+                        (static_cast<std::int64_t>(h.clock_utc) -
+                         static_cast<std::int64_t>(current_time_utc())) /
+                        10000;
+                }
+            }
+            if (duplicate) {
+                protocol_error("state.duplicate", "a second HELLO on the same connection");
+                return;
+            }
+            if (common == 0) {
+                const std::string text = "no common protocol version: this node supports " +
+                                         list_versions(settings_.versions) +
+                                         ", the peer supports " + list_versions(h.versions);
+                fail_conn(conn, "version.none: " + text, "version.none", true, false);
+                return;
+            }
+            codec::HelloAck ack;
+            ack.version = common;
+            ack.capabilities = settings_.capabilities & h.capabilities;
+            ack.clock_utc = current_time_utc();
+            send_on(conn, codec::msg::kHelloAck, 0, codec::encode(ack));
+            return;
+        }
+        case codec::msg::kHelloAck: {
+            codec::HelloAck ack;
+            if (!codec::decode(m.payload, &ack, &ce, settings_.limits)) {
+                protocol_error(ce.check, ce.detail);
+                return;
+            }
+            bool expected = false;
+            bool same = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                expected = conn->hello_received && !conn->up;
+                same = ack.version == conn->version;
+            }
+            if (!expected) {
+                protocol_error("state.unexpected", "HELLO_ACK out of order");
+                return;
+            }
+            if (!same) {
+                protocol_error("version.mismatch", "the peer adopted version " +
+                                                       std::to_string(ack.version));
+                return;
+            }
+            went_up(conn);
+            return;
+        }
+        case codec::msg::kKeepalive: {
+            codec::Keepalive k;
+            if (!codec::decode(m.payload, &k, &ce, settings_.limits)) {
+                protocol_error(ce.check, ce.detail);
+                return;
+            }
+            send_on(conn, codec::msg::kKeepaliveAck, 0, codec::encode(k));
+            return;
+        }
+        case codec::msg::kKeepaliveAck: {
+            codec::Keepalive k;
+            if (!codec::decode(m.payload, &k, &ce, settings_.limits)) {
+                protocol_error(ce.check, ce.detail);
+                return;
+            }
+            const std::uint64_t now = current_time_utc();
+            const std::uint32_t rtt =
+                now >= k.token ? static_cast<std::uint32_t>((now - k.token) / 10000) : 0;
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (current_ == conn) {
+                status_.rtt_last_ms = rtt;
+                status_.rtt_avg_ms = status_.rtt_avg_ms == 0
+                                         ? rtt
+                                         : (status_.rtt_avg_ms * 7 + rtt) / 8;
+            }
+            return;
+        }
+        case codec::msg::kError: {
+            codec::ErrorMessage e;
+            if (!codec::decode(m.payload, &e, &ce, settings_.limits)) {
+                protocol_error(ce.check, ce.detail);
+                return;
+            }
+            fail_conn(conn, "the peer reported: " + e.check + ": " + e.text, std::string(), false,
+                      false);
+            return;
+        }
+        case codec::msg::kClose: {
+            codec::Close c;
+            if (!codec::decode(m.payload, &c, &ce, settings_.limits)) {
+                protocol_error(ce.check, ce.detail);
+                return;
+            }
+            fail_conn(conn, "closed by the peer: " + c.text, std::string(), false, false);
+            return;
+        }
+        default:
+            break;
+        }
+    }
+    bool up = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        up = conn->up;
+    }
+    if (!up) {
+        protocol_error("state.unexpected",
+                       std::string(codec::message_name(m.type) ? codec::message_name(m.type)
+                                                               : "a message") +
+                           " before the link was up");
+        return;
+    }
+    if (!codec::is_known_message(m.type)) {
+        protocol_error("format.type", "unknown message type " + std::to_string(m.type));
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
+    if (!stopped_ && handlers_.on_message) {
+        handlers_.on_message(m);
+    }
+}
+
+void Link::went_up(const std::shared_ptr<Conn>& conn) {
+    std::shared_ptr<Conn> old;
+    TimerService::TimerId handshake_timer = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || conn->dead) {
+            return;
+        }
+        old = current_;
+        current_ = conn;
+        pending_.erase(conn);
+        conn->up = true;
+        conn->last_heard_ms = TimerService::now_ms();
+        conn->last_keepalive_ms = 0;
+        handshake_timer = conn->handshake_timer;
+        conn->handshake_timer = 0;
+        status_.version = conn->version;
+        status_.capabilities = conn->capabilities;
+        status_.peer_node_id = conn->peer_node;
+        status_.peer_build = conn->peer_build;
+        status_.peer_fingerprint = conn->peer_fingerprint;
+        status_.clock_offset_ms = conn->clock_offset_ms;
+        status_.up_since_ms = TimerService::now_ms();
+        status_.rtt_last_ms = 0;
+        status_.rtt_avg_ms = 0;
+        if (ever_up_) {
+            ++status_.reconnects;
+        }
+        ever_up_ = true;
+        policy_.reset();
+        if (old && old != conn) {
+            old->dead = true;
+        } else {
+            old.reset();
+        }
+    }
+    if (handshake_timer != 0) {
+        timers_.cancel(handshake_timer);
+    }
+    if (old) {
+        // The peer connected again: the old connection is dead to it.
+        set_state(LinkState::down, "replaced by a new connection from the peer");
+        if (old->tls) {
+            old->tls->abort();
+        }
+    }
+    set_state(LinkState::up, std::string());
+}
+
+void Link::fail_conn(const std::shared_ptr<Conn>& conn, const std::string& reason,
+                     const std::string& check, bool send_error, bool auth_failure) {
+    bool was_current = false;
+    bool was_pending = false;
+    bool authenticated = false;
+    TimerService::TimerId handshake_timer = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (conn->dead) {
+            return;
+        }
+        conn->dead = true;
+        was_current = current_ == conn;
+        was_pending = pending_.erase(conn) > 0;
+        authenticated = conn->established;
+        handshake_timer = conn->handshake_timer;
+        conn->handshake_timer = 0;
+    }
+    if (handshake_timer != 0) {
+        timers_.cancel(handshake_timer);
+    }
+    if (conn->tls) {
+        if (send_error) {
+            // Name the failed check to the peer (Part 2, 5.5 "Robustness"),
+            // then close after it has been sent.
+            codec::ErrorMessage e;
+            e.code = codec::TUNNEL_E_PROTOCOL;
+            e.check = check.substr(0, codec::kMaxCheckBytes);
+            e.text = reason.substr(0, codec::kMaxTextBytes);
+            {
+                // The connection is already marked dead; send directly.
+                std::lock_guard<std::mutex> lock(conn->send_mutex);
+                std::uint32_t seq = conn->next_seq;
+                const std::vector<std::string> frames = codec::encode_message(
+                    codec::msg::kError, 0, codec::encode(e), &seq,
+                    settings_.limits.max_frame_payload);
+                for (const std::string& f : frames) {
+                    conn->tls->send(f);
+                }
+                conn->next_seq = seq;
+            }
+            conn->tls->close();
+        } else {
+            conn->tls->abort();
+        }
+    }
+    // Reported as a state change: the connection that was up; any attempt of
+    // a dialing link; and, on a listening link, a connection from the
+    // authenticated peer that failed before coming up (for example no common
+    // version, which both sides must report). Failed connections from
+    // unauthenticated strangers change nothing here (audit: WP-3.2).
+    const bool dial_mode = settings_.mode == config::LinkMode::dial;
+    if (was_current || (was_pending && (dial_mode || authenticated))) {
+        lost(conn, reason, auth_failure);
+    }
+}
+
+void Link::lost(const std::shared_ptr<Conn>& conn, const std::string& reason, bool auth_failure) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_) {
+            return;
+        }
+        if (conn && current_ == conn) {
+            current_.reset();
+        }
+        status_.last_error = reason;
+    }
+    set_state(LinkState::down, reason);
+    if (settings_.mode == config::LinkMode::dial) {
+        schedule_reconnect(auth_failure);
+    } else {
+        set_state(LinkState::waiting, "waiting for the peer to connect");
+    }
+}
+
+void Link::schedule_reconnect(bool auth_failure) {
+    std::uint32_t delay = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || reconnect_timer_ != 0) {
+            return;
+        }
+        delay = policy_.next_delay_ms(auth_failure);
+        reconnect_timer_ = 1;  // reserved until the real identifier is known
+    }
+    std::weak_ptr<Link> weak = shared_from_this();
+    const TimerService::TimerId id = timers_.schedule(delay, [weak]() {
+        if (auto self = weak.lock()) {
+            self->dial();
+        }
+    });
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (reconnect_timer_ == 1) {
+            reconnect_timer_ = id;
+        }
+    }
+    set_state(LinkState::waiting, "next attempt in " + std::to_string(delay) + " ms");
+}
+
+void Link::supervise() {
+    std::shared_ptr<Conn> conn;
+    bool timed_out = false;
+    bool send_keepalive = false;
+    std::uint64_t silent_ms = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || !current_ || !current_->up || current_->dead) {
+            return;
+        }
+        conn = current_;
+        const std::uint64_t now = TimerService::now_ms();
+        silent_ms = now - conn->last_heard_ms;
+        const std::uint64_t limit =
+            static_cast<std::uint64_t>(settings_.keepalive_ms) * settings_.missed;
+        if (silent_ms > limit) {
+            timed_out = true;
+        } else if (now - conn->last_keepalive_ms + supervision_tick_ms(settings_) >=
+                   settings_.keepalive_ms) {
+            // Sent up to one tick early, so that the gap between keep-alives
+            // never exceeds the interval: the peer's detection window then
+            // holds exactly (Part 3, TC-106: 4 s to 6.5 s for 2 s x 3).
+            send_keepalive = true;
+            conn->last_keepalive_ms = now;
+        }
+    }
+    if (timed_out) {
+        fail_conn(conn,
+                  "no data from the peer for " + std::to_string(silent_ms) + " ms (keep-alive " +
+                      std::to_string(settings_.keepalive_ms) + " ms x " +
+                      std::to_string(settings_.missed) + ")",
+                  std::string(), false, false);
+    } else if (send_keepalive) {
+        codec::Keepalive k;
+        k.token = current_time_utc();
+        send_on(conn, codec::msg::kKeepalive, 0, codec::encode(k));
+    }
+}
+
+Error Link::send_on(const std::shared_ptr<Conn>& conn, std::uint16_t type, std::uint32_t channel,
+                    const std::string& payload) {
+    if (!conn->tls) {
+        return Error(ErrorCode::io_error, "no connection");
+    }
+    std::lock_guard<std::mutex> lock(conn->send_mutex);
+    std::uint32_t seq = conn->next_seq;
+    const std::vector<std::string> frames =
+        codec::encode_message(type, channel, payload, &seq, settings_.limits.max_frame_payload);
+    std::size_t total = 0;
+    for (const std::string& f : frames) {
+        total += f.size() + 64u * (f.size() / 16384u + 1u);
+    }
+    const std::shared_ptr<transport::Connection> c = conn->tls->connection();
+    if (c && c->queued_bytes() + total > c->send_queue_limit()) {
+        return Error(ErrorCode::too_large, "the link's send queue is full");
+    }
+    for (const std::string& f : frames) {
+        const Error e = conn->tls->send(f);
+        if (!e.ok()) {
+            return e;  // the session has failed; its close event follows
+        }
+    }
+    conn->next_seq = seq;
+    return Error::success();
+}
+
+Error Link::send(std::uint16_t type, std::uint32_t channel, const std::string& payload) {
+    std::shared_ptr<Conn> conn;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || !current_ || !current_->up || current_->dead) {
+            return Error(ErrorCode::io_error, "the link is down");
+        }
+        conn = current_;
+    }
+    if (channel == 0 && type <= codec::msg::kClose && type != codec::msg::kCredit) {
+        return Error(ErrorCode::invalid_argument, "link control messages are sent by the link");
+    }
+    return send_on(conn, type, channel, payload);
+}
+
+LinkStatus Link::status() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return status_;
+}
+
+std::uint16_t Link::listen_port() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return listener_ ? listener_->port() : 0;
+}
+
+Error Link::send_raw_for_tests(const std::string& bytes) {
+    std::shared_ptr<Conn> conn;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        conn = current_;
+    }
+    if (!conn || !conn->tls) {
+        return Error(ErrorCode::io_error, "the link is down");
+    }
+    std::lock_guard<std::mutex> lock(conn->send_mutex);
+    return conn->tls->send(bytes);
+}
+
+void Link::on_tls_closed(const std::shared_ptr<Conn>& conn, const Error& reason) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || conn->dead) {
+            return;
+        }
+    }
+    // The TLS layer names an unauthorised peer; such failures wait the
+    // maximum delay before the next attempt (Part 2, 6.6).
+    const bool auth = reason.message().find("not authorised") != std::string::npos;
+    fail_conn(conn, "TLS: " + reason.to_string(), std::string(), false, auth);
+}
+
+}  // namespace link
+}  // namespace spancom
