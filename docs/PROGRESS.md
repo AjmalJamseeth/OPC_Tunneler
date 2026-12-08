@@ -4,7 +4,11 @@
 
 **8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.8 merged.**
 
-- **Next:** WP-1.9, the independent review of protocol and security (design and code), then the gate G-1 summary. Brief to be written: `docs/wp/WP-1.9.md`. Branch: `wp/1.9-review`.
+- **Working on:** WP-1.9 independent review of protocol and security. Brief: `docs/wp/WP-1.9.md`. **Branch:** `wp/1.9-review`.
+  - [x] 1. Brief and progress entry
+  - [ ] 2. Independent review (fresh-context reviewer); findings in `docs/reviews/WP-1.9-review.md`
+  - [ ] 3. Findings closed
+  - [ ] 4. Full run, merge, progress and gate G-1 summary
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
   - WP-1.1 to WP-1.7.
