@@ -4,7 +4,12 @@
 
 **8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.2 merged.**
 
-- **Next:** WP-1.3 (TLS integration on the transport, cipher policy, node key and certificate, secrets protected at rest). Brief to be written: `docs/wp/WP-1.3.md`. Branch: `wp/1.3-tls`.
+- **Working on:** WP-1.3 TLS on the transport, cipher policy, node identity, secrets at rest. Brief: `docs/wp/WP-1.3.md`. **Branch:** `wp/1.3-tls`.
+  - [x] 1. Brief and progress entry
+  - [ ] 2. Tests first, with stubs (they compile and fail)
+  - [ ] 3. Crypto start-up, secret store, node identity
+  - [ ] 4. TLS session
+  - [ ] 5. Full run, merge, progress
 - **Finished:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note; WP-1.1 (core library); WP-1.2 (transport: sockets, listener and dialer, default port 4855, allow-list). Fix to the TLS library (thread safety, ADR-0005 addendum).
 - **Last full run (`build.cmd full`, WP-1.2 merge):** `100% tests passed, 0 tests failed out of 97` in legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Still waiting for the owner (not blocking Phase 1):** the legacy lab run; Mbed TLS Apache-2.0 confirmation; Core Components package check before shipping; two provisional choices (default port, empty allow-list). Phase 2 stays blocked until the lab runs pass.
