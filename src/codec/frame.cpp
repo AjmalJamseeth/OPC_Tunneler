@@ -1,5 +1,7 @@
 #include "codec/frame.h"
 
+#include "codec/compress.h"
+
 namespace spancom {
 namespace codec {
 
@@ -37,21 +39,34 @@ std::vector<std::string> encode_message(std::uint16_t type, std::uint32_t channe
                                         const std::string& payload, std::uint32_t* next_sequence,
                                         std::size_t max_frame_payload, bool compress,
                                         std::size_t* compressed_frames) {
-    const bool compressed = false;  // stub (WP-1.7 sub-task 2)
-    (void)compress;
-    (void)compressed_frames;
     std::vector<std::string> frames;
     const std::size_t chunk = max_frame_payload == 0 ? 1 : max_frame_payload;
     std::size_t pos = 0;
+    if (compressed_frames != nullptr) {
+        *compressed_frames = 0;
+    }
     do {
         const std::size_t n = (payload.size() - pos) < chunk ? (payload.size() - pos) : chunk;
         FrameHeader h;
         h.type = type;
         h.channel = channel;
         h.sequence = (*next_sequence)++;
+        std::string body = payload.substr(pos, n);
+        bool compressed = false;
+        if (compress && !body.empty()) {
+            // Sent compressed only when that makes the frame smaller (TC-113).
+            std::string c = codec::compress(body);
+            if (c.size() < body.size()) {
+                body.swap(c);
+                compressed = true;
+                if (compressed_frames != nullptr) {
+                    ++*compressed_frames;
+                }
+            }
+        }
         h.flags = static_cast<std::uint16_t>((compressed ? kFlagCompressed : 0) |
                                              (pos + n < payload.size() ? kFlagMoreFollows : 0));
-        frames.push_back(encode_frame(h, payload.substr(pos, n)));
+        frames.push_back(encode_frame(h, body));
         pos += n;
     } while (pos < payload.size());
     return frames;
@@ -119,7 +134,20 @@ bool FrameDecoder::take_frame(const FrameHeader& h, const std::uint8_t* payload,
                               std::vector<Message>* out) {
     const bool more = (h.flags & kFlagMoreFollows) != 0;
     const bool compressed = (h.flags & kFlagCompressed) != 0;
-    const std::size_t len = h.payload_length;
+    std::size_t len = h.payload_length;
+    std::string expanded;
+    if (compressed) {
+        // Each frame is decompressed on its own, before joining; its
+        // decompressed size is limited like any frame payload.
+        std::string why;
+        if (!decompress(std::string(reinterpret_cast<const char*>(payload), len),
+                        limits_.max_frame_payload, &expanded, &why)) {
+            return fail("format.compressed_data", why);
+        }
+        payload = reinterpret_cast<const std::uint8_t*>(expanded.data());
+        len = expanded.size();
+        ++compressed_frames_;
+    }
     auto it = partial_.find(h.channel);
     if (it == partial_.end() && !more) {
         Message m;
@@ -129,11 +157,6 @@ bool FrameDecoder::take_frame(const FrameHeader& h, const std::uint8_t* payload,
         m.payload.assign(reinterpret_cast<const char*>(payload), len);
         out->push_back(std::move(m));
         return true;
-    }
-    if (compressed) {
-        // Compressed frames are decompressed one by one before joining; that
-        // arrives with compression in WP-1.7.
-        return fail("format.compression", "fragmented compressed frames are not supported yet");
     }
     if (it == partial_.end()) {
         if (partial_.size() >= limits_.max_reassembly_channels) {
@@ -149,6 +172,7 @@ bool FrameDecoder::take_frame(const FrameHeader& h, const std::uint8_t* payload,
         Message m;
         m.type = h.type;
         m.channel = h.channel;
+        m.compressed = compressed;
         m.payload.assign(reinterpret_cast<const char*>(payload), len);
         partial_bytes_ += len;
         partial_.insert(std::make_pair(h.channel, std::move(m)));
@@ -169,6 +193,7 @@ bool FrameDecoder::take_frame(const FrameHeader& h, const std::uint8_t* payload,
                                             " bytes across channels");
     }
     m.payload.append(reinterpret_cast<const char*>(payload), len);
+    m.compressed = m.compressed || compressed;
     partial_bytes_ += len;
     if (!more) {
         partial_bytes_ -= m.payload.size();

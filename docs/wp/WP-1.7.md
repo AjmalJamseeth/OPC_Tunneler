@@ -76,6 +76,10 @@ No OPC behaviour.
 | `mux.tc110_exactly_once` | TC-110 under ADR-0014 |
 | `mux.tc113_compression` | TC-113 |
 
+## Change to an earlier test (8 December 2026)
+
+WP-1.4's `codec.tc112_frame_limits` fed the decoder a frame flagged "compressed" whose payload was the placeholder "x". At the time the decoder only passed compressed frames on, without decompressing them. Since the real decompressor (sub-task 3), "x" is malformed compressed data and is rightly refused, so the test failed. The test's intent is unchanged: a compressed frame is accepted once compression has been agreed. It now uses a genuinely compressed payload, and checks additionally that "x" is refused with `format.compressed_data`. The assertions themselves were not weakened.
+
 ## Files allowed to change
 
 `src/codec/**`, `src/link/**`, `tests/codec/**`, `tests/link/**`, `tests/mux/**`, `tests/CMakeLists.txt`, `docs/protocol/AJTP.md`, `docs/adr/ADR-0013*`, `docs/adr/ADR-0014*`, `docs/wp/WP-1.7.md`, `docs/PROGRESS.md`.
