@@ -8,7 +8,7 @@
   - [x] 1. Brief and progress entry
   - [x] 2. Host library, status file; two hosts link up (3 tests pass in all three builds)
   - [x] 3. Console and service modes; install with recovery actions; administrator script (`service.console_process` passes; the service-mode run is an owner action)
-  - [ ] 4. Watchdog and crash dumps
+  - [x] 4. Watchdog and crash dumps (stalled worker detected in under 1 s with a 1 s watchdog; forced crash leaves a dump; 7 of 7 service tests pass in all three builds)
   - [ ] 5. Full run, merge, progress
 - **Then:** WP-2.1 to WP-2.8 and WP-2.12, once the OPC DA specifications and a simulation server are on the laptop (Owner actions open).
 - **Finished:** Phase 0 desk work; WP-1.1 to WP-1.9 (independent review closed: `docs/reviews/WP-1.9-review.md`).

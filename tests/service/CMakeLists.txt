@@ -23,4 +23,11 @@ foreach(_src IN LISTS _sources)
   endforeach()
 endforeach()
 
+# AddressSanitizer takes access violations itself; let the product's own
+# crash handler (the subject of this test) see them instead.
+if(SPANCOM_ASAN)
+  set_tests_properties(service.crash_writes_dump PROPERTIES
+    ENVIRONMENT "ASAN_OPTIONS=handle_segv=0")
+endif()
+
 spancom_test_defaults(${CMAKE_CURRENT_SOURCE_DIR})

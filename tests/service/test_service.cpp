@@ -6,6 +6,7 @@
 #include <string>
 
 #include "service/host.h"
+#include "service/crash.h"
 #include "service/service_control.h"
 #include "service_test_util.h"
 #include "testrunner.h"
@@ -257,4 +258,91 @@ TEST_CASE("manual.as_windows_service") {
     std::printf("    uninstall: %s\n", ue.ok() ? "ok" : ue.to_string().c_str());
     CHECK(ue.ok());
     CHECK(wait_for([&] { return status_field(a, "state") == "stopped"; }, 15000));
+}
+
+TEST_CASE("service.watchdog_detects_stalled_worker") {
+    // REL-009 "watches its own worker threads"; acceptance "a killed worker
+    // is detected". Every network worker is blocked; the supervisor must
+    // notice within the watchdog time. The test handler replaces the dump
+    // and exit of the product.
+    spancom::transport::WinsockScope winsock;
+    DataRoot a;
+    CHECK(spancom::test::write_config(
+        a, spancom::test::listen_config("node-a", spancom::test::free_port(),
+                                        std::string(64, 'b'))));
+    svc::HostOptions o = options(a);
+    o.io_threads = 2;
+    o.watchdog_ms = 1000;
+    std::atomic<int> fired(0);
+    std::string what;
+    std::mutex m;
+    o.on_watchdog = [&](const std::string& w) {
+        std::lock_guard<std::mutex> lock(m);
+        what = w;
+        ++fired;
+    };
+    HANDLE release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    svc::Host h(o);
+    CHECK(h.start().ok());
+    Sleep(1500);
+    CHECK(fired.load() == 0);  // healthy: no false alarm
+    const unsigned long long t0 = GetTickCount64();
+    for (int i = 0; i < 2; ++i) {
+        h.post_for_tests([release] { WaitForSingleObject(release, 10000); });
+    }
+    CHECK(wait_for([&] { return fired.load() == 1; }, 5000));
+    {
+        std::lock_guard<std::mutex> lock(m);
+        std::printf("    detected after %llu ms: %s\n", GetTickCount64() - t0, what.c_str());
+    }
+    SetEvent(release);
+    h.stop();
+    CloseHandle(release);
+    CHECK(fired.load() == 1);
+}
+
+TEST_CASE("service.crash_writes_dump") {
+    // REL-009 "writes a crash dump locally on failure": the real program,
+    // made to crash by a test-only switch, leaves a dump in data\dumps and
+    // ends with a failure code.
+    spancom::transport::WinsockScope winsock;
+    DataRoot a;
+    CHECK(spancom::test::write_config(
+        a, spancom::test::listen_config("node-a", spancom::test::free_port(),
+                                        std::string(64, 'b'))));
+    Child c;
+    CHECK(c.start(L"console --data \"" + a.path() + L"\"", L"SPANCOM_TEST_CRASH"));
+    const DWORD code = c.wait(20000);
+    std::printf("    exit code 0x%08lX\n", code);
+    CHECK(code != 0 && code != STILL_ACTIVE);
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW((a.path() + L"\\data\\dumps\\spancom-crash-*.dmp").c_str(), &fd);
+    CHECK(f != INVALID_HANDLE_VALUE);
+    if (f != INVALID_HANDLE_VALUE) {
+        std::printf("    dump: %ls, %lu bytes\n", fd.cFileName, fd.nFileSizeLow);
+        CHECK(fd.nFileSizeLow > 1000);
+        FindClose(f);
+    }
+}
+
+TEST_CASE("service.dumps_are_pruned") {
+    DataRoot a;
+    const std::wstring folder = a.path() + L"\\identity";  // any existing folder
+    for (int i = 0; i < 8; ++i) {
+        spancom::test::write_all(folder + L"\\spancom-old-" + std::to_wstring(i) + L".dmp", "x");
+        Sleep(20);
+    }
+    svc::crash::prune(folder, svc::crash::kKeepDumps);
+    int left = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW((folder + L"\\spancom-*.dmp").c_str(), &fd);
+    if (f != INVALID_HANDLE_VALUE) {
+        do {
+            ++left;
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
+    CHECK(left == static_cast<int>(svc::crash::kKeepDumps));
+    CHECK(!spancom::test::exists(folder + L"\\spancom-old-0.dmp"));  // the oldest went first
+    CHECK(spancom::test::exists(folder + L"\\spancom-old-7.dmp"));
 }
