@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace spancom {
@@ -42,6 +43,13 @@ struct Registrar {
 
 inline void report_failure(const char* file, int line, const char* expr) {
     std::printf("  FAILED %s(%d): %s\n", file, line, expr);
+    ++failure_count();
+}
+
+inline void report_failure_values(const char* file, int line, const char* expr,
+                                  const std::string& left, const std::string& right) {
+    std::printf("  FAILED %s(%d): %s\n    left:  \"%s\"\n    right: \"%s\"\n", file,
+                line, expr, left.c_str(), right.c_str());
     ++failure_count();
 }
 
@@ -90,5 +98,18 @@ inline int run(const char* name) {
     do {                                                                       \
         if (!(expr)) {                                                         \
             ::spancom::test::report_failure(__FILE__, __LINE__, #expr);        \
+        }                                                                      \
+    } while (0)
+
+// Compares two strings and prints both when they differ.
+#define CHECK_STR_EQ(a, b)                                                     \
+    do {                                                                       \
+        const std::string spancom_left_ = (a);                                 \
+        const std::string spancom_right_ = (b);                                \
+        if (spancom_left_ != spancom_right_) {                                 \
+            ::spancom::test::report_failure_values(__FILE__, __LINE__,         \
+                                                   #a " == " #b,               \
+                                                   spancom_left_,              \
+                                                   spancom_right_);            \
         }                                                                      \
     } while (0)

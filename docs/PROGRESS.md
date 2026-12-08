@@ -2,13 +2,12 @@
 
 ## Current position
 
-**8 December 2026: owner decisions recorded (ADR-0009). The continuous run may resume with Phase 1.**
+**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.1 merged.**
 
-- **Finished:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note. Last full run: 25 of 25 tests pass in the legacy, modern and AddressSanitizer builds; static analysis clean.
-- **Owner decided (ADR-0009):** (1) OPC Core Components are required on each computer, not carried; (2) legacy minimum Server 2008 SP2 / Vista SP2, XP / 2003 out of R1 (provisional until the lab run); (3) Phase 1 may start before the legacy lab run. Phase 2 stays blocked until the WP-0.2 and WP-0.5 lab runs pass.
-- **Next action (session):** start WP-1.1 (core library: errors, logging base, configuration store), then continue through WP-1.9 in order.
-- **Still waiting for the owner (not blocking Phase 1):** the legacy lab run; Mbed TLS Apache-2.0 confirmation; Core Components package check before shipping.
-- **Branch:** main.
+- **Next:** WP-1.2 (sockets, listener and dialer, default port, allow-list). Brief to be written: `docs/wp/WP-1.2.md`. Branch: `wp/1.2-transport-sockets`.
+- **Finished:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note; WP-1.1 (core library). Fix to the TLS library (thread safety, ADR-0005 addendum).
+- **Last full run (`build.cmd full`, WP-1.1 merge):** `100% tests passed, 0 tests failed out of 72` in legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+- **Still waiting for the owner (not blocking Phase 1):** the legacy lab run; Mbed TLS Apache-2.0 confirmation; Core Components package check before shipping. Phase 2 stays blocked until the lab runs pass.
 
 ## Gate status
 
@@ -42,6 +41,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 1.1 | Done | 8 Dec 2026 | Core library: errors, logging base, strict JSON (own code, ADR-0010), configuration model with line/field/reason errors, store with atomic save, backup at start-up, notification. 46 new tests; the kill-during-save test was shown to fail against a deliberately broken save. Full run 72/72 in all three builds |
 | Fix | Done | 8 Dec 2026 | TLS library made thread-safe (ADR-0005 addendum): parallel handshakes failed about 1 in 1 000 before; new test `tls.stress_parallel`; full run 26/26 in legacy, modern, ASan; analysis clean |
 | 0.3 | Done | 7 Dec 2026 | Templates for briefs and decision records; `docs/README.md` index |
 | 0.6 | Note written; owner decision open | 7 Dec 2026 | `docs/legal/WP-0.6-licence-note.md`: findings on the OPC Foundation terms, recommendation "require, do not carry" (provisional) |

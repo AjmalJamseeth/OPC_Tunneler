@@ -1,5 +1,19 @@
-# M-02 core library. WP-0.1 holds only the version information.
+# M-02 core library: version, errors, logging base, JSON, configuration store.
 add_library(spancom_core STATIC
+  config.cpp
+  config.h
+  config_store.cpp
+  config_store.h
+  error.cpp
+  error.h
+  json.cpp
+  json.h
+  log.cpp
+  log.h
+  text.cpp
+  text.h
+  unique_handle.cpp
+  unique_handle.h
   version.cpp
   version.h
 )
