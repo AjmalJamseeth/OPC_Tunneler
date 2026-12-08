@@ -3,7 +3,7 @@
 //   2026-12-08T10:15:30.123Z INFO    [  4321] config: loaded C:\...\config.json
 //
 // Messages may contain text from a peer or an OPC server, so control
-// characters are escaped (\n, \r, \t, \xNN) and a record can never look like
+// characters are escaped (\n, \r, \t, \xNN; a backslash becomes \\) and a record can never look like
 // two lines. The Windows event log and the trace follow in Phase 4.
 #pragma once
 
@@ -62,8 +62,8 @@ private:
 };
 
 // Appends lines (UTF-8, CRLF) to a file. When the next line would take the
-// file over max_bytes, the file is rotated: name.(keep-1) is deleted,
-// name.N becomes name.(N+1), name becomes name.1, and a new file is started.
+// file over max_bytes, the file is rotated: name.<keep> is deleted,
+// name.N becomes name.N+1, name becomes name.1, and a new file is started.
 // keep is the number of old files kept (0: the file is simply restarted).
 class FileLogSink : public LogSink {
 public:
