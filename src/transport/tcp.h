@@ -76,6 +76,8 @@ public:
 
     // Queues bytes for sending. Refused with too_large when the queue would
     // exceed its limit, and with io_error after the connection has closed.
+    // Never calls a handler on the caller's thread, so it may be called with
+    // a lock held that the handlers also take.
     Error send(std::string bytes);
 
     // Bytes queued but not yet confirmed sent by Windows, and the limit.
@@ -104,7 +106,7 @@ private:
 
     Connection(IoService& io, UniqueSocket socket, const ConnectionLimits& limits);
     void start_read();
-    void start_write(std::uintptr_t socket, std::string data);
+    void start_write(std::uintptr_t socket, std::string data, bool from_send);
     void on_read(std::uint32_t bytes, std::uint32_t error);
     void on_write(WriteOp* op, std::uint32_t bytes, std::uint32_t error);
     void finish(const Error& reason);

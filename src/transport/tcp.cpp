@@ -258,11 +258,11 @@ Error Connection::send(std::string bytes) {
         first = std::move(bytes);
         s = socket_.get();
     }
-    start_write(s, std::move(first));
+    start_write(s, std::move(first), true);
     return Error::success();
 }
 
-void Connection::start_write(std::uintptr_t s, std::string data) {
+void Connection::start_write(std::uintptr_t s, std::string data, bool from_send) {
     std::unique_ptr<WriteOp> op(new WriteOp(shared_from_this(), std::move(data)));
     WSABUF buf;
     buf.buf = &op->data[0];
@@ -283,7 +283,14 @@ void Connection::start_write(std::uintptr_t s, std::string data) {
         }
         finish(e);
         release_socket_if_idle();
-        deliver_closed_if_due();
+        if (from_send) {
+            // send() never calls a handler on the caller's thread: the caller
+            // may hold locks that on_closed needs (review finding R-04).
+            std::shared_ptr<Connection> self = shared_from_this();
+            io_.post([self] { self->deliver_closed_if_due(); });
+        } else {
+            deliver_closed_if_due();
+        }
         return;
     }
     op.release();  // owned by Windows until the completion port returns it
@@ -328,7 +335,7 @@ void Connection::on_write(WriteOp* op, std::uint32_t bytes, std::uint32_t error)
         }
     }
     if (!next.empty()) {
-        start_write(s, std::move(next));
+        start_write(s, std::move(next), false);
     }
     release_socket_if_idle();
 }
