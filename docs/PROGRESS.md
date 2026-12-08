@@ -2,22 +2,19 @@
 
 ## Current position
 
-**Continuous run stopped on 7 December 2026: every remaining step is blocked on the owner (gate G-0).**
+**8 December 2026: owner decisions recorded (ADR-0009). The continuous run may resume with Phase 1.**
 
-- **Finished:** WP-0.1 (two builds, one command `build.cmd`), WP-0.3 (templates). Desk parts of WP-0.2 (TLS library Mbed TLS 4.1.2 and legacy tool-chain trial) and WP-0.5 (COM service-hosting trial). WP-0.6 licence note. All merged to `main`. Last full run (`build.cmd full`): 25 of 25 tests pass in the legacy, modern and AddressSanitizer builds; static analysis clean in both builds.
-- **Blocked, and why:**
-  - WP-0.2 and WP-0.5 need the **lab run on the legacy systems** (only you have the machines; the COM service test needs administrator rights).
-  - WP-0.6 needs your **licence decision** (OPC Foundation terms; Mbed TLS licence option).
-  - Gate G-0 also needs you to **agree the legacy minimum** (ADR-0006).
-  - WP-0.4 (test lab) needs your virtual machines; no other package may start before G-0 (Part 3, 5.4).
-- **Exact next action (you):** the first two items under "Owner actions open" — the Phase 0 lab run and the WP-0.6 licence decision. Then start a session with "continue": it reads the results, closes WP-0.2, 0.5, 0.6 and gate G-0, and starts WP-1.1.
+- **Finished:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note. Last full run: 25 of 25 tests pass in the legacy, modern and AddressSanitizer builds; static analysis clean.
+- **Owner decided (ADR-0009):** (1) OPC Core Components are required on each computer, not carried; (2) legacy minimum Server 2008 SP2 / Vista SP2, XP / 2003 out of R1 (provisional until the lab run); (3) Phase 1 may start before the legacy lab run. Phase 2 stays blocked until the WP-0.2 and WP-0.5 lab runs pass.
+- **Next action (session):** start WP-1.1 (core library: errors, logging base, configuration store), then continue through WP-1.9 in order.
+- **Still waiting for the owner (not blocking Phase 1):** the legacy lab run; Mbed TLS Apache-2.0 confirmation; Core Components package check before shipping.
 - **Branch:** main.
 
 ## Gate status
 
 | Gate | Condition | State |
 |---|---|---|
-| G-0 | WP-0.2, 0.5, 0.6 decided | Open — desk work done; waiting for the owner's lab run and licence decision |
+| G-0 | WP-0.2, 0.5, 0.6 decided | Partly: licence and legacy minimum decided (ADR-0009); lab run open. Phase 1 allowed by owner exception |
 | G-1 | Protocol suite, 24 h fuzz, review 1.9 | Open |
 | G-2 | First client read through the tunnel on oldest and newest systems | Open |
 | G-3 | Equality run TC-315, review 2.13 | Open |

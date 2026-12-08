@@ -1,6 +1,6 @@
 # WP-0.6 — Licence note: OPC Foundation components and third-party register
 
-- **Date:** 7 December 2026. **Status:** findings and a *provisional* recommendation. **The decision is the owner's** (CLAUDE.md: licences wait for the owner; Part 3, VR-2 and VR-10).
+- **Date:** 7 December 2026. **Status:** **owner decided on 8 December 2026: require the components, do not carry them** (ADR-0009). Before any build ships, the owner still checks the Core Components package licence and contents (VR-2).
 - Pages read on 7 December 2026, without login: the OPC Foundation "Classic Core Components" page (`https://opcfoundation.org/developer-tools/samples-and-tools-classic/core-components`) and the "OPC Foundation REDISTRIBUTABLES Agreement of Use", version 1.3 of 6 February 2017 (`https://opcfoundation.org/license/redistributables/1.3/`). This note paraphrases them; it is not legal advice and does not replace reading the texts.
 
 ## What the product needs from the OPC Foundation

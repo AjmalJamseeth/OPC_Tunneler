@@ -39,6 +39,7 @@ Do not change the specification silently. A deviation becomes a decision record 
 ## Order of work
 
 - **Gate G-0 first:** WP-0.1, then WP-0.2, WP-0.5 and WP-0.6 must be decided before any other package starts. Follow the R1 sequence in Part 3, section 5.4.
+- **Owner exception (ADR-0009, 8 Dec 2026):** Phase 1 (WP-1.1 to WP-1.9) may proceed before the legacy lab runs of WP-0.2 and WP-0.5. No Phase 2 package starts, and G-1 is not closed, until those lab runs pass.
 - One work package per branch and pull request, using the protocol in Part 3, 5.3: brief in `docs/wp/WP-x.y.md` → tests first → implementation → full test run reported verbatim → lab run where COM or the installer is touched → merge → progress updated.
 - A failing test is never edited to make it pass. Expected results from the OPC specifications are transcribed with a citation in `tests/citations/`, never written from memory, and no specification text is copied.
 

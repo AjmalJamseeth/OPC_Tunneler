@@ -1,6 +1,6 @@
 # ADR-0006 — Legacy tool-chain and legacy minimum
 
-- **Date:** 7 December 2026. **Work package:** WP-0.2. **Status:** *provisional*. The owner must agree the legacy minimum (Part 3, roadmap phase A, Definition of Done) after seeing the lab reports.
+- **Date:** 7 December 2026. **Work package:** WP-0.2. **Status:** legacy minimum **agreed by the owner on 8 December 2026, provisionally** (ADR-0009): Server 2008 SP2 / Vista SP2 and later, XP / 2003 out of R1. Confirmed when the lab reports pass.
 
 ## Decision (proposed)
 
