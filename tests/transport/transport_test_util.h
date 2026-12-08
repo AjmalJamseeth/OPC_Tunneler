@@ -161,20 +161,34 @@ inline std::shared_ptr<transport::Connection> dial(transport::IoService& io,
     return result.take();
 }
 
+// One TCP table of the system (IPv4 or IPv6, listeners or connections),
+// read into a buffer that grows until the table fits. Empty on failure.
+inline std::vector<unsigned char> tcp_table(ULONG family, TCP_TABLE_CLASS cls) {
+    std::vector<unsigned char> buf(64u * 1024u);
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        DWORD size = static_cast<DWORD>(buf.size());
+        const DWORD rc = GetExtendedTcpTable(buf.data(), &size, FALSE, family, cls, 0);
+        if (rc == NO_ERROR) {
+            return buf;
+        }
+        if (rc != ERROR_INSUFFICIENT_BUFFER) {
+            break;
+        }
+        buf.resize(static_cast<std::size_t>(size) * 2u);
+    }
+    return std::vector<unsigned char>();
+}
+
 // Listening TCP sockets owned by a process (IPv4 and IPv6 tables).
 inline std::vector<std::uint16_t> listening_ports(DWORD pid) {
     std::vector<std::uint16_t> ports;
     for (ULONG family : {static_cast<ULONG>(AF_INET), static_cast<ULONG>(AF_INET6)}) {
-        DWORD size = 0;
-        GetExtendedTcpTable(nullptr, &size, FALSE, family, TCP_TABLE_OWNER_PID_LISTENER, 0);
-        std::vector<unsigned char> buf(size + 4096);
-        size = static_cast<DWORD>(buf.size());
-        if (GetExtendedTcpTable(buf.data(), &size, FALSE, family, TCP_TABLE_OWNER_PID_LISTENER,
-                                0) != NO_ERROR) {
+        const std::vector<unsigned char> buf = tcp_table(family, TCP_TABLE_OWNER_PID_LISTENER);
+        if (buf.empty()) {
             continue;
         }
         if (family == AF_INET) {
-            const MIB_TCPTABLE_OWNER_PID* t = reinterpret_cast<MIB_TCPTABLE_OWNER_PID*>(buf.data());
+            const MIB_TCPTABLE_OWNER_PID* t = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buf.data());
             for (DWORD i = 0; i < t->dwNumEntries; ++i) {
                 if (t->table[i].dwOwningPid == pid) {
                     ports.push_back(ntohs(static_cast<u_short>(t->table[i].dwLocalPort)));
@@ -182,7 +196,7 @@ inline std::vector<std::uint16_t> listening_ports(DWORD pid) {
             }
         } else {
             const MIB_TCP6TABLE_OWNER_PID* t =
-                reinterpret_cast<MIB_TCP6TABLE_OWNER_PID*>(buf.data());
+                reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(buf.data());
             for (DWORD i = 0; i < t->dwNumEntries; ++i) {
                 if (t->table[i].dwOwningPid == pid) {
                     ports.push_back(ntohs(static_cast<u_short>(t->table[i].dwLocalPort)));
@@ -197,16 +211,13 @@ inline std::vector<std::uint16_t> listening_ports(DWORD pid) {
 inline int connections_to(DWORD pid, std::uint16_t remote_port) {
     int n = 0;
     for (ULONG family : {static_cast<ULONG>(AF_INET), static_cast<ULONG>(AF_INET6)}) {
-        DWORD size = 0;
-        GetExtendedTcpTable(nullptr, &size, FALSE, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
-        std::vector<unsigned char> buf(size + 4096);
-        size = static_cast<DWORD>(buf.size());
-        if (GetExtendedTcpTable(buf.data(), &size, FALSE, family,
-                                TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != NO_ERROR) {
+        const std::vector<unsigned char> buf =
+            tcp_table(family, TCP_TABLE_OWNER_PID_CONNECTIONS);
+        if (buf.empty()) {
             continue;
         }
         if (family == AF_INET) {
-            const MIB_TCPTABLE_OWNER_PID* t = reinterpret_cast<MIB_TCPTABLE_OWNER_PID*>(buf.data());
+            const MIB_TCPTABLE_OWNER_PID* t = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buf.data());
             for (DWORD i = 0; i < t->dwNumEntries; ++i) {
                 if (t->table[i].dwOwningPid == pid &&
                     ntohs(static_cast<u_short>(t->table[i].dwRemotePort)) == remote_port &&
@@ -216,7 +227,7 @@ inline int connections_to(DWORD pid, std::uint16_t remote_port) {
             }
         } else {
             const MIB_TCP6TABLE_OWNER_PID* t =
-                reinterpret_cast<MIB_TCP6TABLE_OWNER_PID*>(buf.data());
+                reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(buf.data());
             for (DWORD i = 0; i < t->dwNumEntries; ++i) {
                 if (t->table[i].dwOwningPid == pid &&
                     ntohs(static_cast<u_short>(t->table[i].dwRemotePort)) == remote_port &&

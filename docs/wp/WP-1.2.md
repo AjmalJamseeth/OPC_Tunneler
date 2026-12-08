@@ -105,3 +105,35 @@ No OPC behaviour. The address forms follow RFC 4291, section 2.2 (IPv6 text form
 4. I/O service and connection.
 5. Listener with allow-list; dialer.
 6. Full run (`build.cmd full`) reported verbatim; merge; progress updated.
+
+## Result (8 December 2026)
+
+`build.cmd full`:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 97
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 97
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 97
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+Evidence printed by the tests, from one run:
+
+- TC-102: `helper pid 2872: 0 listening sockets, 1 connection(s) to port 52731`.
+- TC-104: `client recv: -1 (error 10054)` (a reset, no data) and `refused event: 127.0.0.1:…`.
+- `transport.dial_refused` takes about 2 s. That is normal: Windows retries a refused connection attempt before it gives up.
+
+Windows functions this package adds to the legacy build, all present since Vista / Server 2008:
+
+- `CancelIoEx`, `inet_ntop` and `inet_pton`;
+- dual-stack sockets (`IPV6_V6ONLY` = 0);
+- `AcceptEx` and `GetAcceptExSockaddrs`, loaded through `WSAIoctl`.
+
+The lab run of the product (from Phase 2 on) covers them.
+
+A TC-102 run once failed after 30 s, inside a full run straight after a rebuild, and could not be reproduced in 49 later runs. The likely cause is a slow first start of the freshly built helper program. The test now allows 60 s for the helper's connection and prints the time it took.
