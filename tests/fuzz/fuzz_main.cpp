@@ -575,7 +575,13 @@ int main(int argc, char** argv) {
     std::size_t turn = 0;
     while (now_ms() < end) {
         const Target& t = *chosen[turn % chosen.size()];
-        const Outcome o = run_target(t, per, seed + static_cast<std::uint32_t>(turn));
+        // A turn never runs past the total time.
+        const std::uint64_t left_ms = end - now_ms();
+        const unsigned left = static_cast<unsigned>(left_ms / 1000) == 0
+                                  ? 1
+                                  : static_cast<unsigned>(left_ms / 1000);
+        const Outcome o = run_target(t, per < left ? per : left,
+                                     seed + static_cast<std::uint32_t>(turn));
         findings += o.findings;
         const bool grew = o.growth_kib > kGrowthLimitKib;
         memory_ok = memory_ok && !grew;

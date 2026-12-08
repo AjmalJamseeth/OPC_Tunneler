@@ -83,3 +83,39 @@ No OPC behaviour. The checks named are those of the protocol description (`docs/
 1. Brief (this file) and progress entry.
 2. Fuzzer and targets; scripted-peer tests; first runs (and fixes for anything found).
 3. 24-hour run script; full run (`build.cmd full`) reported verbatim; merge; progress updated.
+
+## Result (8 December 2026)
+
+`build.cmd full`:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 197
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 197
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 197
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+Evidence printed by the tests:
+
+- **Fuzzer, modern build, 35 s trial** (every target took its 5-second share): between 4.7 and 7.8 million inputs per target, no findings, memory growth at most 1 164 KiB.
+- **Scripted peer:** every misbehaviour was answered with ERROR naming the check:
+  - `limit.frame_payload`, `format.sequence`, `format.flags`, `format.compression`;
+  - `state.unexpected`, `state.duplicate`, `format.type`, `format.truncated`;
+  - `credit.exceeded`, `state.unknown_request`.
+  After three misbehaving connections the link served a well-behaved one.
+- **Link-level fuzz over TLS, 20 s:**
+
+  | Build | Connections with mutated frames | Memory growth after warm-up |
+  |---|---|---|
+  | Modern | 277 | 172 KiB |
+  | Legacy | 270 | 512 KiB |
+  | AddressSanitizer | 86 | 2 476 KiB |
+
+- **The 24-hour script was tried for 30 s** in the AddressSanitizer build: `RESULT: PASS`. The trial report was not kept.
+
+**TC-114 status:** the tools are ready and short runs pass in every build. The 24-hour run waits for the owner (Owner actions open).
