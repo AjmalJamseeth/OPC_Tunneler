@@ -4,11 +4,12 @@
 
 **8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.4 merged.**
 
-- **Next:** WP-1.5, the link state machine:
-  - handshake, version and capability negotiation;
-  - keep-alive and round-trip time;
-  - reconnect with random spread.
-  Brief to be written: `docs/wp/WP-1.5.md`. Branch: `wp/1.5-link`.
+- **Working on:** WP-1.5 link state machine (handshake, versions, keep-alive, round-trip time, reconnect). Brief: `docs/wp/WP-1.5.md`. **Branch:** `wp/1.5-link`.
+  - [x] 1. Brief and progress entry
+  - [ ] 2. Tests first, with stubs (they compile and fail)
+  - [ ] 3. Timer service and reconnect policy
+  - [ ] 4. Link: handshake, versions, keep-alive, detection, reconnect
+  - [ ] 5. Protocol description, full run, merge, progress
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
   - WP-1.1 core library, WP-1.2 transport, WP-1.3 TLS and identity.
