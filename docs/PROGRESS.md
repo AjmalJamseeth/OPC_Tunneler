@@ -4,7 +4,13 @@
 
 **8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.3 merged.**
 
-- **Next:** WP-1.4 (codec: frames, message set, VARIANT encoding, limits on every length and count, tunnel error codes). Brief to be written: `docs/wp/WP-1.4.md`. Branch: `wp/1.4-codec`.
+- **Working on:** WP-1.4 codec (frames, message set, VARIANT encoding, limits, tunnel error codes). Brief: `docs/wp/WP-1.4.md`. **Branch:** `wp/1.4-codec`.
+  - [x] 1. Brief, ADR-0012 (encoding decisions), citation (`tests/citations/variant-types.md`), progress entry
+  - [ ] 2. Tests first, with stubs (they compile and fail)
+  - [ ] 3. Wire primitives and frames
+  - [ ] 4. Values and COM conversion
+  - [ ] 5. Link-level messages, tunnel errors, protocol description
+  - [ ] 6. Full run, merge, progress
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
   - WP-1.1: core library.
