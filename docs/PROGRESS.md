@@ -4,7 +4,12 @@
 
 **8 December 2026: Phase 1 finished (WP-1.1 to WP-1.9 merged). Phase 2 started under the owner exception ADR-0018 (no waiting for the legacy lab runs).**
 
-- **Next:** WP-2.11, the service host. It needs no OPC specification, so it comes first under ADR-0018. Brief to be written: `docs/wp/WP-2.11.md`. Branch: `wp/2.11-service-host`.
+- **Working on:** WP-2.11 service host. Brief: `docs/wp/WP-2.11.md`. **Branch:** `wp/2.11-service-host`.
+  - [x] 1. Brief and progress entry
+  - [ ] 2. Host library, status file; two hosts link up
+  - [ ] 3. Console and service modes; install with recovery actions; administrator script
+  - [ ] 4. Watchdog and crash dumps
+  - [ ] 5. Full run, merge, progress
 - **Then:** WP-2.1 to WP-2.8 and WP-2.12, once the OPC DA specifications and a simulation server are on the laptop (Owner actions open).
 - **Finished:** Phase 0 desk work; WP-1.1 to WP-1.9 (independent review closed: `docs/reviews/WP-1.9-review.md`).
 - **Last full run (`build.cmd full`, WP-1.9 merge):** `100% tests passed, 0 tests failed out of 216` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
