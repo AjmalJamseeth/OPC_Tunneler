@@ -616,3 +616,27 @@ TEST_CASE("mux.r06_large_requests") {
     CHECK(p.client.link->status().state == LinkState::up);
     p.stop();
 }
+
+TEST_CASE("mux.r11_keyed_messages_count_against_queue_limits") {
+    // Review finding R-11: messages with a merge key were queued beyond the
+    // per-channel limit, so with one key per item the queue was unbounded.
+    Env env;
+    Pair p;
+    link::Mux::Settings ms;
+    ms.initial_credit = 16 * 1024;
+    ms.channel_queue_limit = 64 * 1024;
+    CHECK(p.start(env, false, true, true, ms));
+    CHECK(p.up());
+    const std::uint32_t ch = p.client.mux->open_channel();
+    p.server.mux->set_consuming(ch, false);  // nothing is granted back
+    int refused = 0;
+    for (std::uint64_t key = 1; key <= 400; ++key) {
+        if (!p.client.mux->send(ch, codec::msg::kDataChange, std::string(1024, 'k'), key).ok()) {
+            ++refused;
+        }
+    }
+    std::printf("    queued %zu bytes, refused %d of 400\n", p.client.mux->queued_total(), refused);
+    CHECK(p.client.mux->queued_total() <= ms.channel_queue_limit);
+    CHECK(refused > 0);
+    p.stop();
+}

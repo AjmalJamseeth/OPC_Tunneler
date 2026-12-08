@@ -97,6 +97,36 @@ bool Mux::credit_allows(std::int64_t credit, std::int64_t size) const {
     return size <= credit || window - credit < window / 4;
 }
 
+// Whether the peer may use channel id; nullptr when it may. A channel of the
+// peer's own parity is opened by its first use, up to max_channels; one of
+// this side's parity must have been used by this side first (review finding
+// R-11).
+const char* Mux::peer_channel_check_locked(std::uint32_t id) const {
+    if (channels_.count(id) != 0) {
+        return nullptr;
+    }
+    const bool odd = (id % 2) == 1;
+    const bool ours = odd == dialing_side_;
+    if (ours) {
+        return "state.unknown_channel";
+    }
+    if (channels_.size() >= settings_.max_channels) {
+        return "limit.channels";
+    }
+    return nullptr;
+}
+
+void Mux::peer_violation(const char* check, const std::string& text) {
+    std::shared_ptr<Link> link;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        link = link_;
+    }
+    if (link) {
+        link->protocol_error(check, text);
+    }
+}
+
 Mux::Channel& Mux::channel_locked(std::uint32_t id) {
     auto it = channels_.find(id);
     if (it == channels_.end()) {
@@ -140,8 +170,10 @@ Error Mux::send(std::uint32_t channel, std::uint16_t type, const std::string& pa
         const std::int64_t size = static_cast<std::int64_t>(payload.size());
         const bool can_send_now = c.queue.empty() && credit_allows(c.send_credit, size);
         if (!can_send_now) {
-            if (merge_key == 0 && (c.queued + payload.size() > settings_.channel_queue_limit ||
-                                   queued_total_ + payload.size() > settings_.total_queue_limit)) {
+            // Keyed messages count too: one key per item would otherwise make
+            // the queue unbounded (review finding R-11).
+            if (c.queued + payload.size() > settings_.channel_queue_limit ||
+                queued_total_ + payload.size() > settings_.total_queue_limit) {
                 return Error(ErrorCode::too_large,
                              "TUNNEL_E_BUSY: the channel's queue is full (" +
                                  std::to_string(c.queued) + " bytes waiting)");
@@ -389,15 +421,32 @@ void Mux::on_link_message(const codec::Message& m) {
             }
             return;
         }
+        const char* refused = nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            channel_locked(m.channel).send_credit += cr.bytes;
+            refused = peer_channel_check_locked(m.channel);
+            if (refused == nullptr) {
+                channel_locked(m.channel).send_credit += cr.bytes;
+            }
+        }
+        if (refused != nullptr) {
+            peer_violation(refused, "CREDIT on channel " + std::to_string(m.channel));
+            return;
         }
         pump(m.channel);
         return;
     }
     bool hold = false;
     bool violation = false;
+    const char* refused = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        refused = peer_channel_check_locked(m.channel);
+    }
+    if (refused != nullptr) {
+        peer_violation(refused, "a message on channel " + std::to_string(m.channel));
+        return;
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         Channel& c = channel_locked(m.channel);
@@ -448,6 +497,19 @@ void Mux::deliver(const codec::Message& m) {
             if (link) {
                 link->protocol_error("format.truncated", "a response without a request id");
             }
+            return;
+        }
+        bool wrong_channel = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = pending_.find(id);
+            wrong_channel = it != pending_.end() && it->second.channel != m.channel;
+        }
+        if (wrong_channel) {
+            // A response belongs on its request's channel (review R-11).
+            peer_violation("state.wrong_channel",
+                           "the response for request " + std::to_string(id) +
+                               " arrived on channel " + std::to_string(m.channel));
             return;
         }
         if (complete(id, 0, body)) {

@@ -718,3 +718,20 @@ TEST_CASE("peer.r08_idle_connections_do_not_lock_out") {
     a.close();
     server.stop();
 }
+
+TEST_CASE("peer.r11_channel_checks") {
+    // Review finding R-11: the channel layer created an entry for any channel
+    // number the peer used, without a limit or an ownership check.
+    // A channel of the listening side's parity that it never opened:
+    expect("state.unknown_channel", [](RawPeer& p) {
+        p.handshake();
+        p.message(codec::msg::kDataChange, 2, "x");
+    });
+    // More channels than the limit (4 096): one message on each.
+    expect("limit.channels", [](RawPeer& p) {
+        p.handshake();
+        for (std::uint32_t ch = 1; ch < 2 * 5000; ch += 2) {
+            p.message(codec::msg::kDataChange, ch, "x");
+        }
+    });
+}

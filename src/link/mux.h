@@ -39,6 +39,7 @@ public:
         std::uint32_t call_timeout_ms = 30000;
         std::size_t max_outstanding = 10000;               // requests per link
         std::size_t max_message = codec::Limits().max_message;  // as the peer accepts
+        std::size_t max_channels = 4096;  // channel table entries per link (R-11)
     };
 
     // result 0: the response arrived (body is the response after the request
@@ -126,6 +127,8 @@ private:
     Mux(TimerService& timers, Settings settings, Handlers handlers);
     Channel& channel_locked(std::uint32_t id);
     bool credit_allows(std::int64_t credit, std::int64_t size) const;
+    const char* peer_channel_check_locked(std::uint32_t id) const;
+    void peer_violation(const char* check, const std::string& text);
     void pump(std::uint32_t channel);
     void on_link_state(LinkState s);
     void on_link_message(const codec::Message& m);
