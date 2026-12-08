@@ -64,7 +64,7 @@ TEST_CASE("core.config_allow_and_address_forms") {
 }
 
 TEST_CASE("core.config_default_port") {
-    CHECK(cfg::kDefaultPort == 4855);
+    static_assert(cfg::kDefaultPort == 4855, "default port (ADR-0011)");
     cfg::Link l;
     CHECK(cfg::effective_port(l) == 4855);
     l.port = 50123;
