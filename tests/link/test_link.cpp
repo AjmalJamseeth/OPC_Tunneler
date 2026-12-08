@@ -493,3 +493,34 @@ TEST_CASE("link.replacement_connection") {
     peer_b.link->stop();
     listener.link->stop();
 }
+
+TEST_CASE("link.r12_refused_by_peer_waits_the_maximum_delay") {
+    // Review finding R-12: when the peer refused this node's certificate, the
+    // dialer saw "fatal alert" or "record failed authentication" and retried
+    // from the first delay. Part 2, 6.6: authentication failures are never
+    // retried faster than the maximum delay.
+    Env env;
+    Node listener("listener");
+    Node dialer("dialer");
+    Node stranger("stranger");  // the listener expects this one, not the dialer
+    link::LinkSettings ls = base_settings("listener", spancom::config::LinkMode::listen);
+    ls.port = 0;
+    ls.peer_check = transport::pin_fingerprint(stranger.id->fingerprint());
+    listener.link = link::Link::create(env.io, env.timers, listener.id, ls, listener.handlers());
+    CHECK(listener.link->start().ok());
+    link::LinkSettings ds = base_settings("dialer", spancom::config::LinkMode::dial);
+    ds.address = "127.0.0.1";
+    ds.port = listener.link->listen_port();
+    ds.peer_check = transport::pin_fingerprint(listener.id->fingerprint());
+    ds.reconnect_first_ms = 200;
+    ds.reconnect_max_ms = 4000;
+    dialer.link = link::Link::create(env.io, env.timers, dialer.id, ds, dialer.handlers());
+    CHECK(dialer.link->start().ok());
+    CHECK(wait_for([&] { return dialer.down_count() >= 1; }));
+    std::printf("    dialer: %s\n", dialer.down_reason().c_str());
+    Sleep(3000);  // first-delay retries would have made several attempts by now
+    std::printf("    attempts within 3 s after the first refusal: %d\n", dialer.down_count() - 1);
+    CHECK(dialer.down_count() == 1);
+    dialer.link->stop();
+    listener.link->stop();
+}

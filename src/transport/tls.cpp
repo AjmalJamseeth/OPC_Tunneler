@@ -157,6 +157,7 @@ struct TlsSession::State {
     bool closing = false;      // close() called or the peer sent close-notify
     bool closed_delivered = false;
     bool peer_rejected = false;
+    bool data_received = false;  // application data has arrived since the handshake
     std::string seen_fingerprint;
     Error fail_reason;         // set when the session failed
     std::vector<unsigned char> read_buffer = std::vector<unsigned char>(16384);  // one record
@@ -257,7 +258,12 @@ Error handshake_error(const TlsSession::State& st, int code) {
     } else {
         why = "error";
     }
-    return Error(ErrorCode::io_error, "TLS handshake failed: " + why + " (" + code_text(code) + ")");
+    // An authentication failure in either direction carries access_denied, so
+    // that the link can apply the maximum reconnect delay (review R-12).
+    const bool authentication = st.peer_rejected || code == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE ||
+                                code == MBEDTLS_ERR_SSL_NO_CLIENT_CERTIFICATE;
+    return Error(authentication ? ErrorCode::access_denied : ErrorCode::io_error,
+                 "TLS handshake failed: " + why + " (" + code_text(code) + ")");
 }
 
 }  // namespace
@@ -373,6 +379,7 @@ void TlsSession::on_bytes(const std::uint8_t* data, std::size_t size) {
         while (!st.finished && st.handshake_done) {
             const int ret = mbedtls_ssl_read(&st.ssl, st.read_buffer.data(), st.read_buffer.size());
             if (ret > 0) {
+                st.data_received = true;
                 ev.data.push_back(std::string(reinterpret_cast<const char*>(st.read_buffer.data()),
                                               static_cast<std::size_t>(ret)));
                 continue;
@@ -394,8 +401,14 @@ void TlsSession::on_bytes(const std::uint8_t* data, std::size_t size) {
                 close_connection = true;
                 break;
             }
-            st.fail_reason =
-                Error(ErrorCode::io_error, established_error_text(ret));
+            // A fatal alert or a record that fails authentication before any
+            // application data: with TLS 1.3, the peer refusing this node's
+            // certificate (review finding R-12).
+            const bool refused_by_peer =
+                !st.data_received && (ret == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE ||
+                                      ret == MBEDTLS_ERR_SSL_INVALID_MAC);
+            st.fail_reason = Error(refused_by_peer ? ErrorCode::access_denied : ErrorCode::io_error,
+                                   established_error_text(ret));
             st.finished = true;
         }
         mbedtls_ssl_set_verify(&st.ssl, nullptr, nullptr);

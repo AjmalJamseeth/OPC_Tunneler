@@ -1209,9 +1209,10 @@ void Link::on_tls_closed(const std::shared_ptr<Conn>& conn, const Error& reason)
             return;
         }
     }
-    // The TLS layer names an unauthorised peer; such failures wait the
-    // maximum delay before the next attempt (Part 2, 6.6).
-    const bool auth = reason.message().find("not authorised") != std::string::npos;
+    // An authentication failure, in either direction, waits the maximum
+    // delay before the next attempt (Part 2, 6.6). The TLS layer marks it
+    // with access_denied (review finding R-12).
+    const bool auth = reason.code() == ErrorCode::access_denied;
     fail_conn(conn, "TLS: " + reason.to_string(), std::string(), false, auth);
 }
 
