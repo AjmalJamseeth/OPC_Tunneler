@@ -487,7 +487,9 @@ TEST_CASE("transport.r04_send_never_calls_back") {
     auto c = spancom::test::dial(n.io, "127.0.0.1", ntohs(a.sin_port));
     SOCKET peer = accept(l, nullptr, nullptr);
     CHECK(c != nullptr);
-    if (!c) {
+    CHECK(peer != INVALID_SOCKET);
+    if (!c || peer == INVALID_SOCKET) {
+        closesocket(l);
         return;
     }
     std::atomic<DWORD> closed_on(0);

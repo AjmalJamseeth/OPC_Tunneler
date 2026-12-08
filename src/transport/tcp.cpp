@@ -394,8 +394,13 @@ VOID CALLBACK linger_expired(PVOID parameter, BOOLEAN) {
         std::lock_guard<std::mutex> lock(timer->mutex);
         if (timer->handle != nullptr) {
             // From inside the callback, without waiting: Windows removes the
-            // timer once this callback returns.
-            DeleteTimerQueueTimer(nullptr, timer->handle, nullptr);
+            // timer once this callback returns, and reports ERROR_IO_PENDING
+            // for that. Any other failure leaves a one-shot timer that has
+            // already fired; nothing more can be done about it here.
+            if (!DeleteTimerQueueTimer(nullptr, timer->handle, nullptr) &&
+                GetLastError() != ERROR_IO_PENDING) {
+                timer->handle = nullptr;
+            }
         }
     }
     if (std::shared_ptr<Connection> c = timer->connection.lock()) {

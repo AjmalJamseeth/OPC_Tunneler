@@ -2,34 +2,29 @@
 
 ## Current position
 
-**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.8 merged.**
+**8 December 2026: Phase 1 is finished (WP-1.1 to WP-1.9, all merged). The continuous run has stopped, because every remaining step needs the owner.**
 
-- **Working on:** WP-1.9 independent review of protocol and security. Brief: `docs/wp/WP-1.9.md`. **Branch:** `wp/1.9-review`.
-  - [x] 1. Brief and progress entry
-  - [x] 2. Independent review (fresh-context reviewer); findings in `docs/reviews/WP-1.9-review.md`: 0 critical, 7 major (R-01 to R-07), 7 minor, 2 notes; the security design was judged sound
-  - [x] 3. Findings closed: R-01 to R-14 fixed, each with a test (two by reading only); R-15 and R-16 notes handled; three provisional ADRs (0015 to 0017)
-  - [ ] 4. Full run, merge, progress and gate G-1 summary
-- **Finished:**
-  - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
-  - WP-1.1 to WP-1.7.
-  - WP-1.8: fuzzer (7 targets), scripted peer, 24-hour script. The fuzzer found and fixed one JSON-writer defect.
-- **Last full run (`build.cmd full`, WP-1.8 merge):** `100% tests passed, 0 tests failed out of 197` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
-- **Still waiting for the owner (not blocking Phase 1):**
-  - the 24-hour fuzz run (TC-114, needed for gate G-1);
-  - the reading of TC-110 (ADR-0014);
-  - the legacy lab run;
-  - confirmation of the Apache-2.0 licence option for Mbed TLS;
-  - the Core Components package check;
-  - two provisional choices: the default port and the empty allow-list;
-  - the OPC DA specifications, before Phase 2 (VR-1).
-  Phase 2 stays blocked until the lab runs pass.
+- **Finished in this run:**
+  - WP-1.8: fuzzer with 7 targets; scripted peer; 24-hour script.
+  - WP-1.9: independent review of protocol and security; all 16 findings closed (`docs/reviews/WP-1.9-review.md`).
+- **Finished before:** Phase 0 desk work (WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note) and WP-1.1 to WP-1.7.
+- **Last full run (`build.cmd full`, WP-1.9 merge):** `100% tests passed, 0 tests failed out of 216` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+- **Blocked, and why:**
+  - **Phase 2:** under ADR-0009, no Phase 2 work package starts until the legacy lab runs of WP-0.2 and WP-0.5 pass. Phase 2 also needs the OPC DA specifications (VR-1), for the citations in `tests/citations/`.
+  - **Gate G-1:** needs your 24-hour fuzz run (TC-114) and the lab runs.
+- **Exact next actions, for you** (details under "Owner actions open"):
+  1. the legacy lab run (WP-0.2 and WP-0.5);
+  2. the 24-hour fuzz run;
+  3. the OPC DA specifications.
+  The small decisions (ADR-0014, ADR-0015, ADR-0017, the licence and port choices) can be taken at any time.
+- **Next for the build agent:** once the lab runs pass and the specifications are in the repository, start Phase 2 with its first work package in Part 3, 5.4. Say "continue" to resume.
 
 ## Gate status
 
 | Gate | Condition | State |
 |---|---|---|
 | G-0 | WP-0.2, 0.5, 0.6 decided | Partly: licence and legacy minimum decided (ADR-0009); lab run open. Phase 1 allowed by owner exception |
-| G-1 | Protocol suite, 24 h fuzz, review 1.9 | Open |
+| G-1 | Protocol suite, 24 h fuzz, review 1.9 | Open, waiting only for the owner: protocol suite clean (216/216 in all builds), review 1.9 closed (WP-1.9). Missing: the 24-hour fuzz run (TC-114) and, under ADR-0009, the legacy lab runs |
 | G-2 | First client read through the tunnel on oldest and newest systems | Open |
 | G-3 | Equality run TC-315, review 2.13 | Open |
 | G-4 | Matrix, performance, soak → R1 | Open |
@@ -80,6 +75,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 1.9 | Done | 8 Dec 2026 | Independent review by a fresh-context reviewer: 0 critical, 7 major, 7 minor, 2 notes. All closed: 14 fixed with new tests (link liveness, bounded close, ordered link state, stop() from a handler, queue-full handling, value memory budget, handshake table, listener refill, idempotent enrolment, channel checks, authentication back-off, audit hooks, robustness items); notes recorded; ADR-0015 to ADR-0017 provisional. Full run 216/216 in all three builds |
 | 1.8 | Done (24-hour run open) | 8 Dec 2026 | Fuzzer with 7 targets, shown to find a planted bug; found and fixed a JSON-writer defect; scripted peer confirms every protocol check on the wire; link-level fuzz over TLS. Short runs pass in all builds. The 24-hour TC-114 run is an owner action. Full run 197/197 in all three builds |
 | 1.7 | Done | 8 Dec 2026 | Channels, request table (exactly one completion), credit flow control, merge rule, bounded queues, compression (own compressor, ADR-0013). TC-109, TC-113 pass; TC-110 passes under ADR-0014 (owner to confirm). Full run 173/173 in all three builds |
 | 1.6 | Done | 8 Dec 2026 | Pairing: pairing file with one-time token (hash only stored, expiry, single use), authorised-peer list in protected files, ENROL on the link, revoke. TC-203 to TC-206 pass. Full run 161/161 in all three builds |

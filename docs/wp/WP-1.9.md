@@ -39,3 +39,42 @@ Nothing for the review itself. Gate G-1 still needs the 24-hour fuzz run (alread
 2. Independent review; findings recorded in `docs/reviews/WP-1.9-review.md`.
 3. Findings closed (fixes with tests, or recorded reasons).
 4. Full run (`build.cmd full`) reported verbatim; merge; progress and gate G-1 summary.
+
+## Result (8 December 2026)
+
+**Review:** 0 critical, 7 major, 7 minor, 2 notes (`docs/reviews/WP-1.9-review.md`). The reviewer judged the security design sound: no way was found past TLS, to enrol without a valid token, to reuse a token, or to queue a write across a link break.
+
+**Closure:**
+- R-01 to R-14 are fixed. Each fix has a new test, which failed before the fix wherever it could be run against the old code. Three tests needed a new hook or handler and could not be run against the old code, as the record says.
+- The parts not taken (one each in R-06, R-07, R-08 and R-11) are recorded with a reason or a later work package.
+- R-15 and R-16 (notes) are handled. Three provisional decision records were added: ADR-0015, ADR-0016 and ADR-0017.
+
+**Test changes, disclosed:**
+- No existing test was changed.
+- One fix was withdrawn because it would have needed a test change: shortening the enrolment grace period, which is now ADR-0015, for the owner.
+- The new R-04 test got a check on `accept` that the static analysis asked for.
+
+`build.cmd full`, after the last change:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 216
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 216
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 216
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+An earlier full run had passed every test but stopped in the static analysis on two warnings:
+- the unchecked result of `DeleteTimerQueueTimer` (C6031) in the new close linger;
+- an unchecked `accept` (C28193) in the new R-04 test.
+
+Both were fixed and the full run repeated, with the result above.
+
+**Gate G-1:**
+- The protocol suite is clean, and this review is closed.
+- The 24-hour fuzz run (TC-114) is the one open item. It is an owner action.
+- Under ADR-0009, G-1 also waits for the legacy lab runs of WP-0.2 and WP-0.5.
