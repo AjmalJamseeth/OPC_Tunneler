@@ -4,10 +4,12 @@
 
 **8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.5 merged.**
 
-- **Next:** WP-1.6, pairing:
-  - the pairing file, a one-time token and the authorised-peer list;
-  - revoking a peer.
-  Brief to be written: `docs/wp/WP-1.6.md`. Branch: `wp/1.6-pairing`.
+- **Working on:** WP-1.6 pairing (pairing file, one-time token, authorised-peer list, revoke). Brief: `docs/wp/WP-1.6.md`. **Branch:** `wp/1.6-pairing`.
+  - [x] 1. Brief and progress entry
+  - [ ] 2. Tests first, with stubs (they compile and fail)
+  - [ ] 3. Pairing file, enrolment store, authorised-peer list
+  - [ ] 4. ENROL messages and enrolment on the link; revoke
+  - [ ] 5. Protocol description, full run, merge, progress
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
   - WP-1.1 to WP-1.4.
