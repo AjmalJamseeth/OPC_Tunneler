@@ -30,6 +30,12 @@ Every definition and expected result taken from these sources is cited in `tests
    - the connector against the test simulation server, directly;
    - then from a scripted peer over a real link (acceptance).
 
+## Safety rule (owner, 8 December 2026)
+
+Never use the gateways to real devices on the build laptop as test partners: the device-gateway servers, RSLinx and the like. Automated tests use only the project's own test simulation server.
+
+A third-party server is used only after the owner has confirmed it by name. "National Instruments.OPCDemo" is registered on the laptop and looks like a demonstration server; it is proposed to the owner, not used.
+
 ## Not in this package
 
 - Browse and properties: WP-2.5.

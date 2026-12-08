@@ -6,7 +6,7 @@
 
 - **Working on:** WP-2.1, the DA connector. Brief: `docs/wp/WP-2.1.md`. **Branch:** `wp/2.1-da-connector`.
   - [x] 1. Brief, ADR-0020 and progress entry
-  - [ ] 2. OPC DA definitions and citations; identifiers checked against the Core Components registration
+  - [x] 2. OPC DA definitions and citations; all 14 interfaces match the Core Components registration (name, identifier, method count) in all three builds
   - [ ] 3. Test simulation server: activation, groups, items, synchronous read and write
   - [ ] 4. Test simulation server: subscriptions, IOPCAsyncIO2, shutdown, hang on command
   - [ ] 5. Session messages: protocol description, codec, limits, fuzz target
