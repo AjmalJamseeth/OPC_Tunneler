@@ -1,21 +1,38 @@
 # Tests for WP-0.1. Each test case is registered separately with CTest.
 
+# Helper program for the kill-during-save test (WP-1.1). Not shipped.
+add_executable(spancom_config_kill_helper unit/config_kill_helper.cpp)
+target_link_libraries(spancom_config_kill_helper PRIVATE spancom_core spancom_build_flags)
+spancom_console_executable(spancom_config_kill_helper)
+target_include_directories(spancom_config_kill_helper PRIVATE unit)
+
 add_executable(spancom_unit_tests
   unit/test_main.cpp
   unit/test_runner_self.cpp
   unit/test_version.cpp
+  unit/test_error.cpp
+  unit/test_log.cpp
+  unit/test_json.cpp
+  unit/test_config.cpp
+  unit/test_config_store.cpp
 )
 target_link_libraries(spancom_unit_tests PRIVATE spancom_core spancom_build_flags)
 spancom_console_executable(spancom_unit_tests)
 target_include_directories(spancom_unit_tests PRIVATE unit)
 target_compile_definitions(spancom_unit_tests PRIVATE
-  SPANCOM_EXPECTED_VARIANT="${SPANCOM_VARIANT}")
+  SPANCOM_EXPECTED_VARIANT="${SPANCOM_VARIANT}"
+  SPANCOM_KILL_HELPER_PATH=L"$<TARGET_FILE:spancom_config_kill_helper>")
+add_dependencies(spancom_unit_tests spancom_config_kill_helper)
 
-foreach(t
-    unit.runner_self
-    unit.version
-    unit.version_semver_parser)
-  add_test(NAME ${t} COMMAND spancom_unit_tests ${t})
+# Every TEST_CASE name in the unit-test sources is registered with CTest, so
+# a new test cannot be forgotten here.
+file(GLOB _unit_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_*.cpp)
+foreach(_src IN LISTS _unit_sources)
+  file(STRINGS ${_src} _lines REGEX "^TEST_CASE\\(\"[^\"]+\"\\)")
+  foreach(_line IN LISTS _lines)
+    string(REGEX REPLACE "^TEST_CASE\\(\"([^\"]+)\"\\).*" "\\1" _name "${_line}")
+    add_test(NAME ${_name} COMMAND spancom_unit_tests ${_name})
+  endforeach()
 endforeach()
 
 # Settings for every test of a directory: a time limit, so that a hung test
