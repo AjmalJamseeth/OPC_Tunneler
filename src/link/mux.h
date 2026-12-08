@@ -38,6 +38,7 @@ public:
         std::size_t total_queue_limit = 16u * 1024u * 1024u;
         std::uint32_t call_timeout_ms = 30000;
         std::size_t max_outstanding = 10000;               // requests per link
+        std::size_t max_message = codec::Limits().max_message;  // as the peer accepts
     };
 
     // result 0: the response arrived (body is the response after the request

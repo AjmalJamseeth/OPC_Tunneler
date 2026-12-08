@@ -18,6 +18,7 @@ namespace {
 
 const std::size_t kMaxTimedOutRemembered = 10000;
 const std::uint32_t kMaxCreditGrant = 16u * 1024u * 1024u;
+const std::size_t kRequestIdBytes = 4;  // the u32 in front of every request
 
 std::string with_request_id(std::uint32_t id, const std::string& body) {
     codec::Writer w;
@@ -109,6 +110,12 @@ Mux::Channel& Mux::channel_locked(std::uint32_t id) {
 
 Error Mux::send(std::uint32_t channel, std::uint16_t type, const std::string& payload,
                 std::uint64_t merge_key) {
+    if (payload.size() > settings_.max_message) {
+        // The peer would close the link for it (review finding R-06).
+        return Error(ErrorCode::too_large, "TUNNEL_E_TOO_LARGE: " +
+                                               std::to_string(payload.size()) +
+                                               " bytes, more than the maximum message");
+    }
     std::lock_guard<std::mutex> send_lock(send_mutex_);
     std::shared_ptr<Link> link;
     {
@@ -180,7 +187,9 @@ void Mux::request(std::uint32_t channel, std::uint16_t type, const std::string& 
     std::uint32_t refused = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!up_ || !link_) {
+        if (body.size() + kRequestIdBytes > settings_.max_message) {
+            refused = codec::TUNNEL_E_TOO_LARGE;  // the peer would close the link (R-06)
+        } else if (!up_ || !link_) {
             refused = codec::TUNNEL_E_LINK_DOWN;
         } else if (pending_.size() >= settings_.max_outstanding) {
             refused = codec::TUNNEL_E_BUSY;
@@ -244,7 +253,32 @@ void Mux::request(std::uint32_t channel, std::uint16_t type, const std::string& 
             }
         }
         if (send_now) {
-            link->send(type, channel, payload);  // a failure shows as link loss
+            const Error e = link->send(type, channel, payload);
+            if (e.code() == ErrorCode::too_large) {
+                // The connection's own queue is full: keep the request, not
+                // yet sent, and try again (review finding R-06). Other
+                // failures show as link loss.
+                std::lock_guard<std::mutex> lock(mutex_);
+                auto it = pending_.find(id);
+                if (it != pending_.end()) {
+                    it->second.sent = false;
+                    Channel& c = channel_locked(channel);
+                    c.send_credit += static_cast<std::int64_t>(payload.size());
+                    Queued q;
+                    q.type = type;
+                    q.payload = payload;
+                    q.request_id = id;
+                    c.queue.push_front(std::move(q));
+                    c.queued += payload.size();
+                    queued_total_ += payload.size();
+                    std::weak_ptr<Mux> again = shared_from_this();
+                    timers_.schedule(10, [again, channel]() {
+                        if (auto self = again.lock()) {
+                            self->pump(channel);
+                        }
+                    });
+                }
+            }
             return;
         }
     }
@@ -481,8 +515,28 @@ void Mux::consumed(std::uint32_t channel, std::size_t bytes) {
     if (grant != 0 && link) {
         codec::Credit cr;
         cr.bytes = grant;
-        std::lock_guard<std::mutex> send_lock(send_mutex_);
-        link->send(codec::msg::kCredit, channel, codec::encode(cr));
+        Error e;
+        {
+            std::lock_guard<std::mutex> send_lock(send_mutex_);
+            e = link->send(codec::msg::kCredit, channel, codec::encode(cr));
+        }
+        if (e.code() == ErrorCode::too_large) {
+            // The connection's queue is full: take the grant back and try
+            // again shortly; a lost CREDIT would stall the peer (R-06).
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                Channel& c = channel_locked(channel);
+                c.received_unacked += grant;
+                c.receive_allowance -= grant;
+                --stats_.credit_sent;
+            }
+            std::weak_ptr<Mux> weak = shared_from_this();
+            timers_.schedule(10, [weak, channel]() {
+                if (auto self = weak.lock()) {
+                    self->consumed(channel, 0);
+                }
+            });
+        }
     }
 }
 

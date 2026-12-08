@@ -51,7 +51,9 @@ private:
 
 struct ConnectionLimits {
     std::size_t receive_buffer = 64u * 1024u;
-    std::size_t send_queue_bytes = 8u * 1024u * 1024u;
+    // Must hold one largest protocol message (16 MiB) with its framing, or
+    // such a message could never be sent (review finding R-06).
+    std::size_t send_queue_bytes = 24u * 1024u * 1024u;
     // close() waits this long for the peer's own close, then aborts (review
     // finding R-02: a peer that never closes must not hold the connection).
     unsigned close_linger_ms = 2000;

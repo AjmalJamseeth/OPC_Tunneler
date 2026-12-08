@@ -1047,6 +1047,11 @@ Error Link::send(std::uint16_t type, std::uint32_t channel, const std::string& p
     if (channel == 0 && type <= codec::msg::kClose && type != codec::msg::kCredit) {
         return Error(ErrorCode::invalid_argument, "link control messages are sent by the link");
     }
+    if (payload.size() > settings_.limits.max_message) {
+        // Refused here: the peer would close the link for it (R-06).
+        return Error(ErrorCode::invalid_argument,
+                     "TUNNEL_E_TOO_LARGE: more than the maximum message size");
+    }
     return send_on(conn, type, channel, payload);
 }
 
