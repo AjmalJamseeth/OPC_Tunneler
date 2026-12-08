@@ -676,7 +676,14 @@ std::string format_double(double d) {
             break;
         }
     }
-    return buf;
+    std::string s = buf;
+    // A double that prints like an integer ("2", "-0") would read back as an
+    // integer, losing its type and the sign of zero: keep a fraction part
+    // (found by the fuzzer, WP-1.8).
+    if (s.find_first_of(".eE") == std::string::npos) {
+        s += ".0";
+    }
+    return s;
 }
 
 void write_value(const Value& v, int indent, std::string* out) {

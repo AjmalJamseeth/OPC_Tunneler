@@ -2,22 +2,22 @@
 
 ## Current position
 
-**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.7 merged.**
+**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.8 merged.**
 
-- **Next:** WP-1.8: protocol fuzzing and a scripted peer (TC-114 asks for 24 hours of fuzzing). Brief to be written: `docs/wp/WP-1.8.md`. Branch: `wp/1.8-fuzzing`.
+- **Next:** WP-1.9, the independent review of protocol and security (design and code), then the gate G-1 summary. Brief to be written: `docs/wp/WP-1.9.md`. Branch: `wp/1.9-review`.
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
-  - WP-1.1 to WP-1.6.
-  - WP-1.7: channels, request table, credit flow control, merge rule, compression (own compressor, ADR-0013), bounded queues.
-- **Last full run (`build.cmd full`, WP-1.7 merge):** `100% tests passed, 0 tests failed out of 173` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - WP-1.1 to WP-1.7.
+  - WP-1.8: fuzzer (7 targets), scripted peer, 24-hour script. The fuzzer found and fixed one JSON-writer defect.
+- **Last full run (`build.cmd full`, WP-1.8 merge):** `100% tests passed, 0 tests failed out of 197` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Still waiting for the owner (not blocking Phase 1):**
+  - the 24-hour fuzz run (TC-114, needed for gate G-1);
   - the reading of TC-110 (ADR-0014);
   - the legacy lab run;
   - confirmation of the Apache-2.0 licence option for Mbed TLS;
   - the Core Components package check;
   - two provisional choices: the default port and the empty allow-list;
-  - the OPC DA specifications, before Phase 2 (VR-1);
-  - optionally, LZ4 (ADR-0013).
+  - the OPC DA specifications, before Phase 2 (VR-1).
   Phase 2 stays blocked until the lab runs pass.
 
 ## Gate status
@@ -44,6 +44,11 @@
   2. Default port **4855: agreed** (ADR-0011 no longer provisional; no IANA application for now).
   3. Allow-list: **change the behaviour — every partner IP must be listed. An empty allow-list admits nobody.** This changes the WP-1.2 code and its tests (and the configuration check and log message). Do it as a small fix package after WP-1.4 is merged, with a full run.
   4. Legacy lab: the owner will try to build a **Windows Server 2012** virtual machine this weekend.
+- **24-hour fuzz run (TC-114; needed for gate G-1; start it when the laptop can run for a day untouched).**
+  1. Run `build.cmd full` and check that it ends with `ALL STEPS PASSED (full)`.
+  2. In a command prompt in `D:\Dev\OPC_Tunneler`, run `testsuzzun-24h.cmd`. It runs for 24 hours.
+  3. The report appears in `testsuzzesultsuzz-24h-<computer>-<date>.txt`. Commit it, or paste its last lines to the next session.
+  `RESULT: PASS` at the end means TC-114 passed. Any `FINDING` line comes with a saved input file: keep it for the next session.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.
   - What the tunnel guarantees instead (NFR-003):
@@ -67,6 +72,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 1.8 | Done (24-hour run open) | 8 Dec 2026 | Fuzzer with 7 targets, shown to find a planted bug; found and fixed a JSON-writer defect; scripted peer confirms every protocol check on the wire; link-level fuzz over TLS. Short runs pass in all builds. The 24-hour TC-114 run is an owner action. Full run 197/197 in all three builds |
 | 1.7 | Done | 8 Dec 2026 | Channels, request table (exactly one completion), credit flow control, merge rule, bounded queues, compression (own compressor, ADR-0013). TC-109, TC-113 pass; TC-110 passes under ADR-0014 (owner to confirm). Full run 173/173 in all three builds |
 | 1.6 | Done | 8 Dec 2026 | Pairing: pairing file with one-time token (hash only stored, expiry, single use), authorised-peer list in protected files, ENROL on the link, revoke. TC-203 to TC-206 pass. Full run 161/161 in all three builds |
 | 1.5 | Done | 8 Dec 2026 | Link state machine: HELLO exchange with version and capability negotiation, keep-alive with round-trip time, loss detection, reconnection with spread, replacement of a stale connection. TC-105 to TC-108 pass (TC-106: 40 nodes in 4.0 to 6.1 s; TC-107: 0.55 to 0.80 s). Full run 148/148 in all three builds |
