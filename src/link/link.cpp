@@ -257,6 +257,9 @@ void Link::stop() {
 }
 
 void Link::set_state(LinkState s, const std::string& reason) {
+    // The callback lock first, so the recorded state and the order of the
+    // reports always agree (review finding R-03).
+    std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopped_) {
@@ -267,7 +270,6 @@ void Link::set_state(LinkState s, const std::string& reason) {
             status_.last_error = reason;
         }
     }
-    std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
     if (!stopped_ && handlers_.on_state) {
         handlers_.on_state(s, reason);
     }
@@ -723,9 +725,23 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
         protocol_error("format.type", "unknown message type " + std::to_string(m.type));
         return;
     }
+    if (settings_.test_hooks.before_deliver) {
+        settings_.test_hooks.before_deliver(m);
+    }
     std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
+    {
+        // Checked again under the callback lock: a connection that failed or
+        // was replaced meanwhile delivers nothing more (review finding R-03).
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (conn->dead || current_ != conn) {
+            return;
+        }
+    }
     if (!stopped_ && handlers_.on_message) {
+        std::shared_ptr<Conn> outer = delivering_;
+        delivering_ = conn;
         handlers_.on_message(m);
+        delivering_ = outer;
     }
 }
 
@@ -767,14 +783,23 @@ void Link::went_up(const std::shared_ptr<Conn>& conn) {
         }
     }
     if (handshake_timer != 0) {
-        timers_.cancel(handshake_timer);
+        timers_.cancel(handshake_timer);  // may wait for a running time-out
+    }
+    if (old && old->tls) {
+        old->tls->abort();  // the peer connected again: the old one is dead to it
+    }
+    // Report under the callback lock, and only if this connection is still
+    // the live one: the handshake time-out may have failed it meanwhile, and
+    // has then reported the loss itself (review finding R-03).
+    std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || conn->dead || current_ != conn) {
+            return;
+        }
     }
     if (old) {
-        // The peer connected again: the old connection is dead to it.
         set_state(LinkState::down, "replaced by a new connection from the peer");
-        if (old->tls) {
-            old->tls->abort();
-        }
     }
     set_state(LinkState::up, std::string());
 }
@@ -837,11 +862,18 @@ void Link::fail_conn(const std::shared_ptr<Conn>& conn, const std::string& reaso
         another_up = current_ && current_ != conn && current_->up;
     }
     if (was_current || (was_pending && (dial_mode || (authenticated && !another_up)))) {
+        if (settings_.test_hooks.before_lost) {
+            settings_.test_hooks.before_lost();
+        }
         lost(conn, reason, auth_failure);
     }
 }
 
 void Link::lost(const std::shared_ptr<Conn>& conn, const std::string& reason, bool auth_failure) {
+    // Decide and report under the callback lock, so that a connection coming
+    // up meanwhile is reported either before (and then nothing is lost) or
+    // after this (review finding R-03).
+    std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopped_) {
@@ -849,6 +881,9 @@ void Link::lost(const std::shared_ptr<Conn>& conn, const std::string& reason, bo
         }
         if (conn && current_ == conn) {
             current_.reset();
+        }
+        if (current_ && current_ != conn && current_->up && !current_->dead) {
+            return;  // another connection is up and has been reported
         }
         status_.last_error = reason;
     }
@@ -1047,6 +1082,12 @@ namespace link {
 void Link::protocol_error(const std::string& check, const std::string& text) {
     std::shared_ptr<Conn> conn;
     {
+        // During a delivery, the error concerns the connection whose message
+        // is being delivered, not whichever is current by now (R-03).
+        std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
+        conn = delivering_;
+    }
+    if (!conn) {
         std::lock_guard<std::mutex> lock(mutex_);
         conn = current_;
     }

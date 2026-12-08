@@ -65,6 +65,13 @@ struct LinkSettings {
     std::shared_ptr<security::PeerAuthority> authority;
     // Importer: the token from the pairing file, sent once as ENROL.
     std::string enrol_token;
+    // Tests only; empty in the product. Called with no lock held, so a test
+    // can hold a thread at that point while it arranges a race (WP-1.9).
+    struct TestHooks {
+        std::function<void(const codec::Message& m)> before_deliver;  // to the layer above
+        std::function<void()> before_lost;  // before a lost connection is reported
+    };
+    TestHooks test_hooks;
 };
 
 // Settings from the configuration of one link (Part 2, Appendix C).
@@ -166,6 +173,7 @@ private:
     std::shared_ptr<transport::TlsContext> tls_server_;
 
     mutable std::mutex mutex_;
+    std::shared_ptr<Conn> delivering_;  // guarded by callback_mutex_: whose message is being delivered
     LinkStatus status_;
     bool started_ = false;
     std::atomic<bool> stopped_;

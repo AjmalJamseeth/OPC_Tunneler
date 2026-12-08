@@ -11,6 +11,7 @@
 #include <mutex>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../transport/transport_test_util.h"
@@ -60,6 +61,12 @@ struct Server {
     std::shared_ptr<link::Mux> mux;
     std::shared_ptr<link::Link> link;
     std::atomic<int> ups{0};
+    // Events in the order the layer above saw them: "up", "down", and
+    // "msg:" plus the first byte of each message.
+    std::mutex event_mutex;
+    std::vector<std::string> events;
+
+    link::LinkSettings::TestHooks hooks;
 
     bool start(Env& env, const std::string& peer_fp) {
         link::Mux::Handlers mh;
@@ -67,6 +74,12 @@ struct Server {
             if (up) {
                 ++ups;
             }
+            std::lock_guard<std::mutex> lock(event_mutex);
+            events.push_back(up ? "up" : "down");
+        };
+        mh.on_message = [this](std::uint32_t, std::uint16_t, const std::string& payload) {
+            std::lock_guard<std::mutex> lock(event_mutex);
+            events.push_back("msg:" + payload.substr(0, 1));
         };
         mux = link::Mux::create(env.timers, link::Mux::Settings(), mh);
         link::LinkSettings s;
@@ -75,6 +88,7 @@ struct Server {
         s.mode = spancom::config::LinkMode::listen;
         s.peer_check = transport::pin_fingerprint(peer_fp);
         s.handshake_timeout_ms = 3000;
+        s.test_hooks = hooks;
         link = link::Link::create(env.io, env.timers, id, s, mux->link_handlers());
         mux->attach(link, false);
         return link->start().ok();
@@ -427,5 +441,184 @@ TEST_CASE("peer.r02_silent_peer_is_released") {
                 env.io.outstanding(), baseline);
     CHECK(took < 4000);
     peer.close();
+    server.stop();
+}
+
+TEST_CASE("peer.r03_replacement_keeps_order") {
+    // Review finding R-03: when the peer reconnected while its old connection
+    // was still sending, a message from the old connection could reach the
+    // layer above after "down", and "down" for the old connection could be
+    // reported after "up" for the new one. Stress: the old connection sends
+    // without pause while the new one comes up.
+    Env env;
+    auto peer_id = identity("peer");
+    Server server;
+    CHECK(server.start(env, peer_id->fingerprint()));
+    int violations = 0;
+    int rounds_up = 0;
+    const int kRounds = 25;
+    for (int round = 0; round < kRounds; ++round) {
+        {
+            std::lock_guard<std::mutex> lock(server.event_mutex);
+            server.events.clear();
+        }
+        RawPeer a(peer_id);
+        if (!a.connect(env.io, server.link->listen_port(), server.id->fingerprint()) ||
+            !a.handshake()) {
+            continue;
+        }
+        const int ups_before = server.ups.load();
+        std::atomic<bool> stop_spam(false);
+        std::thread spam([&] {
+            int n = 0;
+            while (!stop_spam.load() && !a.closed.load()) {
+                a.message(codec::msg::kDataChange, 1, "A");
+                if (++n % 32 == 0) {
+                    Sleep(1);
+                }
+            }
+        });
+        Sleep(20);
+        RawPeer b(peer_id);
+        const bool b_up = b.connect(env.io, server.link->listen_port(),
+                                    server.id->fingerprint()) &&
+                          b.handshake() &&
+                          spancom::test::wait_for(
+                              [&] { return server.ups.load() > ups_before; }, 3000);
+        Sleep(50);
+        stop_spam = true;
+        spam.join();
+        Sleep(50);
+        if (b_up) {
+            ++rounds_up;
+            std::lock_guard<std::mutex> lock(server.event_mutex);
+            bool seen_down = false;
+            std::string last_state;
+            for (const std::string& e : server.events) {
+                if (e == "down") {
+                    seen_down = true;
+                }
+                if (e == "up" || e == "down") {
+                    last_state = e;
+                }
+                if (seen_down && e == "msg:A") {
+                    ++violations;  // a message from the old connection after "down"
+                }
+            }
+            if (last_state != "up") {
+                ++violations;  // the layer above believes the link is down
+            }
+            if (server.link->status().state != LinkState::up) {
+                ++violations;
+            }
+        }
+        a.close();
+        b.close();
+        spancom::test::wait_for(
+            [&] { return server.link->status().state != LinkState::up; }, 3000);
+    }
+    char line[128];
+    std::snprintf(line, sizeof line, "    %d of %d rounds replaced the connection; %d violations",
+                  rounds_up, kRounds, violations);
+    std::puts(line);
+    CHECK(rounds_up >= kRounds / 2);
+    CHECK(violations == 0);
+    server.stop();
+}
+
+namespace {
+
+// Events after the first "down" of a round, and the last state reported.
+struct Order {
+    int messages_after_down = 0;
+    std::string last_state;
+};
+
+Order order_of(Server& server, const std::string& tag) {
+    Order o;
+    bool seen_down = false;
+    std::lock_guard<std::mutex> lock(server.event_mutex);
+    for (const std::string& e : server.events) {
+        if (e == "down") {
+            seen_down = true;
+        }
+        if (e == "up" || e == "down") {
+            o.last_state = e;
+        }
+        if (seen_down && e == "msg:" + tag) {
+            ++o.messages_after_down;
+        }
+    }
+    return o;
+}
+
+}  // namespace
+
+TEST_CASE("peer.r03_no_message_from_replaced_connection") {
+    // Review finding R-03 (3): a message from a connection that has just been
+    // replaced must not reach the layer above. The hook holds the old
+    // connection's message until the new connection has been reported up.
+    Env env;
+    auto peer_id = identity("peer");
+    Server server;
+    std::atomic<bool> armed(false);
+    server.hooks.before_deliver = [&](const codec::Message& m) {
+        if (m.payload == "A" && armed.exchange(false)) {
+            spancom::test::wait_for([&] { return server.ups.load() >= 2; }, 3000);
+            Sleep(50);
+        }
+    };
+    CHECK(server.start(env, peer_id->fingerprint()));
+    RawPeer a(peer_id);
+    CHECK(a.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    CHECK(a.handshake());
+    CHECK(spancom::test::wait_for([&] { return server.ups.load() == 1; }));
+    armed = true;
+    a.message(codec::msg::kDataChange, 1, "A");
+    RawPeer b(peer_id);
+    CHECK(b.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    CHECK(b.handshake());
+    CHECK(spancom::test::wait_for([&] { return server.ups.load() >= 2; }));
+    Sleep(300);
+    const Order o = order_of(server, "A");
+    CHECK(o.messages_after_down == 0);
+    CHECK_STR_EQ(o.last_state, "up");
+    CHECK(server.link->status().state == LinkState::up);
+    a.close();
+    b.close();
+    server.stop();
+}
+
+TEST_CASE("peer.r03_old_loss_not_reported_after_new_up") {
+    // Review finding R-03 (1): the old connection fails, and before its loss
+    // is reported the peer's new connection comes up. The layer above must
+    // end with "up", not with the old connection's "down".
+    Env env;
+    auto peer_id = identity("peer");
+    Server server;
+    std::atomic<bool> armed(false);
+    server.hooks.before_lost = [&] {
+        if (armed.exchange(false)) {
+            spancom::test::wait_for([&] { return server.ups.load() >= 2; }, 3000);
+            Sleep(50);
+        }
+    };
+    CHECK(server.start(env, peer_id->fingerprint()));
+    RawPeer a(peer_id);
+    CHECK(a.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    CHECK(a.handshake());
+    CHECK(spancom::test::wait_for([&] { return server.ups.load() == 1; }));
+    armed = true;
+    a.frame(codec::msg::kKeepalive, 0, std::string(8, 'k'), 0, 99);  // bad sequence
+    RawPeer b(peer_id);
+    CHECK(b.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    CHECK(b.handshake());
+    CHECK(spancom::test::wait_for([&] { return server.ups.load() >= 2; }));
+    Sleep(300);
+    const Order o = order_of(server, "A");
+    CHECK_STR_EQ(o.last_state, "up");
+    CHECK(server.link->status().state == LinkState::up);
+    a.close();
+    b.close();
     server.stop();
 }
