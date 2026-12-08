@@ -90,6 +90,7 @@ struct RawPeer {
     std::shared_ptr<const sec::NodeIdentity> id;
     std::shared_ptr<transport::TlsContext> ctx;
     std::shared_ptr<transport::TlsSession> tls;
+    std::shared_ptr<transport::Connection> conn;
     codec::FrameDecoder decoder;
     std::mutex m;
     std::vector<codec::Message> got;
@@ -105,7 +106,7 @@ struct RawPeer {
             return false;
         }
         ctx = c.take();
-        auto conn = spancom::test::dial(io, "127.0.0.1", port);
+        conn = spancom::test::dial(io, "127.0.0.1", port);
         if (!conn) {
             return false;
         }
@@ -401,5 +402,30 @@ TEST_CASE("peer.fuzz_frames_over_tls") {
     CHECK(good.handshake());
     CHECK(spancom::test::wait_for([&] { return server.link->status().state == LinkState::up; }));
     good.close();
+    server.stop();
+}
+
+TEST_CASE("peer.r02_silent_peer_is_released") {
+    // Review finding R-02: after the link closed a connection with ERROR, it
+    // waited for the peer's own close without a time limit. A peer that
+    // neither reads nor closes kept the connection (socket, buffers, TLS
+    // state) alive for good.
+    Env env;
+    auto peer_id = identity("peer");
+    Server server;
+    CHECK(server.start(env, peer_id->fingerprint()));
+    CHECK(spancom::test::wait_for([&] { return env.io.outstanding() > 0; }));
+    const int baseline = env.io.outstanding();  // the listener's accepts
+    RawPeer peer(peer_id);
+    CHECK(peer.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    peer.conn->set_reading(false);  // from now on the peer neither reads nor closes
+    peer.frame(codec::msg::kKeepalive, 0, std::string(8, '\0'), 0, 5);  // bad sequence
+    const unsigned long long t0 = GetTickCount64();
+    CHECK(spancom::test::wait_for([&] { return env.io.outstanding() <= baseline; }, 5000));
+    const unsigned long long took = GetTickCount64() - t0;
+    std::printf("    released after %llu ms (outstanding %d, baseline %d)\n", took,
+                env.io.outstanding(), baseline);
+    CHECK(took < 4000);
+    peer.close();
     server.stop();
 }

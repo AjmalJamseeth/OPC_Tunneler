@@ -373,7 +373,53 @@ void Connection::close() {
         reading_wanted_ = true;  // read until the peer's close arrives
         shutdown_send_if_due_locked();
     }
+    arm_linger();
     start_read();
+}
+
+namespace {
+
+// One-shot timer bounding close(). Windows owns it from creation until the
+// callback runs (like the I/O operations); it refers to the connection only
+// weakly, so it never keeps a connection alive.
+struct LingerTimer {
+    std::weak_ptr<Connection> connection;
+    std::mutex mutex;  // held during creation, until the handle is stored
+    HANDLE handle = nullptr;
+};
+
+VOID CALLBACK linger_expired(PVOID parameter, BOOLEAN) {
+    std::unique_ptr<LingerTimer> timer(static_cast<LingerTimer*>(parameter));
+    {
+        std::lock_guard<std::mutex> lock(timer->mutex);
+        if (timer->handle != nullptr) {
+            // From inside the callback, without waiting: Windows removes the
+            // timer once this callback returns.
+            DeleteTimerQueueTimer(nullptr, timer->handle, nullptr);
+        }
+    }
+    if (std::shared_ptr<Connection> c = timer->connection.lock()) {
+        c->abort();  // does nothing when the connection has finished already
+    }
+}
+
+}  // namespace
+
+void Connection::arm_linger() {
+    if (limits_.close_linger_ms == 0) {
+        return;
+    }
+    std::unique_ptr<LingerTimer> timer(new LingerTimer);
+    timer->connection = shared_from_this();
+    std::lock_guard<std::mutex> lock(timer->mutex);
+    HANDLE handle = nullptr;
+    if (CreateTimerQueueTimer(&handle, nullptr, &linger_expired, timer.get(),
+                              limits_.close_linger_ms, 0, WT_EXECUTEONLYONCE)) {
+        timer->handle = handle;
+        timer.release();  // owned by the timer until its callback runs
+    }
+    // If the timer cannot be created, close() still completes when the peer
+    // closes, as before.
 }
 
 void Connection::abort() {

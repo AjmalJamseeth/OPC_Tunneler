@@ -426,6 +426,17 @@ void TlsSession::on_bytes(const std::uint8_t* data, std::size_t size) {
 }
 
 Error TlsSession::send(const std::string& plaintext) {
+    bool failed = false;
+    const Error e = send_locked(plaintext, &failed);
+    if (failed) {
+        // Outside the lock. A failed write leaves the session unusable, so
+        // the connection is closed rather than left open (review R-02).
+        connection_->close();
+    }
+    return e;
+}
+
+Error TlsSession::send_locked(const std::string& plaintext, bool* failed) {
     std::lock_guard<std::mutex> lock(mutex_);
     State& st = *state_;
     if (st.finished || st.closing) {
@@ -464,6 +475,7 @@ Error TlsSession::send(const std::string& plaintext) {
         }
         st.fail_reason = Error(ErrorCode::io_error, "TLS write failed (" + code_text(ret) + ")");
         st.finished = true;
+        *failed = true;
         break;
     }
     if (!st.out.empty()) {
@@ -473,6 +485,7 @@ Error TlsSession::send(const std::string& plaintext) {
         if (!e.ok()) {
             st.fail_reason = e;
             st.finished = true;
+            *failed = true;
             return e;
         }
     }

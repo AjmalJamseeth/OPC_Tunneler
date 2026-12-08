@@ -114,6 +114,7 @@ public:
     struct State;
 
 private:
+    Error send_locked(const std::string& plaintext, bool* failed);
     TlsSession(std::shared_ptr<TlsContext> context, std::shared_ptr<Connection> connection,
                PeerCheck peer_check, Handlers handlers, const TlsLimits& limits);
     void on_bytes(const std::uint8_t* data, std::size_t size);

@@ -52,6 +52,9 @@ private:
 struct ConnectionLimits {
     std::size_t receive_buffer = 64u * 1024u;
     std::size_t send_queue_bytes = 8u * 1024u * 1024u;
+    // close() waits this long for the peer's own close, then aborts (review
+    // finding R-02: a peer that never closes must not hold the connection).
+    unsigned close_linger_ms = 2000;
 };
 
 class Connection : public std::enable_shared_from_this<Connection> {
@@ -88,7 +91,8 @@ public:
     // still delivered.
     void set_reading(bool reading);
 
-    // Sends what is queued, then closes. on_closed follows.
+    // Sends what is queued, then closes. on_closed follows. If the peer has
+    // not closed within close_linger_ms, the connection aborts.
     void close();
     // Closes at once with a reset; queued data is dropped. on_closed follows.
     void abort();
@@ -114,6 +118,7 @@ private:
     void cancel_if_finished();
     void deliver_closed_if_due();
     void shutdown_send_if_due_locked();
+    void arm_linger();
 
     // State, all guarded by mutex_. The socket is closed only when no
     // receive or send is pending, so its handle can never be reused while
