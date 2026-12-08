@@ -1,0 +1,188 @@
+# WP-1.9 — Independent review of protocol and security (Phase 1)
+
+- **Reviewer:** independent agent on the Fable model, fresh context. It took no part in writing the code. The review was read-only: nothing was changed, built or run.
+- **Date:** 8 December 2026. **Branch read:** `wp/1.9-review` at `028fb15`.
+- **Method:** every finding comes from reading the code at the lines quoted (line numbers as at `028fb15`). Races are "verified by reading", meaning the interleaving is possible in the code; none was reproduced. Items marked **suspected** could not be confirmed by reading alone.
+- **Closure:** the last section, "Closure", records how each finding was closed. It is added by the author.
+
+## Summary
+
+| Severity | Count | IDs |
+|---|---|---|
+| Critical | 0 | — |
+| Major | 7 | R-01 to R-07 |
+| Minor | 7 | R-08 to R-14 |
+| Note | 2 | R-15, R-16 |
+
+No finding breaks confidentiality, authentication or the "writes are never queued" rule. The majors are liveness, resource and locking defects in the link and channel layers.
+
+## Major findings
+
+### R-01 — Credit accounting can stall a channel permanently
+
+`src/link/mux.cpp` (sender rule; `pump`; `consumed`).
+
+- **The gap:** the sender may send only when `size <= send_credit` or when the window is completely unused. The receiver grants credit back only when a quarter of the window has been consumed. When less than a quarter is consumed but not yet granted, and the next message is larger than the remaining credit, the channel stalls for good.
+- **Example:** 60 KiB, then 200 KiB, with the 256 KiB window. Equally 10 bytes, then 300 KiB.
+- **Proposed fix:** allow the sender to overdraw when less than a quarter is outstanding, with the mirrored rule at the receiver; or flush un-granted credit after a short timer.
+- **Proposed test:** 60 KiB followed by 200 KiB must be delivered within 1 s.
+
+### R-02 — A connection closed with ERROR, or after a TLS failure, is never released if the peer does not close
+
+`src/link/link.cpp` (`fail_conn`); `src/transport/tls.cpp` (failure path, `close`); `src/transport/tcp.cpp` (`Connection::close` reads until the peer closes, with no time limit).
+
+- **Leak:** the connection and its TLS session keep each other alive while the peer holds the socket open. `Link::stop()` does not abort them.
+- **Trigger:** any authenticated peer, or an unauthenticated one while an enrolment is open, can provoke an error, keep the socket open, and repeat. This exhausts memory.
+- **Related effects:**
+  - a TLS failure reaches the link only when the peer closes;
+  - `TlsSession::send` marks a write failure without closing the connection.
+- **Proposed fix:**
+  - bound every close: abort after the ERROR has been sent, or after a short linger;
+  - report the session's failure at once;
+  - close on a send failure.
+
+### R-03 — State changes and their notifications are not ordered; a message from a dead connection can be delivered after "down"
+
+`src/link/link.cpp` (`set_state`, `handle`, `went_up`, `fail_conn`, `lost`).
+
+1. **"Down" while up:** `fail_conn` decides under the lock and calls `lost()` later. A new connection coming up in between leaves the layer above believing the link is down while it is up, and the mux refuses all calls.
+2. **"Up" for a dead connection:** `went_up` cancels the handshake timer, which may be running and failing the connection, and reports "up" without re-checking.
+3. **Message after "down":** `handle` checks `conn->up`, then delivers without re-checking. A late response then raises `state.unknown_request` on the new, healthy connection, and late CREDIT corrupts its accounting.
+
+- **Proposed fix:**
+  - take `callback_mutex_` before deciding and recording a transition;
+  - in `lost()`, report only if no other connection is up;
+  - re-check after the timer cancel;
+  - re-check `!dead && current_ == conn` before delivering.
+
+### R-04 — `Connection::send` can run `on_closed` on the caller's thread while the caller holds locks that `on_closed` needs
+
+`src/transport/tcp.cpp` (`send` → `start_write` failure → `deliver_closed_if_due`); `src/transport/tls.cpp` (`TlsSession::send` holds `mutex_` across `connection_->send`; `on_connection_closed` locks the same mutex).
+
+- **The path:** when `WSASend` fails at once in the short window between receives, `on_closed` runs synchronously on the sending thread. `TlsSession::on_connection_closed` then locks the mutex that thread already holds: a self-deadlock, on the timer thread or an application thread.
+- **The rest of the exception is sound:** calls that only start an operation or return at once (`WSASend`/`WSARecv` starts, `CancelIoEx`, `shutdown`, `AcceptEx`) are fine under a lock.
+- **Proposed fix:** `send()` never invokes handlers; a closed notification arising in it is posted to the I/O service.
+
+### R-05 — `Link::stop()` called from a handler can deadlock
+
+`src/link/link.h` (promise: "stop() may be called from one"); `src/link/link.cpp` (`stop` cancels timers with waiting and joins the dialer).
+
+`stop()` waits for the timer thread and the dial thread while holding `callback_mutex_`. Either of those threads may be blocked in `set_state` waiting for that same mutex.
+
+- **Proposed fix:** defer the waiting part, or do not wait while the caller holds `callback_mutex_`, or withdraw the promise.
+- **Also:** `Dialer::cancel` can block for the whole time-out of a name lookup.
+
+### R-06 — "Send queue full" is not handled for requests and CREDIT; messages of 8 to 16 MiB can never be sent (latent)
+
+`src/link/mux.cpp` (`request` ignores the result of `link->send`; `consumed` ignores it for CREDIT); `src/link/link.cpp` (`send_on` refuses more than the 8 MiB connection queue); `src/codec/frame.cpp` (no size check at the sender).
+
+1. **Request dropped:** a request refused by a full queue is dropped silently. It ends with a time-out after 30 s, and its credit is lost.
+2. **CREDIT lost:** a CREDIT that cannot be sent is lost, so the peer may stall.
+3. **8–16 MiB unsendable:** such messages can never be sent, and they block the head of the channel.
+4. **No check at the sender:** a message over `max_message` is sent anyway, and the peer closes the link.
+
+- **Proposed fix:**
+  - send requests and CREDIT through the re-queue path;
+  - refuse a message over `max_message` locally;
+  - make the limits consistent with each other.
+
+### R-07 — Value decoding lets a small message demand hundreds of megabytes; no allocation failure is caught anywhere (latent)
+
+`src/codec/value.cpp`. The fit check counts 2 bytes per VT_VARIANT element and 4 per VT_BSTR element on the wire, but each `Value` takes about 72 to 88 bytes in memory. So 4 000 000 variants in 8 MB on the wire need 290–350 MB of memory, and nested arrays in one message need more.
+
+- **Effect:** `std::bad_alloc` is not caught anywhere, so the process would end.
+- **When it bites:** not reachable in Phase 1, where no message decodes values from the network; reachable with the first OPC message of Phase 2.
+- **Proposed fix:** a per-message element and memory budget in the `Reader`; catch allocation failures at the decode boundary and in thread functions.
+
+## Minor findings
+
+### R-08 — Handshake table: eight idle connections lock out the real peer; full decoder limits apply before the peer is authorised
+
+- **Lock-out:** with 8 pending handshakes, the newcomer is refused (`link.cpp`) and the time-out is 15 s, so any admitted host can lock out the legitimate peer. With an empty allow-list that means any host at all.
+- **Limits before authorisation:** before the peer is authorised (enrolment), the decoder accepts up to 32 MiB of fragments.
+- **Proposed fix:**
+  - when the table is full, drop the oldest connection still in the TLS phase;
+  - a shorter TLS-phase time-out;
+  - small limits until the link is up;
+  - document what an empty allow-list means.
+
+### R-09 — The listener can stop accepting silently
+
+Each failed `post_accept` loses one of the four accept slots for good, and `on_error` is never called.
+
+- **Proposed fix:** retry after a delay, and report when no accept is outstanding.
+
+### R-10 — Enrolment is not idempotent; a lost ENROL_ACK leaves the pairing stuck
+
+The exporter consumed the token and stored the importer, but the ACK was lost. The importer sends ENROL again, and the exporter refuses an ENROL from an already authorised peer (`state.unexpected`).
+
+- **Proposed fix:** an authorised peer that sends ENROL gets ENROL_ACK; nothing is granted.
+- **Also:** `NodeAuthority::enrolled_with` ignores a failed write.
+
+### R-11 — Channel layer: unbounded channel table, unchecked responses, keyed messages exempt from the queue limits
+
+- **Channel table:** a channel entry is created for any number the peer uses, with no limit, no odd/even check and no removal.
+- **Responses:** a response completes a request by identifier alone; its channel and type are not checked.
+- **Keyed messages:** messages with a merge key bypass the queue limits, and each keyed send scans the whole queue.
+
+### R-12 — "Authentication failure → maximum delay" is recognised by message text, and only in one direction
+
+- **Text matching:** the rule relies on the words "not authorised" in the reason.
+- **One direction only:** a refusal by the peer (a fatal alert or an undecodable record) restarts from the first delay.
+- **Proposed fix:** an error class, and treat a fatal alert during or right after the handshake as an authentication failure.
+
+### R-13 — Audit hooks missing where test cases expect a record
+
+- **TC-104:** an allow-list refusal reaches an empty handler.
+- **TC-206:** enrolment failures do not call `authority->refused`.
+- **Proposed fix:** call these hooks now; the audit records themselves come in WP-3.2. For WP-3.2: `refused` runs inside the TLS verify callback, so the audit writer must queue, not write there.
+
+### R-14 — Small robustness items
+
+- **Clock difference:** possible signed overflow with a peer-chosen HELLO clock.
+- **Round-trip time:** uses the wall clock, and the echoed token is not compared with the one sent.
+- **TLS defence in depth:** require `!peer_rejected` and a fingerprint before reporting "established".
+- **Array bounds (suspected):** a lower bound plus count beyond the 32-bit signed range is accepted.
+- **Safe-array element size:** not compared with the VARIANT type before copying.
+- **Certificate serial number:** the result of `random_bytes` is ignored.
+
+## Notes
+
+### R-15 — Secrets and pairing
+
+- **Grace period:** the 24 hours after expiry keep TLS open to unknown certificates (Part 2, 5.5 says "only together with a valid enrolment token").
+- **Key wiping (suspected):** the conversion to `Result<std::string>` may copy and leave an un-wiped copy of the key.
+- **Crash dumps** (REL-009) will contain the private key.
+- **Folder access:** the access list protects the file, not the identity folder; the installer must set the folder's list.
+- **Revoke is two separate calls,** and it does not cover a fingerprint pinned in the configuration.
+- **Lost token:** a token consumed when the peer-list write then fails is lost. This fails safe; log it.
+
+### R-16 — Documentation and design notes for Phase 2
+
+- **Lock-order comment:** in `link.cpp` it is inaccurate about `send_mutex` and `mutex_`.
+- **Keep-alive text:** the protocol description says "a tenth" early; the code allows one tick, which is a fifth at 250 ms.
+- **Threads:** a shared I/O pool and timer thread are used instead of "one protocol thread per link" (Part 2, 6.4). No decision record covers it.
+- **Handlers must not block:** they run on shared threads. M-06 and M-07 must hand work to their own threads.
+- **`Mux::Settings`** is not filled from the configuration (`call_timeout_ms`).
+- **Merge rule:** the code merges at once per key; Part 2, 5.5 says "that wait longer than the group's update period". Confirm the reading.
+
+## Checklist coverage (reviewer)
+
+| Item | Verdict |
+|---|---|
+| 1. Coding rules | Raw pointers fine; locks across network calls R-04, R-05 (other documented exceptions fine); limits before allocating fine except R-07, R-08, R-11; writes never queued fine; Windows functions fine; exceptions R-07 |
+| 2. TLS | Fine; R-02, R-08, R-14 |
+| 3. Pairing | Fine; R-10, R-13, R-15 |
+| 4. Secrets at rest | Fine; R-15 |
+| 5. Protocol robustness | Decoders fine; R-01, R-03, R-06, R-07, R-11, R-14 |
+| 6. Concurrency | R-02, R-03, R-04, R-05, R-09; overlapped start and cancel, weak captures and timers fine |
+| 7. Conformance | Met except R-01, R-12, R-13 and the R-16 notes; TC-110 as ADR-0014; TC-114 open (24-hour run) |
+
+**Verdict (reviewer):**
+
+- The security design is sound and is implemented as specified.
+- Close R-01 to R-06 before Phase 2 builds on `Link` and `Mux`, and R-07 no later than the first package that decodes values from the network. Fix R-08 to R-14 now, or record each against a named work package.
+
+## Closure
+
+*Filled in by the author as each finding is closed (sub-task 3).*
