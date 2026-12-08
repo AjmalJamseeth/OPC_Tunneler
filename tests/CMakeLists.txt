@@ -15,6 +15,7 @@ add_executable(spancom_unit_tests
   unit/test_json.cpp
   unit/test_config.cpp
   unit/test_config_store.cpp
+  unit/test_text.cpp
 )
 target_link_libraries(spancom_unit_tests PRIVATE spancom_core spancom_build_flags)
 spancom_console_executable(spancom_unit_tests)

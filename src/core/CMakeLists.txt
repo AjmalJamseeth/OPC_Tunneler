@@ -10,6 +10,8 @@ add_library(spancom_core STATIC
   json.h
   log.cpp
   log.h
+  text.cpp
+  text.h
   unique_handle.cpp
   unique_handle.h
   version.cpp

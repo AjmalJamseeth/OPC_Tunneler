@@ -228,7 +228,7 @@ TEST_CASE("core.store_kill_during_save") {
         for (int i = 0; i < 1000 && !spancom::test::exists(ready); ++i) {
             Sleep(5);
         }
-        Sleep(static_cast<DWORD>(std::rand() % 60));
+        Sleep(static_cast<DWORD>(std::rand() % 400));  // about three save cycles
         TerminateProcess(pi.hProcess, 99);
         WaitForSingleObject(pi.hProcess, 10000);
         CloseHandle(pi.hThread);

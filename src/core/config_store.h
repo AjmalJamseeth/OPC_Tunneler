@@ -66,7 +66,10 @@ public:
 private:
     void activate(const Config& config);
 
+    void notify(const Config& config);
+
     std::wstring path_;
+    std::mutex save_mutex_;  // one save at a time (they share the .tmp file)
     mutable std::mutex mutex_;
     bool has_active_;
     Config active_;
@@ -78,9 +81,18 @@ private:
 Result<std::string> read_file(const std::wstring& path, std::size_t max_bytes);
 
 // Writes bytes to path atomically as described above, keeping the old file as
-// backup_path when backup_path is not empty.
+// backup_path when backup_path is not empty. The data is written in chunks of
+// kWriteChunkBytes.
 Error write_file_atomic(const std::wstring& path, const std::string& bytes,
                         const std::wstring& backup_path);
+
+const std::size_t kWriteChunkBytes = 64u * 1024u;
+
+// Test hook: when set, called after each chunk written by write_file_atomic
+// with the number of bytes written so far. The kill test uses it to slow the
+// write down so that a kill lands inside it. Null in the product.
+typedef void (*WriteHook)(std::size_t bytes_written);
+void set_write_hook_for_tests(WriteHook hook);
 
 }  // namespace config
 }  // namespace spancom

@@ -10,7 +10,7 @@
   - [x] 3. Errors and logging base (9 of 9 error and log tests pass, both builds)
   - [x] 4. JSON reader and writer (14 of 14 JSON tests pass, both builds)
   - [x] 5. Configuration model and validation (12 of 12 configuration tests pass, both builds)
-  - [ ] 6. Configuration store and the kill test
+  - [x] 6. Configuration store and the kill test (legacy build: 71 of 71 tests pass; the kill test was proved able to fail against a deliberately broken save, see the brief)
   - [ ] 7. Full run, merge, progress
 - **Finished before:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note. Owner decisions in ADR-0009.
 - **Next after WP-1.1:** WP-1.2 (sockets, listener and dialer, allow-list), then WP-1.3 to WP-1.9 in order.

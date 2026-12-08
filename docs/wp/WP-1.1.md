@@ -85,6 +85,10 @@ No OPC behaviour. The JSON rules follow RFC 8259 (IETF, December 2017), sections
 | `core.store_notifies_subscribers` | Subscribers called once per change, not on a refused load | Stub |
 | `core.store_kill_during_save` | Acceptance, second half: a helper program saves in a loop and is killed 25 times at random moments; after each kill the file loads and is one of the two configurations being saved | Stub |
 
+### Check of the kill test (8 December 2026)
+
+A test that cannot fail proves nothing, so the kill test was run once against a deliberately broken save that writes `config.json` in place instead of through the temporary file. The first version of the helper did not catch it: a save was a single system call, so a kill almost never landed inside it. The helper now pauses after each 64 KiB chunk (a test hook, `set_write_hook_for_tests`, unused in the product), and the random kill delay spans about three save cycles. Result against the broken save: `[ FAIL ] core.store_kill_during_save (16 failed checks)`, e.g. `config.json: line 8245, column 92: not valid JSON: unexpected end of document inside a string`. Against the real save: `25 kills: file was A 6 times, B 19 times`, `[  OK  ]`. The broken code was not committed.
+
 ## Files allowed to change
 
 `src/core/**`, `tests/unit/**`, `tests/CMakeLists.txt`, `docs/wp/WP-1.1.md`, `docs/adr/ADR-0010*`, `docs/PROGRESS.md`.
