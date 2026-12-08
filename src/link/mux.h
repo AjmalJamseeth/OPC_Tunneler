@@ -124,6 +124,7 @@ private:
 
     Mux(TimerService& timers, Settings settings, Handlers handlers);
     Channel& channel_locked(std::uint32_t id);
+    bool credit_allows(std::int64_t credit, std::int64_t size) const;
     void pump(std::uint32_t channel);
     void on_link_state(LinkState s);
     void on_link_message(const codec::Message& m);

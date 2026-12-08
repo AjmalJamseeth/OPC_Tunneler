@@ -85,6 +85,17 @@ std::uint32_t Mux::open_channel() {
     return id;
 }
 
+// The credit rule, the same on both sides: a message may go when the credit
+// covers it, or when less than a quarter of the window is outstanding. The
+// second part closes the gap of review finding R-01: the receiver grants
+// credit back in quarters, so with less than a quarter outstanding no CREDIT
+// would ever come, and a message larger than the remaining credit would wait
+// for ever. The receiver holds at most a quarter window plus one message.
+bool Mux::credit_allows(std::int64_t credit, std::int64_t size) const {
+    const std::int64_t window = static_cast<std::int64_t>(settings_.initial_credit);
+    return size <= credit || window - credit < window / 4;
+}
+
 Mux::Channel& Mux::channel_locked(std::uint32_t id) {
     auto it = channels_.find(id);
     if (it == channels_.end()) {
@@ -120,10 +131,7 @@ Error Mux::send(std::uint32_t channel, std::uint16_t type, const std::string& pa
             }
         }
         const std::int64_t size = static_cast<std::int64_t>(payload.size());
-        const bool can_send_now =
-            c.queue.empty() &&
-            (size <= c.send_credit || c.send_credit == static_cast<std::int64_t>(
-                                                           settings_.initial_credit));
+        const bool can_send_now = c.queue.empty() && credit_allows(c.send_credit, size);
         if (!can_send_now) {
             if (merge_key == 0 && (c.queued + payload.size() > settings_.channel_queue_limit ||
                                    queued_total_ + payload.size() > settings_.total_queue_limit)) {
@@ -215,9 +223,7 @@ void Mux::request(std::uint32_t channel, std::uint16_t type, const std::string& 
             } else {
                 Channel& c = channel_locked(channel);
                 const std::int64_t size = static_cast<std::int64_t>(payload.size());
-                if (c.queue.empty() &&
-                    (size <= c.send_credit ||
-                     c.send_credit == static_cast<std::int64_t>(settings_.initial_credit))) {
+                if (c.queue.empty() && credit_allows(c.send_credit, size)) {
                     c.send_credit -= size;
                     it->second.sent = true;  // from here the outcome may be unknown
                     send_now = true;
@@ -272,8 +278,7 @@ void Mux::pump(std::uint32_t channel) {
                 return;
             }
             const std::int64_t size = static_cast<std::int64_t>(c.queue.front().payload.size());
-            if (size > c.send_credit &&
-                c.send_credit != static_cast<std::int64_t>(settings_.initial_credit)) {
+            if (!credit_allows(c.send_credit, size)) {
                 return;  // wait for credit
             }
             q = std::move(c.queue.front());
@@ -363,10 +368,10 @@ void Mux::on_link_message(const codec::Message& m) {
         std::lock_guard<std::mutex> lock(mutex_);
         Channel& c = channel_locked(m.channel);
         const std::int64_t size = static_cast<std::int64_t>(m.payload.size());
-        // The peer may send when it has credit for the message, or when its
-        // window is full and the message alone is larger than the window.
-        if (size > c.receive_allowance &&
-            c.receive_allowance != static_cast<std::int64_t>(settings_.initial_credit)) {
+        // The peer follows the same rule (credit_allows); the receiver's
+        // allowance is never below the sender's credit, so a conforming peer
+        // always passes.
+        if (!credit_allows(c.receive_allowance, size)) {
             violation = true;
         } else {
             c.receive_allowance -= size;

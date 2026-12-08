@@ -161,7 +161,7 @@ Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved
    - The requester completes each request exactly once: with the response, with TUNNEL_E_TIMEOUT, with TUNNEL_E_LINK_DOWN (never sent) or with TUNNEL_E_INTERRUPTED (sent, no answer before the link broke; ADR-0014). Nothing is retransmitted.
    - A response for an id that was never sent is a protocol error (`state.unknown_request`). A response that arrives after its time-out is ignored.
 3. **Credit:** each side allows the other 256 KiB per channel at the start of a connection.
-   - A sender may send a message when its remaining credit covers it, or when its full window is unused and the message alone is larger than the window.
+   - A sender may send a message when its remaining credit covers it, or when less than a quarter of the window is outstanding (sent but not yet granted back). Both sides use the same window size; it is not negotiated.
    - The receiver grants more with CREDIT on that channel as its application consumes, in steps of at least a quarter of the window, at most 16 MiB per message.
    - Sending beyond the credit is a protocol error (`credit.exceeded`).
 4. **Merge rule:** while a message waits for credit, a newer message with the same merge key replaces it, so only the latest value per item is sent (Part 2, 5.5). Messages without a key are never dropped. When the queue is full (1 MiB per channel, 16 MiB per link), they are refused locally with TUNNEL_E_BUSY.

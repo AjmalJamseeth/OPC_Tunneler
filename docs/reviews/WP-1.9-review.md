@@ -186,3 +186,7 @@ The exporter consumed the token and stored the importer, but the ACK was lost. T
 ## Closure
 
 *Filled in by the author as each finding is closed (sub-task 3).*
+
+| ID | Closed by | Evidence |
+|---|---|---|
+| R-01 | Fixed. One credit rule on both sides: a message may go when the credit covers it, or when less than a quarter of the window is outstanding. The receiver's allowance is never below the sender's credit, so a conforming peer always passes. Protocol description updated | New test `mux.r01_credit_gap_does_not_stall` (60 KiB then 200 KiB; 10 bytes then 300 KiB): it failed before the fix (the 200 KiB message never arrived) and passes after it. `peer.conformance_credit_exceeded` still passes |

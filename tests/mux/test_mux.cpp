@@ -541,3 +541,25 @@ TEST_CASE("mux.tc113_compression") {
         p.stop();
     }
 }
+
+TEST_CASE("mux.r01_credit_gap_does_not_stall") {
+    // Review finding R-01: less than a quarter window consumed but not yet
+    // granted, followed by a message larger than the remaining credit, used
+    // to stall the channel for good.
+    Env env;
+    Pair p;
+    CHECK(p.start(env, false));
+    CHECK(p.up());
+    const std::uint32_t ch = p.client.mux->open_channel();
+    CHECK(p.client.mux->send(ch, codec::msg::kDataChange, std::string(60 * 1024, 'a')).ok());
+    CHECK(wait_for([&] { return p.server.message_count() == 1; }));
+    CHECK(p.client.mux->send(ch, codec::msg::kDataChange, std::string(200 * 1024, 'b')).ok());
+    CHECK(wait_for([&] { return p.server.message_count() == 2; }, 2000));
+    const std::uint32_t ch2 = p.client.mux->open_channel();
+    CHECK(p.client.mux->send(ch2, codec::msg::kDataChange, std::string(10, 'c')).ok());
+    CHECK(wait_for([&] { return p.server.message_count() == 3; }));
+    CHECK(p.client.mux->send(ch2, codec::msg::kDataChange, std::string(300 * 1024, 'd')).ok());
+    CHECK(wait_for([&] { return p.server.message_count() == 4; }, 2000));
+    CHECK(p.client.mux->queued_total() == 0);
+    p.stop();
+}
