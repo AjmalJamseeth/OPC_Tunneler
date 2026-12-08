@@ -21,9 +21,12 @@ namespace net = spancom::net;
 
 namespace {
 
+// Loopback only: an empty allow-list admits nobody (owner decision).
 transport::ListenerConfig any_port() {
     transport::ListenerConfig cfg;
     cfg.port = 0;
+    std::string why;
+    net::AllowList::parse(std::vector<std::string>{"127.0.0.0/8", "::1"}, &cfg.allow, &why);
     return cfg;
 }
 
@@ -413,7 +416,7 @@ TEST_CASE("transport.port_in_use") {
     Net n;
     EchoServer first;
     CHECK(first.start(n.io, any_port()).ok());
-    transport::ListenerConfig cfg;
+    transport::ListenerConfig cfg = any_port();
     cfg.port = first.listener->port();
     EchoServer second;
     const Error e = second.start(n.io, cfg);
@@ -516,7 +519,7 @@ TEST_CASE("transport.r09_listener_reports_when_it_cannot_accept") {
     Net n;
     std::atomic<bool> failing(false);
     std::atomic<int> errors(0);
-    transport::ListenerConfig cfg;
+    transport::ListenerConfig cfg = any_port();
     cfg.bind_address = "127.0.0.1";
     cfg.test_fail_accept = [&] { return failing.load(); };
     transport::Listener::Handlers h;
@@ -548,5 +551,49 @@ TEST_CASE("transport.r09_listener_reports_when_it_cannot_accept") {
     CHECK(wait_for([&] { return errors.load() == 1; }));
     Sleep(100);
     CHECK(errors.load() == 1);
+    listener->stop();
+}
+
+TEST_CASE("transport.empty_allow_list_admits_nobody") {
+    // Owner decision, 8 December 2026: a listener with an empty allow-list
+    // admits no source address, and says why.
+    Net n;
+    transport::ListenerConfig cfg;  // allow-list empty
+    cfg.bind_address = "127.0.0.1";
+    std::atomic<int> accepted(0);
+    std::mutex m;
+    std::string reason;
+    transport::Listener::Handlers h;
+    h.on_accept = [&](std::shared_ptr<transport::Connection> c) {
+        ++accepted;
+        c->abort();
+    };
+    h.on_refused = [&](const std::string&, const std::string& why) {
+        std::lock_guard<std::mutex> lock(m);
+        reason = why;
+    };
+    auto l = transport::Listener::create(n.io, cfg, h);
+    CHECK(l.ok());
+    if (!l.ok()) {
+        return;
+    }
+    auto listener = l.take();
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(listener->port());
+    connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    CHECK(wait_for([&] {
+        std::lock_guard<std::mutex> lock(m);
+        return !reason.empty();
+    }));
+    {
+        std::lock_guard<std::mutex> lock(m);
+        std::printf("    refused: %s\n", reason.c_str());
+        CHECK_STR_EQ(reason, "allow-list empty: no partner can connect");
+    }
+    CHECK(accepted.load() == 0);
+    closesocket(s);
     listener->stop();
 }

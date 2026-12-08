@@ -94,6 +94,8 @@ struct Server {
         s.name = "server";
         s.node_id = "server";
         s.mode = spancom::config::LinkMode::listen;
+        std::string why_allow;  // an empty allow-list admits nobody
+        spancom::net::AllowList::parse(std::vector<std::string>{"127.0.0.0/8", "::1"}, &s.allow, &why_allow);
         s.peer_check = transport::pin_fingerprint(peer_fp);
         s.handshake_timeout_ms = 3000;
         if (keepalive_ms != 0) {

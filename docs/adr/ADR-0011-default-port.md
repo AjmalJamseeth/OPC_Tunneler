@@ -1,6 +1,6 @@
 # ADR-0011 — Default port 4855
 
-- **Date:** 8 December 2026. **Work package:** WP-1.2. **Status:** *provisional*.
+- **Date:** 8 December 2026. **Work package:** WP-1.2. **Status:** accepted (owner, 8 December 2026).
 
 ## Context
 
@@ -31,3 +31,23 @@ The default TCP port is **4855**. It is defined once, as `spancom::config::kDefa
 ## Owner
 
 Informed in `docs/PROGRESS.md`. To decide when convenient: keep 4855; and whether to apply to IANA for a formal assignment, which is free and leaves the repository.
+
+**Decided, 8 December 2026:** the owner agreed port 4855 and decided not to apply to IANA for now (`docs/adr/OWNER-REPLY-2026-12-08.md`, item 2).
+
+## Addendum — empty allow-list (owner decision, 8 December 2026)
+
+WP-1.2 chose, provisionally, that an empty allow-list on a listening link admits any source address. The owner decided the opposite: every partner address must be listed, and **an empty allow-list admits no source address** (`docs/adr/OWNER-REPLY-2026-12-08.md`, item 3).
+
+Implemented in the fix package `fix/allow-list-empty-admits-nobody`:
+
+- **Behaviour:** `net::AllowList::admits` admits nothing when the list is empty.
+- **The reason is given in plain words, "allow-list empty: no partner can connect":**
+  - the listener refuses with this reason (audit hook, R-13);
+  - the link shows it as its last error in the status, so the overview can show it;
+  - an empty allow-list stays a valid configuration: the link simply admits nobody until a partner's address is listed.
+- **Tests:**
+  - `core.net_address`'s empty-list check was changed as the owner instructed, with a reference to the decision;
+  - new tests: `transport.empty_allow_list_admits_nobody` and `link.empty_allow_list_shown_in_status`;
+  - the test set-ups that listen now list the loopback addresses.
+
+Full run of the fix package (`build.cmd full`, 9 December 2026): `100% tests passed, 0 tests failed out of 227` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.

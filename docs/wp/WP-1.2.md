@@ -58,7 +58,7 @@ TC-101 to TC-104.
 | Performance | No copy of received data beyond the receive buffer, which goes straight to the callback; batching comes in WP-1.7 |
 | Tests | Below |
 
-**Allow-list when empty (provisional decision, owner informed):** an empty `allow` list on a listening link means "any source address". The certificate pinning of WP-1.3 and WP-1.6 still refuses unknown peers. The service writes a warning to its log for such a link. The other choice, "empty means nobody", would make a freshly paired link fail until the list is filled in. This is reversible; see "What needs the owner".
+**Allow-list when empty — replaced on 8 December 2026: the owner decided that an empty allow-list admits nobody (ADR-0011, addendum).** The original provisional text follows. an empty `allow` list on a listening link means "any source address". The certificate pinning of WP-1.3 and WP-1.6 still refuses unknown peers. The service writes a warning to its log for such a link. The other choice, "empty means nobody", would make a freshly paired link fail until the list is filled in. This is reversible; see "What needs the owner".
 
 ## Expected results with citations
 

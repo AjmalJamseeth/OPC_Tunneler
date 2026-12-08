@@ -116,6 +116,8 @@ struct TlsServer {
         ctx = c;
         check = pc;
         transport::ListenerConfig cfg;
+        std::string why_allow;  // an empty allow-list admits nobody
+        spancom::net::AllowList::parse(std::vector<std::string>{"127.0.0.0/8", "::1"}, &cfg.allow, &why_allow);
         cfg.limits.send_queue_bytes = queue;
         transport::Listener::Handlers h;
         h.on_accept = [this](std::shared_ptr<transport::Connection> conn) {
