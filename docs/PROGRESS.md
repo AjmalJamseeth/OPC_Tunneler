@@ -2,18 +2,11 @@
 
 ## Current position
 
-**8 December 2026: continuous run resumed with Phase 1 (owner exception ADR-0009).**
+**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.1 merged.**
 
-- **Working on:** WP-1.1 core library (errors, logging base, configuration store). Brief: `docs/wp/WP-1.1.md`. **Branch:** `wp/1.1-core-library`.
-  - [x] 1. Brief and progress entry
-  - [x] 2. Tests first, with stubs (they compile and fail: 44 of 45 new tests fail in both builds; the one that passes tests `Result<T>`, which is header code)
-  - [x] 3. Errors and logging base (9 of 9 error and log tests pass, both builds)
-  - [x] 4. JSON reader and writer (14 of 14 JSON tests pass, both builds)
-  - [x] 5. Configuration model and validation (12 of 12 configuration tests pass, both builds)
-  - [x] 6. Configuration store and the kill test (legacy build: 71 of 71 tests pass; the kill test was proved able to fail against a deliberately broken save, see the brief)
-  - [ ] 7. Full run, merge, progress
-- **Finished before:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note. Owner decisions in ADR-0009.
-- **Next after WP-1.1:** WP-1.2 (sockets, listener and dialer, allow-list), then WP-1.3 to WP-1.9 in order.
+- **Next:** WP-1.2 (sockets, listener and dialer, default port, allow-list). Brief to be written: `docs/wp/WP-1.2.md`. Branch: `wp/1.2-transport-sockets`.
+- **Finished:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note; WP-1.1 (core library). Fix to the TLS library (thread safety, ADR-0005 addendum).
+- **Last full run (`build.cmd full`, WP-1.1 merge):** `100% tests passed, 0 tests failed out of 72` in legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Still waiting for the owner (not blocking Phase 1):** the legacy lab run; Mbed TLS Apache-2.0 confirmation; Core Components package check before shipping. Phase 2 stays blocked until the lab runs pass.
 
 ## Gate status
@@ -48,6 +41,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 1.1 | Done | 8 Dec 2026 | Core library: errors, logging base, strict JSON (own code, ADR-0010), configuration model with line/field/reason errors, store with atomic save, backup at start-up, notification. 46 new tests; the kill-during-save test was shown to fail against a deliberately broken save. Full run 72/72 in all three builds |
 | Fix | Done | 8 Dec 2026 | TLS library made thread-safe (ADR-0005 addendum): parallel handshakes failed about 1 in 1 000 before; new test `tls.stress_parallel`; full run 26/26 in legacy, modern, ASan; analysis clean |
 | 0.3 | Done | 7 Dec 2026 | Templates for briefs and decision records; `docs/README.md` index |
 | 0.6 | Note written; owner decision open | 7 Dec 2026 | `docs/legal/WP-0.6-licence-note.md`: findings on the OPC Foundation terms, recommendation "require, do not carry" (provisional) |

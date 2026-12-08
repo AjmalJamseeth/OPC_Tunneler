@@ -50,7 +50,7 @@ public:
         for (unsigned i = 0; i < 1000; ++i) {
             path_ = std::wstring(base) + L"spancom-test-" +
                     std::to_wstring(GetCurrentProcessId()) + L"-" +
-                    std::to_wstring(GetTickCount()) + L"-" + std::to_wstring(i);
+                    std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(i);
             if (CreateDirectoryW(path_.c_str(), nullptr)) {
                 return;
             }

@@ -198,17 +198,18 @@ TEST_CASE("core.store_notifies_subscribers") {
 
 TEST_CASE("core.store_kill_during_save") {
     // A helper process saves configuration A and B alternately as fast as it
-    // can. It is killed at a random moment 25 times; after each kill the file
-    // must load and be exactly A or B.
+    // can. It is killed at a random moment kKillRounds times (25; 5 in the
+    // AddressSanitizer build); after each kill the file must load and be
+    // exactly A or B.
     TempDir dir;
     const std::wstring path = dir.path() + L"\\config.json";
     const std::wstring helper = SPANCOM_KILL_HELPER_PATH;
     const cfg::Config a = spancom::test::kill_config(0);
     const cfg::Config b = spancom::test::kill_config(1);
-    std::srand(static_cast<unsigned>(GetTickCount()));
+    std::srand(static_cast<unsigned>(GetTickCount64()));
     int saw_a = 0;
     int saw_b = 0;
-    for (int round = 0; round < 25; ++round) {
+    for (int round = 0; round < spancom::test::kKillRounds; ++round) {
         std::wstring cmd = L"\"" + helper + L"\" \"" + path + L"\"";
         STARTUPINFOW si = {};
         si.cb = sizeof si;
@@ -225,7 +226,7 @@ TEST_CASE("core.store_kill_during_save") {
         // Wait until the helper has completed at least two saves, then a
         // random extra time so that the kill lands at a random point.
         const std::wstring ready = path + L".ready";
-        for (int i = 0; i < 1000 && !spancom::test::exists(ready); ++i) {
+        for (int i = 0; i < 6000 && !spancom::test::exists(ready); ++i) {  // up to 30 s
             Sleep(5);
         }
         Sleep(static_cast<DWORD>(std::rand() % 400));  // about three save cycles
@@ -251,6 +252,7 @@ TEST_CASE("core.store_kill_during_save") {
             CHECK(false);
         }
     }
-    std::printf("    25 kills: file was A %d times, B %d times\n", saw_a, saw_b);
-    CHECK(saw_a + saw_b == 25);
+    std::printf("    %d kills: file was A %d times, B %d times\n", spancom::test::kKillRounds,
+                saw_a, saw_b);
+    CHECK(saw_a + saw_b == spancom::test::kKillRounds);
 }

@@ -106,3 +106,25 @@ Nothing. The own JSON code is a provisional decision (ADR-0010) because it avoid
 5. Configuration model and validation.
 6. Configuration store and the kill test.
 7. Full run (`build.cmd full`) reported verbatim; merge; progress updated.
+
+## Result (8 December 2026)
+
+`build.cmd full`:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 72
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 72
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 72
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+Notes from the run:
+
+- The first full run found an intermittent TLS handshake failure. It was a real defect: the crypto library was not thread-safe. It was fixed on its own branch first (ADR-0005 addendum).
+- The AddressSanitizer build runs the kill test with a smaller file and 5 rounds instead of 25. Its Debug libraries make the JSON work about 200 times slower: 3 s instead of 16 ms.
+- Static analysis asked for `GetTickCount64` in two test files.

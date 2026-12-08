@@ -744,11 +744,11 @@ std::string to_json(const Config& c) {
     json::Value node = json::Value::make_object();
     node.set("name", str_value(c.node_name));
     node.set("role", str_value(role_name(c.role)));
-    doc.set("node", node);
+    doc.set("node", std::move(node));
     json::Value service = json::Value::make_object();
     service.set("account", str_value(c.service_account));
     service.set("log_level", str_value(log_level_name(c.log_level)));
-    doc.set("service", service);
+    doc.set("service", std::move(service));
 
     json::Value links = json::Value::make_array();
     for (const Link& l : c.links) {
@@ -765,11 +765,11 @@ std::string to_json(const Config& c) {
         json::Value rc = json::Value::make_object();
         rc.set("first_ms", int_value(l.reconnect.first_ms));
         rc.set("max_ms", int_value(l.reconnect.max_ms));
-        o.set("reconnect", rc);
+        o.set("reconnect", std::move(rc));
         o.set("compression", json::Value::make_bool(l.compression));
-        links.push_back(o);
+        links.push_back(std::move(o));
     }
-    doc.set("links", links);
+    doc.set("links", std::move(links));
 
     json::Value exposures = json::Value::make_array();
     for (const Exposure& x : c.exposures) {
@@ -782,15 +782,15 @@ std::string to_json(const Config& c) {
             r.set("browse", strings_value(x.rules.browse));
             r.set("read", strings_value(x.rules.read));
             r.set("write", strings_value(x.rules.write));
-            o.set("rules", r);
+            o.set("rules", std::move(r));
         }
         json::Value b = json::Value::make_object();
         b.set("enabled", json::Value::make_bool(x.buffer.enabled));
         b.set("max_mb", int_value(x.buffer.max_mb));
-        o.set("buffer", b);
-        exposures.push_back(o);
+        o.set("buffer", std::move(b));
+        exposures.push_back(std::move(o));
     }
-    doc.set("exposures", exposures);
+    doc.set("exposures", std::move(exposures));
 
     json::Value remotes = json::Value::make_array();
     for (const Remote& r : c.remotes) {
@@ -800,9 +800,9 @@ std::string to_json(const Config& c) {
         o.set("local_progid", str_value(r.local_progid));
         o.set("quality_on_loss", str_value(kQualityNames[0]));
         o.set("status_branch", str_value(r.status_branch));
-        remotes.push_back(o);
+        remotes.push_back(std::move(o));
     }
-    doc.set("remotes", remotes);
+    doc.set("remotes", std::move(remotes));
     return json::write(doc);
 }
 
