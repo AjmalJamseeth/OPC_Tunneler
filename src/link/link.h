@@ -107,6 +107,9 @@ public:
         // Messages for the layers above: data channels, and control messages
         // the link does not handle itself (CREDIT). Only while up.
         std::function<void(const codec::Message& message)> on_message;
+        // A connection refused by the allow-list before any byte was
+        // exchanged; remote is "address:port". For the audit log (TC-104).
+        std::function<void(const std::string& remote, const std::string& reason)> on_refused;
     };
 
     static std::shared_ptr<Link> create(transport::IoService& io, TimerService& timers,

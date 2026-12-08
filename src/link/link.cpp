@@ -241,7 +241,16 @@ Error Link::open_listener() {
             c->abort();
         }
     };
-    h.on_refused = [](const std::string&, const std::string&) {};  // audit: WP-3.2
+    h.on_refused = [weak](const std::string& remote, const std::string& reason) {
+        // An address refused by the allow-list (TC-104; review R-13). The
+        // audit record itself is written by WP-3.2.
+        if (auto self = weak.lock()) {
+            CallbackLock cb(*self);
+            if (!self->stopped_ && self->handlers_.on_refused) {
+                self->handlers_.on_refused(remote, reason);
+            }
+        }
+    };
     h.on_error = [weak](const Error& e) {
         if (auto self = weak.lock()) {
             self->listener_failed(e);
@@ -971,6 +980,7 @@ void Link::fail_conn(const std::shared_ptr<Conn>& conn, const std::string& reaso
     bool was_current = false;
     bool was_pending = false;
     bool authenticated = false;
+    bool enrolling = false;
     TimerService::TimerId handshake_timer = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -978,6 +988,7 @@ void Link::fail_conn(const std::shared_ptr<Conn>& conn, const std::string& reaso
             return;
         }
         conn->dead = true;
+        enrolling = conn->enrolling;
         was_current = current_ == conn;
         was_pending = pending_.erase(conn) > 0;
         authenticated = conn->established;
@@ -986,6 +997,13 @@ void Link::fail_conn(const std::shared_ptr<Conn>& conn, const std::string& reaso
     }
     if (handshake_timer != 0) {
         timers_.cancel(handshake_timer);
+    }
+    if (enrolling && settings_.authority) {
+        // An unknown certificate admitted only to enrol, and the enrolment
+        // failed (wrong, used or expired token, anything but ENROL, time-out):
+        // reported as refused, for the audit log (TC-206; review R-13).
+        settings_.authority->refused(settings_.name, conn->peer_fingerprint,
+                                     check.empty() ? reason : check);
     }
     if (conn->tls) {
         if (send_error) {

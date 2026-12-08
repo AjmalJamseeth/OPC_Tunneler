@@ -524,3 +524,42 @@ TEST_CASE("link.r12_refused_by_peer_waits_the_maximum_delay") {
     dialer.link->stop();
     listener.link->stop();
 }
+
+TEST_CASE("link.r13_allow_list_refusal_is_reported") {
+    // Review finding R-13 (TC-104 "one audit record"): an address refused by
+    // the allow-list reached an empty handler in the link.
+    Env env;
+    Node listener("listener");
+    link::LinkSettings ls = base_settings("listener", spancom::config::LinkMode::listen);
+    ls.port = 0;
+    std::string why;
+    CHECK(spancom::net::AllowList::parse(std::vector<std::string>(1, "10.0.0.0/8"), &ls.allow,
+                                         &why));
+    std::mutex m;
+    std::vector<std::string> refused;
+    link::Link::Handlers h = listener.handlers();
+    h.on_refused = [&](const std::string& remote, const std::string& reason) {
+        std::lock_guard<std::mutex> lock(m);
+        refused.push_back(remote + ": " + reason);
+    };
+    listener.link = link::Link::create(env.io, env.timers, listener.id, ls, h);
+    CHECK(listener.link->start().ok());
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(listener.link->listen_port());
+    connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    CHECK(wait_for([&] {
+        std::lock_guard<std::mutex> lock(m);
+        return refused.size() == 1;
+    }));
+    {
+        std::lock_guard<std::mutex> lock(m);
+        if (!refused.empty()) {
+            std::printf("    refused: %s\n", refused[0].c_str());
+        }
+    }
+    closesocket(s);
+    listener.link->stop();
+}

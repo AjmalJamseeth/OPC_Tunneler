@@ -362,3 +362,25 @@ TEST_CASE("pairing.r10_lost_enrol_ack_recovers") {
     b.link->stop();
     a.link->stop();
 }
+
+TEST_CASE("pairing.r13_failed_enrolment_is_reported") {
+    // Review finding R-13 (TC-206 "refused; audit record"): while an
+    // enrolment was open, an unknown certificate got through TLS and then
+    // failed enrolment without any report to the authority.
+    Env env;
+    Node a("exporter");
+    Node c("stranger");
+    CHECK(start_exporter(env, a));
+    const std::string file = export_file(a, 3600 * kSecond);
+    // A pairing file with a wrong token: same exporter, different token.
+    sec::PairingFile f;
+    std::string why;
+    CHECK(sec::read_pairing_file(file, spancom::current_time_utc(), &f, &why));
+    f.token = std::string(f.token.size(), f.token[0] == 'a' ? 'b' : 'a');
+    CHECK(import_and_dial(env, c, sec::write_pairing_file(f), &why));
+    CHECK(wait_for([&] { return c.down_count() >= 1; }));
+    std::printf("    stranger: %s\n", c.down_reason().c_str());
+    CHECK(wait_for([&] { return a.refused_count() >= 1; }, 3000));
+    c.link->stop();
+    a.link->stop();
+}
