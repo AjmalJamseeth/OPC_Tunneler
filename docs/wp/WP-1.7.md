@@ -96,3 +96,39 @@ WP-1.4's `codec.tc112_frame_limits` fed the decoder a frame flagged "compressed"
 3. Compressor and compressed frames.
 4. Mux: channels, credit, queues and merging, request table.
 5. Protocol description; full run (`build.cmd full`) reported verbatim; merge; progress updated.
+
+## Result (8 December 2026)
+
+`build.cmd full`:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 173
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 173
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 173
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+Measurements printed by the tests:
+
+- **TC-109** (receiver stopped; 1 000 items with a merge key each; window 16 KiB):
+
+  | Build | Updates sent in 3 s | Largest sender queue | Peak memory growth |
+  |---|---|---|---|
+  | Legacy | 3 687 000 | 12 000 bytes | 364 KiB |
+  | Modern | 7 026 000 | 12 000 bytes | 524 KiB |
+
+  When reading resumed, the newest value of every item arrived.
+- **TC-110** (ADR-0014): see the table in ADR-0014. Over 100 000 writes and 50 resets, nothing was executed twice, no "link down" write was executed, and executed − done ≤ interrupted.
+- **TC-113:** compressible text went as 1 compressed frame; random data went uncompressed; with compression switched off on either side, nothing was compressed.
+- **Unknown response:** `protocol error: state.unknown_request: a response for request 123456, which was never sent`.
+
+Adjustments for the AddressSanitizer build, which uses the Debug libraries and is several times slower:
+
+- TC-110 runs 20 000 writes with 10 resets there; the full 100 000 with 50 runs in the legacy and modern builds.
+- TC-109 runs with ASan's freed-memory quarantine limited to 8 MiB (`ASAN_OPTIONS`), so that its memory check keeps its meaning.
+- TC-109 now uses a 16 KiB window in every build, and checks that the sender really had to wait. Under the AddressSanitizer build the 256 KiB default window was never filled, which would have made the test prove nothing.

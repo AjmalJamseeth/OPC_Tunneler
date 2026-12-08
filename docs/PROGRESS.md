@@ -2,26 +2,22 @@
 
 ## Current position
 
-**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.6 merged.**
+**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.7 merged.**
 
-- **Working on:** WP-1.7 channels, request table, credit flow control, merge rule, compression, bounded queues. Brief: `docs/wp/WP-1.7.md`. **Branch:** `wp/1.7-channels`.
-  - [x] 1. Brief, ADR-0013 (own compressor, provisional), ADR-0014 (TC-110 reading, needs the owner), progress entry
-  - [x] 2. Tests first, with stubs (they compile and fail: 10 new tests fail; the 163 earlier tests pass)
-  - [x] 3. Compressor and compressed frames (19 of 19 codec tests pass, both builds; one WP-1.4 test input updated, see the brief)
-  - [x] 4. Mux: channels, credit, queues and merging, request table (TC-109, TC-110 under ADR-0014, TC-113 pass 3 times in a row in both builds)
-  - [ ] 5. Protocol description, full run, merge, progress
+- **Next:** WP-1.8: protocol fuzzing and a scripted peer (TC-114 asks for 24 hours of fuzzing). Brief to be written: `docs/wp/WP-1.8.md`. Branch: `wp/1.8-fuzzing`.
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
-  - WP-1.1 to WP-1.5.
-  - WP-1.6 pairing: pairing file, one-time token, authorised-peer list, revoke.
-- **Last full run (`build.cmd full`, WP-1.6 merge):** `100% tests passed, 0 tests failed out of 161` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - WP-1.1 to WP-1.6.
+  - WP-1.7: channels, request table, credit flow control, merge rule, compression (own compressor, ADR-0013), bounded queues.
+- **Last full run (`build.cmd full`, WP-1.7 merge):** `100% tests passed, 0 tests failed out of 173` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Still waiting for the owner (not blocking Phase 1):**
+  - the reading of TC-110 (ADR-0014);
   - the legacy lab run;
   - confirmation of the Apache-2.0 licence option for Mbed TLS;
   - the Core Components package check;
   - two provisional choices: the default port and the empty allow-list;
   - the OPC DA specifications, before Phase 2 (VR-1);
-  - the reading of TC-110 (ADR-0014), and optionally LZ4 for compression (ADR-0013).
+  - optionally, LZ4 (ADR-0013).
   Phase 2 stays blocked until the lab runs pass.
 
 ## Gate status
@@ -71,6 +67,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 1.7 | Done | 8 Dec 2026 | Channels, request table (exactly one completion), credit flow control, merge rule, bounded queues, compression (own compressor, ADR-0013). TC-109, TC-113 pass; TC-110 passes under ADR-0014 (owner to confirm). Full run 173/173 in all three builds |
 | 1.6 | Done | 8 Dec 2026 | Pairing: pairing file with one-time token (hash only stored, expiry, single use), authorised-peer list in protected files, ENROL on the link, revoke. TC-203 to TC-206 pass. Full run 161/161 in all three builds |
 | 1.5 | Done | 8 Dec 2026 | Link state machine: HELLO exchange with version and capability negotiation, keep-alive with round-trip time, loss detection, reconnection with spread, replacement of a stale connection. TC-105 to TC-108 pass (TC-106: 40 nodes in 4.0 to 6.1 s; TC-107: 0.55 to 0.80 s). Full run 148/148 in all three builds |
 | 1.4 | Done | 8 Dec 2026 | Codec: frames with named limit checks, values bit-exact through COM VARIANTs (cited from the Windows SDK headers), link-level messages, tunnel error facility 0x0A5 (ADR-0012), protocol description. TC-111, TC-112 pass. The sanitizer found a dangling reference in the reader (fixed). Full run 135/135 in all three builds |

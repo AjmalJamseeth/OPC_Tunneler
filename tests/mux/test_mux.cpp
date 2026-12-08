@@ -315,7 +315,11 @@ TEST_CASE("mux.queue_limits") {
 TEST_CASE("mux.tc109_flow_control") {
     Env env;
     Pair p;
-    CHECK(p.start(env, false));
+    // A small window, so that the sender runs out of credit quickly in every
+    // build (the AddressSanitizer build is slow) and flow control must act.
+    link::Mux::Settings ms;
+    ms.initial_credit = 16 * 1024;
+    CHECK(p.start(env, false, true, true, ms));
     CHECK(p.up());
     const std::uint32_t ch = p.client.mux->open_channel();
     p.server.mux->set_consuming(ch, false);  // the receiver stops reading
@@ -347,6 +351,7 @@ TEST_CASE("mux.tc109_flow_control") {
     std::printf("    %llu updates sent; sender queue at most %u bytes; peak memory grew %lld KiB\n",
                 static_cast<unsigned long long>(counter), static_cast<unsigned>(max_queued),
                 grown / 1024);
+    CHECK(max_queued > 0);              // the sender really had to wait
     CHECK(max_queued <= 1024u * 1024u);
     CHECK(grown < 64LL * 1024 * 1024);
     // Reading resumes: the newest value of every item arrives.
@@ -389,8 +394,16 @@ TEST_CASE("mux.tc110_exactly_once") {
         }
         server_mux->respond(ch, codec::msg::kWriteResult, rid, std::string());
     };
+#if defined(SPANCOM_ASAN)
+    // The AddressSanitizer build is several times slower; it runs a smaller
+    // version for memory errors. The full TC-110 runs in the legacy and
+    // modern builds.
+    const std::size_t kWrites = 20000;
+    const int kCuts = 10;
+#else
     const std::size_t kWrites = 100000;
     const int kCuts = 50;
+#endif
     std::mutex rm;
     std::vector<std::uint32_t> result(kWrites + 1, 0xFFFFFFFFu);
     std::vector<int> completions(kWrites + 1, 0);

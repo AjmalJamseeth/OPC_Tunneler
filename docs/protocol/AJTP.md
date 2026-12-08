@@ -8,7 +8,7 @@ Status: **in progress**. Each work package adds its part. This document becomes 
 | Frames, primitives, values, message codes, link-level messages, error codes | WP-1.4 | Done (this version) |
 | Version negotiation, keep-alive timing, link states | WP-1.5 | Done |
 | Pairing (ENROL) | WP-1.6 | Done |
-| Channels, credit, merge rule, compression | WP-1.7 | Open |
+| Channels, credit, merge rule, compression | WP-1.7 | Done |
 | OPC messages (session, group, item, input/output, browse, replay) | Phase 2 | Open (against the OPC specifications, VR-1) |
 
 ## 1. Layers
@@ -153,6 +153,22 @@ Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved
    - The importer pins the fingerprint from the file and sends ENROL first. After ENROL_ACK it adds the exporter to its own list and never sends the token again.
    - An expired token stays on record for 24 hours, so that a late importer is told `enrol.expired` rather than refused without a reason.
 9. **Clock difference:** taken from the HELLO clock at connection. It is shown in the status, and never applied to data (REL-010).
+
+## 6b. Channels, requests, credit, compression (WP-1.7)
+
+1. **Channels:** channel 0 is the link's control channel. Every other channel is opened by one side and used by both: the dialing side opens odd numbers, the listening side even numbers.
+2. **Requests:** a request and its response both begin with the same u32 request id (section 5 says which types are requests and which are responses).
+   - The requester completes each request exactly once: with the response, with TUNNEL_E_TIMEOUT, with TUNNEL_E_LINK_DOWN (never sent) or with TUNNEL_E_INTERRUPTED (sent, no answer before the link broke; ADR-0014). Nothing is retransmitted.
+   - A response for an id that was never sent is a protocol error (`state.unknown_request`). A response that arrives after its time-out is ignored.
+3. **Credit:** each side allows the other 256 KiB per channel at the start of a connection.
+   - A sender may send a message when its remaining credit covers it, or when its full window is unused and the message alone is larger than the window.
+   - The receiver grants more with CREDIT on that channel as its application consumes, in steps of at least a quarter of the window, at most 16 MiB per message.
+   - Sending beyond the credit is a protocol error (`credit.exceeded`).
+4. **Merge rule:** while a message waits for credit, a newer message with the same merge key replaces it, so only the latest value per item is sent (Part 2, 5.5). Messages without a key are never dropped. When the queue is full (1 MiB per channel, 16 MiB per link), they are refused locally with TUNNEL_E_BUSY.
+5. **Compression** (when capability bit 0 is agreed):
+   - each frame's payload is compressed on its own, and is sent compressed only when that makes it smaller; the frame flag marks it;
+   - the format is the own LZ77-style format of ADR-0013 (`src/codec/compress.h`): u32 size, then sequences of literals and back-references within 64 KiB;
+   - a receiver decompresses each frame before joining fragments, checking every length and offset; malformed data is `format.compressed_data`.
 
 ## 7. Tunnel error codes
 

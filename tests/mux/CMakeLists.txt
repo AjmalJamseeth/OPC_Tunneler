@@ -18,3 +18,11 @@ foreach(_src IN LISTS _sources)
 endforeach()
 
 spancom_test_defaults(${CMAKE_CURRENT_SOURCE_DIR})
+
+# AddressSanitizer keeps freed memory in a quarantine (256 MiB by default),
+# which would make the TC-109 memory check meaningless; a small quarantine
+# keeps the same check valid in that build.
+if(SPANCOM_ASAN)
+  set_tests_properties(mux.tc109_flow_control PROPERTIES
+    ENVIRONMENT "ASAN_OPTIONS=quarantine_size_mb=8")
+endif()
