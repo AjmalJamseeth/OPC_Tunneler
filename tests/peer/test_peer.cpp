@@ -1,0 +1,405 @@
+// WP-1.8: scripted peer. A test node that speaks TLS and raw frames to a real
+// listening link and checks its reaction to a misbehaving peer (Part 2, 5.5
+// "Robustness"; NFR-004), plus a link-level fuzz over real TLS.
+#include <winsock2.h>
+#include <windows.h>
+#include <psapi.h>
+
+#include <atomic>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "../transport/transport_test_util.h"
+#include "codec/compress.h"
+#include "codec/frame.h"
+#include "codec/messages.h"
+#include "codec/wire.h"
+#include "core/log.h"
+#include "link/link.h"
+#include "link/mux.h"
+#include "link/timer.h"
+#include "security/identity.h"
+#include "testrunner.h"
+#include "transport/tls.h"
+
+namespace link = spancom::link;
+namespace transport = spancom::transport;
+namespace sec = spancom::security;
+namespace codec = spancom::codec;
+using link::LinkState;
+using link::TimerService;
+
+namespace {
+
+struct Env {
+    transport::WinsockScope winsock;
+    transport::IoService io;
+    TimerService timers;
+    Env() {
+        io.start(4);
+        timers.start();
+    }
+    ~Env() {
+        timers.stop();
+        io.stop();
+    }
+};
+
+std::shared_ptr<const sec::NodeIdentity> identity(const char* name) {
+    auto r = sec::NodeIdentity::create(name);
+    return r.ok() ? r.take() : nullptr;
+}
+
+// The node under test: a listening link with a mux on top.
+struct Server {
+    std::shared_ptr<const sec::NodeIdentity> id = identity("server");
+    std::shared_ptr<link::Mux> mux;
+    std::shared_ptr<link::Link> link;
+    std::atomic<int> ups{0};
+
+    bool start(Env& env, const std::string& peer_fp) {
+        link::Mux::Handlers mh;
+        mh.on_link = [this](bool up) {
+            if (up) {
+                ++ups;
+            }
+        };
+        mux = link::Mux::create(env.timers, link::Mux::Settings(), mh);
+        link::LinkSettings s;
+        s.name = "server";
+        s.node_id = "server";
+        s.mode = spancom::config::LinkMode::listen;
+        s.peer_check = transport::pin_fingerprint(peer_fp);
+        s.handshake_timeout_ms = 3000;
+        link = link::Link::create(env.io, env.timers, id, s, mux->link_handlers());
+        mux->attach(link, false);
+        return link->start().ok();
+    }
+    void stop() {
+        link->stop();
+        mux->detach();
+    }
+};
+
+// The scripted peer: TLS client plus hand-made frames.
+struct RawPeer {
+    std::shared_ptr<const sec::NodeIdentity> id;
+    std::shared_ptr<transport::TlsContext> ctx;
+    std::shared_ptr<transport::TlsSession> tls;
+    codec::FrameDecoder decoder;
+    std::mutex m;
+    std::vector<codec::Message> got;
+    std::atomic<bool> established{false};
+    std::atomic<bool> closed{false};
+    std::uint32_t seq = 0;
+
+    explicit RawPeer(std::shared_ptr<const sec::NodeIdentity> ident) : id(std::move(ident)) {}
+
+    bool connect(transport::IoService& io, std::uint16_t port, const std::string& server_fp) {
+        auto c = transport::TlsContext::create(transport::TlsRole::client, id);
+        if (!c.ok()) {
+            return false;
+        }
+        ctx = c.take();
+        auto conn = spancom::test::dial(io, "127.0.0.1", port);
+        if (!conn) {
+            return false;
+        }
+        transport::TlsSession::Handlers h;
+        h.on_established = [this](const transport::TlsInfo&) { established = true; };
+        h.on_data = [this](const std::uint8_t* p, std::size_t n) {
+            std::lock_guard<std::mutex> lock(m);
+            decoder.feed(p, n, &got);
+        };
+        h.on_closed = [this](const spancom::Error&) { closed = true; };
+        tls = transport::TlsSession::create(ctx, conn, transport::pin_fingerprint(server_fp), h);
+        tls->begin();
+        return spancom::test::wait_for([this] { return established.load() || closed.load(); },
+                                       5000) &&
+               established;
+    }
+    void raw(const std::string& bytes) { tls->send(bytes); }
+    void frame(std::uint16_t type, std::uint32_t channel, const std::string& payload,
+               std::uint16_t flags = 0, long long force_seq = -1) {
+        codec::FrameHeader h;
+        h.type = type;
+        h.channel = channel;
+        h.flags = flags;
+        h.sequence = force_seq >= 0 ? static_cast<std::uint32_t>(force_seq) : seq++;
+        tls->send(codec::encode_frame(h, payload));
+    }
+    void message(std::uint16_t type, std::uint32_t channel, const std::string& payload) {
+        for (const std::string& f :
+             codec::encode_message(type, channel, payload, &seq, 1024 * 1024)) {
+            tls->send(f);
+        }
+    }
+    void hello(std::uint64_t capabilities = 0) {
+        codec::Hello h;
+        h.versions = {1};
+        h.node_id = "peer";
+        h.build = "scripted peer";
+        h.capabilities = capabilities;
+        h.clock_utc = spancom::current_time_utc();
+        message(codec::msg::kHello, 0, codec::encode(h));
+    }
+    bool wait_type(std::uint16_t type, codec::Message* out, unsigned ms = 5000) {
+        return spancom::test::wait_for(
+            [&] {
+                std::lock_guard<std::mutex> lock(m);
+                for (const codec::Message& x : got) {
+                    if (x.type == type) {
+                        if (out != nullptr) {
+                            *out = x;
+                        }
+                        return true;
+                    }
+                }
+                return false;
+            },
+            ms);
+    }
+    // Completes the HELLO exchange: the link is up afterwards.
+    bool handshake() {
+        hello();
+        if (!wait_type(codec::msg::kHello, nullptr) || !wait_type(codec::msg::kHelloAck, nullptr)) {
+            return false;
+        }
+        codec::HelloAck ack;
+        ack.version = 1;
+        message(codec::msg::kHelloAck, 0, codec::encode(ack));
+        return true;
+    }
+    // The check named in the link's ERROR message.
+    std::string error_check() {
+        codec::Message e;
+        if (!wait_type(codec::msg::kError, &e)) {
+            return "(no ERROR received)";
+        }
+        codec::ErrorMessage em;
+        codec::CodecError ce;
+        if (!codec::decode(e.payload, &em, &ce)) {
+            return "(ERROR not readable)";
+        }
+        std::printf("    link answered: ERROR %s: %s\n", em.check.c_str(), em.text.c_str());
+        return em.check;
+    }
+    void close() {
+        if (tls) {
+            tls->abort();
+            spancom::test::wait_for([this] { return closed.load(); }, 3000);
+        }
+    }
+};
+
+// One misbehaviour: connect, act, expect the named check, and see the
+// connection closed by the link.
+void expect(const char* check, const std::function<void(RawPeer&)>& act) {
+    Env env;
+    auto peer_id = identity("peer");
+    Server server;
+    CHECK(server.start(env, peer_id->fingerprint()));
+    RawPeer peer(peer_id);
+    CHECK(peer.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    act(peer);
+    CHECK_STR_EQ(peer.error_check(), check);
+    CHECK(spancom::test::wait_for([&] { return peer.closed.load(); }, 5000));
+    peer.close();
+    server.stop();
+}
+
+std::string u32(std::uint32_t v) {
+    codec::Writer w;
+    w.u32(v);
+    return w.take();
+}
+
+}  // namespace
+
+TEST_CASE("peer.conformance_oversized_frame") {
+    expect("limit.frame_payload", [](RawPeer& p) {
+        codec::FrameHeader h;
+        h.payload_length = 2u * 1024u * 1024u;
+        std::string header = codec::encode_frame(h, std::string());
+        header[0] = 0;
+        header[1] = 0;
+        header[2] = 0x20;  // 2 MiB announced, nothing sent
+        header[3] = 0;
+        p.raw(header);
+    });
+}
+
+TEST_CASE("peer.conformance_bad_sequence") {
+    expect("format.sequence",
+           [](RawPeer& p) { p.frame(codec::msg::kKeepalive, 0, std::string(8, '\0'), 0, 5); });
+}
+
+TEST_CASE("peer.conformance_unknown_flags") {
+    expect("format.flags",
+           [](RawPeer& p) { p.frame(codec::msg::kKeepalive, 0, std::string(8, '\0'), 0x0004); });
+}
+
+TEST_CASE("peer.conformance_compressed_without_agreement") {
+    expect("format.compression", [](RawPeer& p) {
+        p.frame(codec::msg::kHello, 0, codec::compress(std::string(64, 'h')),
+                codec::kFlagCompressed);
+    });
+}
+
+TEST_CASE("peer.conformance_message_before_hello") {
+    expect("state.unexpected", [](RawPeer& p) { p.frame(codec::msg::kDataChange, 3, "early"); });
+}
+
+TEST_CASE("peer.conformance_second_hello") {
+    expect("state.duplicate", [](RawPeer& p) {
+        p.hello();
+        p.wait_type(codec::msg::kHelloAck, nullptr);
+        p.hello();
+    });
+}
+
+TEST_CASE("peer.conformance_unknown_type_after_up") {
+    expect("format.type", [](RawPeer& p) {
+        CHECK(p.handshake());
+        Sleep(100);
+        p.message(0x7777, 3, "?");
+    });
+}
+
+TEST_CASE("peer.conformance_truncated_hello") {
+    expect("format.truncated", [](RawPeer& p) {
+        codec::Hello h;
+        h.versions = {1};
+        h.node_id = "peer";
+        p.frame(codec::msg::kHello, 0, codec::encode(h).substr(0, 5));
+    });
+}
+
+TEST_CASE("peer.conformance_credit_exceeded") {
+    Env env;
+    auto peer_id = identity("peer");
+    Server server;
+    CHECK(server.start(env, peer_id->fingerprint()));
+    RawPeer peer(peer_id);
+    CHECK(peer.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    CHECK(peer.handshake());
+    CHECK(spancom::test::wait_for([&] { return server.ups.load() == 1; }));
+    server.mux->set_consuming(3, false);  // nothing consumed: no credit comes back
+    peer.message(codec::msg::kDataChange, 3, std::string(200 * 1024, 'a'));  // within 256 KiB
+    peer.message(codec::msg::kDataChange, 3, std::string(200 * 1024, 'b'));  // beyond
+    CHECK_STR_EQ(peer.error_check(), "credit.exceeded");
+    CHECK(spancom::test::wait_for([&] { return peer.closed.load(); }, 5000));
+    peer.close();
+    server.stop();
+}
+
+TEST_CASE("peer.conformance_unknown_response") {
+    expect("state.unknown_request", [](RawPeer& p) {
+        CHECK(p.handshake());
+        Sleep(100);
+        p.message(codec::msg::kWriteResult, 3, u32(4242) + "x");
+    });
+}
+
+TEST_CASE("peer.recovers_after_misbehaviour") {
+    Env env;
+    auto peer_id = identity("peer");
+    Server server;
+    CHECK(server.start(env, peer_id->fingerprint()));
+    const std::uint16_t port = server.link->listen_port();
+    for (int round = 0; round < 3; ++round) {
+        RawPeer bad(peer_id);
+        CHECK(bad.connect(env.io, port, server.id->fingerprint()));
+        bad.frame(codec::msg::kKeepalive, 0, std::string(8, '\0'), 0, 99);  // broken sequence
+        CHECK_STR_EQ(bad.error_check(), "format.sequence");
+        bad.close();
+    }
+    // A well-behaved peer is still served.
+    RawPeer good(peer_id);
+    CHECK(good.connect(env.io, port, server.id->fingerprint()));
+    CHECK(good.handshake());
+    CHECK(spancom::test::wait_for([&] { return server.ups.load() == 1; }));
+    CHECK(server.link->status().state == LinkState::up);
+    good.close();
+    server.stop();
+}
+
+TEST_CASE("peer.fuzz_frames_over_tls") {
+    Env env;
+    auto peer_id = identity("peer");
+    Server server;
+    CHECK(server.start(env, peer_id->fingerprint()));
+    const std::uint16_t port = server.link->listen_port();
+    std::mt19937 rng(static_cast<unsigned>(GetTickCount64()));
+    // Valid frames to start from.
+    std::vector<std::pair<std::uint16_t, std::string>> seeds = {
+        {codec::msg::kKeepalive, std::string(8, '\x01')},
+        {codec::msg::kCredit, u32(65536)},
+        {codec::msg::kDataChange, std::string(300, 'd')},
+        {codec::msg::kWrite, u32(7) + std::string(20, 'w')},
+        {codec::msg::kWriteResult, u32(9)},
+        {static_cast<std::uint16_t>(0x7777), "?"},
+    };
+    auto memory = []() {
+        PROCESS_MEMORY_COUNTERS pmc = {};
+        pmc.cb = sizeof pmc;
+        GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc);
+        return static_cast<long long>(pmc.PagefileUsage);
+    };
+    const std::uint64_t start = TimerService::now_ms();
+    const std::uint64_t end = start + 20000;
+    long long baseline = 0;
+    long long highest = 0;
+    int connections = 0;
+    while (TimerService::now_ms() < end) {
+        RawPeer p(peer_id);
+        if (!p.connect(env.io, port, server.id->fingerprint())) {
+            continue;
+        }
+        ++connections;
+        if (rng() % 2 == 0) {
+            p.handshake();
+        }
+        const int n = 1 + static_cast<int>(rng() % 5);
+        for (int i = 0; i < n && !p.closed; ++i) {
+            const auto& s = seeds[rng() % seeds.size()];
+            std::uint32_t seq = p.seq;
+            std::string bytes;
+            for (const std::string& f : codec::encode_message(s.first, 3, s.second, &seq, 1024)) {
+                bytes += f;
+            }
+            p.seq = seq;
+            // A few mutations of the raw frame bytes.
+            const int muts = static_cast<int>(rng() % 4);
+            for (int k = 0; k < muts && !bytes.empty(); ++k) {
+                bytes[rng() % bytes.size()] = static_cast<char>(rng());
+            }
+            p.raw(bytes);
+        }
+        spancom::test::wait_for([&] { return p.closed.load(); }, 100);
+        p.close();
+        if (TimerService::now_ms() > start + 5000) {  // after a warm-up
+            const long long m = memory();
+            if (baseline == 0) {
+                baseline = m;
+            }
+            highest = m > highest ? m : highest;
+        }
+    }
+    const long long grown_kib = (highest - baseline) / 1024;
+    std::printf("    %d connections with mutated frames; memory growth after warm-up %lld KiB\n",
+                connections, grown_kib);
+    CHECK(connections > 50);
+    CHECK(grown_kib < 16 * 1024);
+    // Still serving a well-behaved peer.
+    RawPeer good(peer_id);
+    CHECK(good.connect(env.io, port, server.id->fingerprint()));
+    CHECK(good.handshake());
+    CHECK(spancom::test::wait_for([&] { return server.link->status().state == LinkState::up; }));
+    good.close();
+    server.stop();
+}
