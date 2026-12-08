@@ -6,7 +6,7 @@
 
 - **Working on:** WP-1.3 TLS on the transport, cipher policy, node identity, secrets at rest. Brief: `docs/wp/WP-1.3.md`. **Branch:** `wp/1.3-tls`.
   - [x] 1. Brief and progress entry
-  - [ ] 2. Tests first, with stubs (they compile and fail)
+  - [x] 2. Tests first, with stubs (they compile and fail: 19 new tests fail; all earlier tests still pass)
   - [ ] 3. Crypto start-up, secret store, node identity
   - [ ] 4. TLS session
   - [ ] 5. Full run, merge, progress
