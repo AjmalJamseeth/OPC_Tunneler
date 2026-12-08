@@ -7,7 +7,7 @@
 - **Working on:** WP-1.5 link state machine (handshake, versions, keep-alive, round-trip time, reconnect). Brief: `docs/wp/WP-1.5.md`. **Branch:** `wp/1.5-link`.
   - [x] 1. Brief and progress entry
   - [x] 2. Tests first, with stubs (they compile and fail: 11 of 11 link tests fail)
-  - [ ] 3. Timer service and reconnect policy
+  - [x] 3. Timer service and reconnect policy (timer test and TC-108 policy bands pass, both builds)
   - [ ] 4. Link: handshake, versions, keep-alive, detection, reconnect
   - [ ] 5. Protocol description, full run, merge, progress
 - **Finished:**
