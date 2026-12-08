@@ -8,8 +8,8 @@
   - [x] 1. Brief, ADR-0011 (default port 4855) and progress entry
   - [x] 2. Tests first, with stubs (they compile and fail: 8 new unit tests and 15 transport tests fail)
   - [x] 3. Addresses, allow-list and configuration checks (57 of 57 unit tests pass, both builds)
-  - [ ] 4. I/O service and connection
-  - [ ] 5. Listener with allow-list; dialer
+  - [x] 4. I/O service and connection
+  - [x] 5. Listener with allow-list; dialer (done together with 4; 97 of 97 tests pass in both builds. One test written first was corrected: Windows lists a dual-stack socket twice, see the brief)
   - [ ] 6. Full run, merge, progress
 - **Finished:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note; WP-1.1 (core library). Fix to the TLS library (thread safety, ADR-0005 addendum).
 - **Last full run (`build.cmd full`, WP-1.1 merge):** `100% tests passed, 0 tests failed out of 72` in legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.

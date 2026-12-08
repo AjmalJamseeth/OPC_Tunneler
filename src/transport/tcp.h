@@ -99,24 +99,36 @@ private:
 
     Connection(IoService& io, UniqueSocket socket, const ConnectionLimits& limits);
     void start_read();
-    void start_write_locked_out();
+    void start_write(std::uintptr_t socket, std::string data);
     void on_read(std::uint32_t bytes, std::uint32_t error);
-    void on_write(std::uint32_t bytes, std::uint32_t error);
+    void on_write(WriteOp* op, std::uint32_t bytes, std::uint32_t error);
     void finish(const Error& reason);
+    void release_socket_if_idle();
+    void deliver_closed_if_due();
+    void shutdown_send_if_due_locked();
 
+    // State, all guarded by mutex_. The socket is closed only when no
+    // receive or send is pending, so its handle can never be reused while
+    // Windows still refers to it.
     IoService& io_;
     ConnectionLimits limits_;
     mutable std::mutex mutex_;
     UniqueSocket socket_;
-    Handlers handlers_;
+    std::shared_ptr<const Handlers> handlers_;
     std::deque<std::string> queue_;
-    std::size_t queued_ = 0;
-    bool writing_ = false;
-    bool reading_wanted_ = true;
-    bool read_pending_ = false;
-    bool closing_ = false;      // close() called: shut down after the queue drains
-    bool finished_ = false;     // on_closed has been or is being delivered
+    std::size_t queued_ = 0;      // queue plus the send in flight
+    std::size_t in_flight_ = 0;   // bytes of the send in flight
+    bool writing_ = false;        // a send is pending
+    bool reading_wanted_ = true;  // set_reading()
+    bool read_pending_ = false;   // a receive is pending
+    bool delivering_ = false;     // on_data is running
+    bool closing_ = false;        // close(): shut down after the queue drains
+    bool shutdown_sent_ = false;
+    bool finished_ = false;       // no more data in either direction
+    bool closed_delivered_ = false;
+    bool hard_close_ = false;     // close with a reset (abort, errors)
     bool started_ = false;
+    Error finish_reason_;
     std::vector<std::uint8_t> read_buffer_;
     std::string remote_;
     std::string local_;
@@ -180,29 +192,36 @@ struct DialConfig {
     ConnectionLimits limits;
 };
 
-// One outgoing connection attempt. The result callback runs exactly once, on
-// a worker thread of the I/O service, unless cancel() returned first.
-class Dialer : public std::enable_shared_from_this<Dialer> {
+// One outgoing connection attempt, on a short-lived thread of its own (name
+// resolution on the legacy systems can only block). The result callback runs
+// exactly once on that thread, unless cancel() came first. The connection it
+// delivers is attached to the I/O service and not yet started.
+class Dialer {
 public:
     typedef std::function<void(Result<std::shared_ptr<Connection>>)> ResultHandler;
 
     static std::shared_ptr<Dialer> start(IoService& io, const DialConfig& config,
                                          ResultHandler on_result);
-    ~Dialer();
-    // Stops the attempt; waits for its thread. No result is delivered after
-    // cancel() returns.
+    ~Dialer();  // cancels
+    Dialer(const Dialer&) = delete;
+    Dialer& operator=(const Dialer&) = delete;
+
+    // Stops the attempt and waits for its thread, so no result is delivered
+    // after cancel() returns. Called from the result callback itself, it only
+    // marks the attempt as cancelled.
     void cancel();
 
 private:
     Dialer(IoService& io, const DialConfig& config, ResultHandler on_result);
     void run();
+    Result<std::shared_ptr<Connection>> attempt();
 
     IoService& io_;
     DialConfig config_;
     ResultHandler on_result_;
     std::thread thread_;
     std::atomic<bool> cancelled_;
-    std::mutex mutex_;
+    std::mutex mutex_;  // guards thread_ (join or detach once)
 };
 
 }  // namespace transport

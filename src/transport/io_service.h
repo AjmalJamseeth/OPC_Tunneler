@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <thread>
@@ -28,18 +29,32 @@ private:
     bool ok_;
 };
 
-// Base of every overlapped operation. The first member is the Windows
-// OVERLAPPED structure, so the completion port gives back a pointer to this
-// object. complete() runs on a worker thread.
+// Base of every overlapped operation; complete() runs on a worker thread.
+//
+// Ownership: an operation is created in a std::unique_ptr. When the I/O is
+// started successfully the pointer is released to Windows, which holds it
+// inside the OVERLAPPED structure until the completion port returns it; the
+// worker thread then takes it back into a std::unique_ptr, calls complete()
+// and deletes it. If starting fails, the starter keeps ownership.
 struct IoOperation {
     IoOperation();
     virtual ~IoOperation() = default;
     // bytes transferred; error is 0 or a Windows error number.
     virtual void complete(std::uint32_t bytes, std::uint32_t error) = 0;
 
+    // The OVERLAPPED pointer to pass to Windows.
+    void* overlapped() { return block.ov; }
+    // The operation that owns an OVERLAPPED pointer returned by Windows.
+    static IoOperation* from_overlapped(void* ov);
+
     // OVERLAPPED is 20 bytes (x86) or 32 bytes (x64); stored opaquely so that
-    // this header does not need <windows.h>. Checked in io_service.cpp.
-    alignas(8) unsigned char overlapped[32];
+    // this header does not need <windows.h> (size checked in io_service.cpp).
+    // It is the first member of a standard-layout block, followed by the
+    // pointer back to the operation.
+    struct Block {
+        alignas(8) unsigned char ov[32];
+        IoOperation* op;
+    } block;
 };
 
 class IoService {

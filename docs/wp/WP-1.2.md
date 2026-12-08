@@ -83,6 +83,10 @@ No OPC behaviour. The address forms follow RFC 4291, section 2.2 (IPv6 text form
 | `transport.port_in_use` | A second listener on the same port fails with a clear error | Stub |
 | `transport.stop_after_closing_everything` | After the listener is stopped and the connections are aborted, the I/O service stops within 2 s with no operation outstanding and no callback afterwards | Stub |
 
+### Correction to a test written first (8 December 2026)
+
+`transport.tc101_one_listening_port` first failed with `listening ports of this process: 53743 53743`. Windows lists a dual-stack socket, one socket serving IPv4 and IPv6, in both its IPv4 table and its IPv6 table. So the one socket appeared twice, and the test's assumption that it would appear once was wrong. TC-101's objective is a single port, so the check now requires exactly one distinct port number, the configured one. A second listening port would still fail it. This is a correction of the measurement, not of the requirement; the owner is told in the progress file.
+
 ## Files allowed to change
 
 `src/core/net_address.*`, `src/core/config.*`, `src/core/CMakeLists.txt`, `src/transport/**` (except `tls_trial`), `src/CMakeLists.txt`, `tests/unit/**`, `tests/transport/**`, `tests/CMakeLists.txt`, `docs/wp/WP-1.2.md`, `docs/adr/ADR-0011*`, `docs/PROGRESS.md`.

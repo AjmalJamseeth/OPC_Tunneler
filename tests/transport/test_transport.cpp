@@ -82,7 +82,12 @@ TEST_CASE("transport.tc101_one_listening_port") {
         std::printf(" %u", p);
     }
     std::printf("\n");
-    CHECK(ports.size() == 1 && ports[0] == port);
+    // Windows lists a dual-stack socket in both its IPv4 and its IPv6 table,
+    // so the same port can appear twice; TC-101 asks for a single port.
+    std::vector<std::uint16_t> distinct = ports;
+    std::sort(distinct.begin(), distinct.end());
+    distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+    CHECK(distinct.size() == 1 && distinct[0] == port);
     // That one port serves IPv4 and IPv6.
     CHECK(echo_round_trip(n.io, "127.0.0.1", port, "v4"));
     CHECK(echo_round_trip(n.io, "::1", port, "v6"));
@@ -105,7 +110,11 @@ TEST_CASE("transport.tc102_dialer_has_no_listener") {
     PROCESS_INFORMATION pi = {};
     CHECK(CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si,
                          &pi) != 0);
-    CHECK(wait_for([&] { return server.accepted.load() == 1; }));
+    // The first start of a freshly built helper can be slow (the virus
+    // scanner examines it), so allow a generous time for its connection.
+    const ULONGLONG started = GetTickCount64();
+    CHECK(wait_for([&] { return server.accepted.load() == 1; }, 60000));
+    std::printf("    helper connected after %llu ms\n", GetTickCount64() - started);
     CHECK(wait_for([&] {
         return spancom::test::connections_to(pi.dwProcessId, port) == 1;
     }));
