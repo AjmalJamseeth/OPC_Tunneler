@@ -97,3 +97,33 @@ Nothing.
 3. Timer service and reconnect policy.
 4. Link: handshake, versions, keep-alive, detection, reconnect.
 5. Protocol description updated; full run (`build.cmd full`) reported verbatim; merge; progress updated.
+
+## Result (8 December 2026)
+
+`build.cmd full`:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 148
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 148
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 148
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+Measurements printed by the tests. Each run covers 20 link pairs, which is 40 nodes; there were 3 runs in each build.
+
+- **TC-106** (keep-alive 2 s, 3 missed; window 4 to 6.5 s): every node was down between 4 056 and 6 096 ms after the cut. Example line: `40 nodes: down between 5849 and 5987 ms after the cut (window 4000..6500)`.
+- **TC-107** (keep-alive 250 ms, 3 missed; within 1 s): every node was down between 545 and 797 ms after the cut.
+- **TC-108 (b)** (first delay 200 ms, maximum 1 600 ms), legacy: gaps of 280, 472, 724, 1 857, 1 814, 1 474 and 1 420 ms, each inside its ±20 % band (+100 ms).
+- **TC-105**: `dialer: version.none: no common protocol version: this node supports 2, the peer supports 1` and `listener: version.none: no common protocol version: this node supports 1, the peer supports 2`.
+
+Corrections made while passing the tests:
+
+1. **Keep-alive timing.** In the first legacy run, two of the 40 nodes of TC-106 were down 3 992 ms after the cut, 8 ms below the window.
+   - Cause: keep-alives were sent on the 100 ms supervision tick, so the gap between them could exceed 2 s by up to one tick.
+   - Fix: they are now sent up to one tick early, so the gap never exceeds the interval. The protocol description says so.
+2. **The listening side now reports a failure of the authenticated peer before the link is up**, as TC-105 requires ("closes with a named reason on both sides"). Failures of unauthenticated connections still change nothing; they are for the audit log.

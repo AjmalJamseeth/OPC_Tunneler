@@ -104,9 +104,10 @@ private:
 
     // Copies from one socket to the other; while cut, reads and drops.
     void pump(SOCKET from, SOCKET to) {
-        char buf[16384];
+        std::vector<char> storage(16384);
+        char* buf = storage.data();
         for (;;) {
-            const int n = recv(from, buf, sizeof buf, 0);
+            const int n = recv(from, buf, static_cast<int>(storage.size()), 0);
             if (n <= 0) {
                 break;
             }

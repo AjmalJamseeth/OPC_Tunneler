@@ -6,7 +6,7 @@ Status: **in progress**. Each work package adds its part. This document becomes 
 |---|---|---|
 | Transport, TLS policy | WP-1.2, WP-1.3 | Done |
 | Frames, primitives, values, message codes, link-level messages, error codes | WP-1.4 | Done (this version) |
-| Version negotiation, keep-alive timing, link states | WP-1.5 | Open |
+| Version negotiation, keep-alive timing, link states | WP-1.5 | Done |
 | Pairing (ENROL) | WP-1.6 | Open |
 | Channels, credit, merge rule, compression | WP-1.7 | Open |
 | OPC messages (session, group, item, input/output, browse, replay) | Phase 2 | Open (against the OPC specifications, VR-1) |
@@ -124,7 +124,26 @@ Every OPC request and its response begin with a u32 request identifier (Part 2, 
 | ERROR | u32 code; text check name (≤ 64 bytes); text explanation (≤ 1024 bytes). The link is closed after it |
 | CLOSE | u32 code; text reason (≤ 1024 bytes) |
 
-The meaning of the capability bits and the version rules follow in WP-1.5.
+Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved and sent as zero. The agreed set is the bitwise AND of both sides.
+
+## 6a. Link establishment and supervision (WP-1.5)
+
+1. As soon as TLS is up, each side sends HELLO with the versions it supports. This build supports version **1**.
+2. On receiving the peer's HELLO, a side takes the highest version both lists share.
+   - If there is none, it sends ERROR with check `version.none` and a text naming both lists, then closes. Both sides do this, so both report the reason.
+   - Otherwise it answers with HELLO_ACK: the adopted version and the agreed capabilities.
+3. The link is up when the peer's HELLO_ACK names the same version. A second HELLO, or a HELLO_ACK out of order, is a protocol error (`state.duplicate`, `state.unexpected`). So is any message on another channel before the link is up.
+4. **Keep-alive:**
+   - each side sends KEEPALIVE every interval (default 2 s, range 250 ms to 60 s). It may send up to a tenth of the interval early, never late;
+   - the receiver answers with KEEPALIVE_ACK carrying the token unchanged. The token is the sender's clock (timestamp), so the sender gets the round-trip time.
+5. **Loss detection:** any bytes received count as a sign of life. When nothing has arrived for interval × missed (default 3, range 2 to 10; at least 750 ms in total), the link is down.
+6. **Errors:** a frame that breaks a rule closes the link with ERROR, whose check names the rule (section 2, and the field checks of section 6). ERROR and CLOSE from the peer end the link with the peer's reason.
+7. **Reconnection** (by the dialing side only):
+   - the first delay is 1 s, doubling up to 30 s, each with ±20 % random spread;
+   - the delay returns to the first value after the link has been up;
+   - after a refused peer certificate the next delay is the maximum.
+   The listening side waits. A new authenticated connection from the same peer replaces an old one.
+8. **Clock difference:** taken from the HELLO clock at connection. It is shown in the status, and never applied to data (REL-010).
 
 ## 7. Tunnel error codes
 
