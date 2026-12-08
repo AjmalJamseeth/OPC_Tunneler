@@ -4,7 +4,8 @@
 //   - strings must be valid UTF-8 (escapes \uXXXX with surrogate pairs);
 //   - a UTF-8 byte-order mark at the very start is skipped (Notepad on older
 //     Windows writes one).
-// Every value records the line and column (both from 1) where it starts, so
+// Every value records the line and column (both from 1; a column counts
+// characters, so a multi-byte UTF-8 character is one column) where it starts, so
 // that later validation can point at it. Limits keep a damaged or hostile
 // document from exhausting memory or the stack.
 #pragma once

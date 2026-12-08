@@ -8,7 +8,7 @@
   - [x] 1. Brief and progress entry
   - [x] 2. Tests first, with stubs (they compile and fail: 44 of 45 new tests fail in both builds; the one that passes tests `Result<T>`, which is header code)
   - [x] 3. Errors and logging base (9 of 9 error and log tests pass, both builds)
-  - [ ] 4. JSON reader and writer
+  - [x] 4. JSON reader and writer (14 of 14 JSON tests pass, both builds)
   - [ ] 5. Configuration model and validation
   - [ ] 6. Configuration store and the kill test
   - [ ] 7. Full run, merge, progress
