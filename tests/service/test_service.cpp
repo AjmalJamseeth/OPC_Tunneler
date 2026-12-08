@@ -128,8 +128,14 @@ struct Child {
         if (extra_env != nullptr) {
             SetEnvironmentVariableW(extra_env, L"1");
         }
+        PROCESS_INFORMATION info = {};
         started = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE,
-                                 CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &si, &pi) != 0;
+                                 CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &si, &info) != 0;
+        if (started) {
+            CloseHandle(info.hThread);  // not needed
+            pi.hProcess = info.hProcess;
+            pi.dwProcessId = info.dwProcessId;
+        }
         if (extra_env != nullptr) {
             SetEnvironmentVariableW(extra_env, nullptr);
         }
@@ -152,7 +158,6 @@ struct Child {
                 TerminateProcess(pi.hProcess, 99);
                 WaitForSingleObject(pi.hProcess, 5000);
             }
-            CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
         }
     }
@@ -282,6 +287,10 @@ TEST_CASE("service.watchdog_detects_stalled_worker") {
         ++fired;
     };
     HANDLE release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(release != nullptr);
+    if (release == nullptr) {
+        return;
+    }
     svc::Host h(o);
     CHECK(h.start().ok());
     Sleep(1500);

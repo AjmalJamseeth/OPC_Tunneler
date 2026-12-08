@@ -99,6 +99,11 @@ int run_console(const Args& a) {
         return 1;
     }
     g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (g_stop == nullptr) {
+        std::printf("cannot create the stop event (Windows error %lu)\n", GetLastError());
+        host.stop();
+        return 1;
+    }
     SetConsoleCtrlHandler(&on_console_event, TRUE);
     std::printf("running; status in %s; press Ctrl+C to stop\n",
                 spancom::to_utf8(host.status_path()).c_str());
@@ -109,8 +114,7 @@ int run_console(const Args& a) {
     if (GetEnvironmentVariableW(L"SPANCOM_TEST_CRASH", crash, 8) > 0 &&
         std::wcscmp(crash, L"1") == 0) {
         Sleep(500);
-        volatile int* nowhere = nullptr;
-        *nowhere = 1;
+        RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 0, nullptr);
     }
     WaitForSingleObject(g_stop, INFINITE);
     std::printf("stopping\n");
