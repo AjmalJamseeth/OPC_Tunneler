@@ -2,13 +2,19 @@
 
 ## Current position
 
-**8 December 2026: owner decisions recorded (ADR-0009). The continuous run may resume with Phase 1.**
+**8 December 2026: continuous run resumed with Phase 1 (owner exception ADR-0009).**
 
-- **Finished:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note. Last full run: 25 of 25 tests pass in the legacy, modern and AddressSanitizer builds; static analysis clean.
-- **Owner decided (ADR-0009):** (1) OPC Core Components are required on each computer, not carried; (2) legacy minimum Server 2008 SP2 / Vista SP2, XP / 2003 out of R1 (provisional until the lab run); (3) Phase 1 may start before the legacy lab run. Phase 2 stays blocked until the WP-0.2 and WP-0.5 lab runs pass.
-- **Next action (session):** start WP-1.1 (core library: errors, logging base, configuration store), then continue through WP-1.9 in order.
-- **Still waiting for the owner (not blocking Phase 1):** the legacy lab run; Mbed TLS Apache-2.0 confirmation; Core Components package check before shipping.
-- **Branch:** main.
+- **Working on:** WP-1.1 core library (errors, logging base, configuration store). Brief: `docs/wp/WP-1.1.md`. **Branch:** `wp/1.1-core-library`.
+  - [x] 1. Brief and progress entry
+  - [ ] 2. Tests first, with stubs (they compile and fail)
+  - [ ] 3. Errors and logging base
+  - [ ] 4. JSON reader and writer
+  - [ ] 5. Configuration model and validation
+  - [ ] 6. Configuration store and the kill test
+  - [ ] 7. Full run, merge, progress
+- **Finished before:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note. Owner decisions in ADR-0009.
+- **Next after WP-1.1:** WP-1.2 (sockets, listener and dialer, allow-list), then WP-1.3 to WP-1.9 in order.
+- **Still waiting for the owner (not blocking Phase 1):** the legacy lab run; Mbed TLS Apache-2.0 confirmation; Core Components package check before shipping. Phase 2 stays blocked until the lab runs pass.
 
 ## Gate status
 
