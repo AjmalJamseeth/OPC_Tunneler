@@ -2,21 +2,25 @@
 
 ## Current position
 
-**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.3 merged.**
+**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.4 merged.**
 
-- **Next:** WP-1.4 (codec: frames, message set, VARIANT encoding, limits on every length and count, tunnel error codes). Brief to be written: `docs/wp/WP-1.4.md`. Branch: `wp/1.4-codec`.
+- **Next:** WP-1.5, the link state machine:
+  - handshake, version and capability negotiation;
+  - keep-alive and round-trip time;
+  - reconnect with random spread.
+  Brief to be written: `docs/wp/WP-1.5.md`. Branch: `wp/1.5-link`.
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
-  - WP-1.1: core library.
-  - WP-1.2: transport.
-  - WP-1.3: TLS session, node identity, protected secret files.
-  - A fix to the TLS library (thread safety, ADR-0005 addendum).
-- **Last full run (`build.cmd full`, WP-1.3 merge):** `100% tests passed, 0 tests failed out of 118` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - WP-1.1 core library, WP-1.2 transport, WP-1.3 TLS and identity.
+  - WP-1.4 codec: frames, VARIANT encoding, link-level messages, error codes; protocol description `docs/protocol/AJTP.md`.
+  - A fix to the TLS library (thread safety).
+- **Last full run (`build.cmd full`, WP-1.4 merge):** `100% tests passed, 0 tests failed out of 135` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Still waiting for the owner (not blocking Phase 1):**
   - the legacy lab run;
   - confirmation of the Apache-2.0 licence option for Mbed TLS;
-  - the Core Components package check, before anything ships;
-  - two provisional choices: the default port and the empty allow-list.
+  - the Core Components package check;
+  - two provisional choices: the default port and the empty allow-list;
+  - the OPC DA specifications, before Phase 2 (VR-1).
   Phase 2 stays blocked until the lab runs pass.
 
 ## Gate status
@@ -38,7 +42,11 @@
   4. Put the `report-*.txt` and `two-machine-*.txt` files into `tests\lab\wp-0.2\results\` (or paste them to the next session).
 - **Agree the legacy minimum (after the lab run).** Proposal in ADR-0006: Vista SP2 / Server 2008 SP2 and later; XP / 2003 left out of R1 unless a real site needs it. Reply "agree" or say what you want instead.
 - **WP-0.6 licence decision (needed to pass gate G-0; read `docs/legal/WP-0.6-licence-note.md`, about 15 minutes).** The OPC Foundation page now says the Core Components (proxy/stub) package is under an MIT licence, but the older Redistributables Agreement v1.3 (with an indemnity clause) is still published and the page does not say which applies. Please: (1) log in or create a free account at opcfoundation.org, download the Classic Core Components package and check which licence file is inside and whether OPC interface definition files (IDL / .h) are included — tell the next session; (2) decide: *require* the components on each computer (recommended for now; the pre-flight check will report if missing) or *carry* them in our installer; (3) confirm the Apache-2.0 option for Mbed TLS (ADR-0005).
-- **Two provisional choices to confirm when convenient (nothing waits for them).** (1) Default port **4855** (ADR-0011); asking IANA to register it is optional, free, and an outside action, so your call. (2) A listening link with an **empty allow-list accepts any source address** (with a log warning); certificate pinning still refuses unknown peers. The alternative is "empty means nobody". Reply "keep" or say which to change.
+- **OWNER REPLY, 8 December 2026 08:21 — act on this next (see `docs/adr/OWNER-REPLY-2026-12-08.md`):**
+  1. Mbed TLS licence: **Apache-2.0 confirmed** (close in ADR-0005).
+  2. Default port **4855: agreed** (ADR-0011 no longer provisional; no IANA application for now).
+  3. Allow-list: **change the behaviour — every partner IP must be listed. An empty allow-list admits nobody.** This changes the WP-1.2 code and its tests (and the configuration check and log message). Do it as a small fix package after WP-1.4 is merged, with a full run.
+  4. Legacy lab: the owner will try to build a **Windows Server 2012** virtual machine this weekend.
 - **Code-signing certificate (not urgent; before the installer, WP-5.2).** ADR-0007. A purchase, so your decision.
 
 - **GitHub command-line login (5 minutes, optional but useful).** On the build laptop run `gh auth login` once (GitHub.com, HTTPS, log in with a browser). Without it, sessions cannot open pull requests or read CI results, so they merge work packages directly into `main` after the full local test run. Nothing else is blocked.
@@ -52,6 +60,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 1.4 | Done | 8 Dec 2026 | Codec: frames with named limit checks, values bit-exact through COM VARIANTs (cited from the Windows SDK headers), link-level messages, tunnel error facility 0x0A5 (ADR-0012), protocol description. TC-111, TC-112 pass. The sanitizer found a dangling reference in the reader (fixed). Full run 135/135 in all three builds |
 | 1.3 | Done | 8 Dec 2026 | TLS session on the transport with the fixed policy and fingerprint pinning; node identity (P-256, self-signed); secret files protected by the data-protection service (machine scope) and a protected access list. TC-201, TC-202, TC-207 pass. Repeated runs found and fixed two races in the WP-1.2 code (an operation started as the connection aborted; colliding local port on dial). Full run 118/118 in all three builds |
 | 1.2 | Done | 8 Dec 2026 | Transport: completion-port I/O service, connections with bounded send queue, dual-stack listener with allow-list checked before any byte, dialer with name resolution; default port 4855 (ADR-0011). TC-101 (transport part), TC-102, TC-103, TC-104 pass. One test written first was corrected (Windows lists a dual-stack socket twice). Full run 97/97 in all three builds |
 | 1.1 | Done | 8 Dec 2026 | Core library: errors, logging base, strict JSON (own code, ADR-0010), configuration model with line/field/reason errors, store with atomic save, backup at start-up, notification. 46 new tests; the kill-during-save test was shown to fail against a deliberately broken save. Full run 72/72 in all three builds |
