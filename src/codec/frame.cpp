@@ -35,7 +35,11 @@ std::string encode_frame(const FrameHeader& header, const std::string& payload) 
 
 std::vector<std::string> encode_message(std::uint16_t type, std::uint32_t channel,
                                         const std::string& payload, std::uint32_t* next_sequence,
-                                        std::size_t max_frame_payload, bool compressed) {
+                                        std::size_t max_frame_payload, bool compress,
+                                        std::size_t* compressed_frames) {
+    const bool compressed = false;  // stub (WP-1.7 sub-task 2)
+    (void)compress;
+    (void)compressed_frames;
     std::vector<std::string> frames;
     const std::size_t chunk = max_frame_payload == 0 ? 1 : max_frame_payload;
     std::size_t pos = 0;

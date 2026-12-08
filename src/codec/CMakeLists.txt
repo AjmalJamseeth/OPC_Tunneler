@@ -3,6 +3,8 @@
 add_library(spancom_codec STATIC
   com_variant.cpp
   com_variant.h
+  compress.cpp
+  compress.h
   frame.cpp
   frame.h
   messages.cpp

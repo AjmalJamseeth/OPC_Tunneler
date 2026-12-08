@@ -6,7 +6,7 @@
 
 - **Working on:** WP-1.7 channels, request table, credit flow control, merge rule, compression, bounded queues. Brief: `docs/wp/WP-1.7.md`. **Branch:** `wp/1.7-channels`.
   - [x] 1. Brief, ADR-0013 (own compressor, provisional), ADR-0014 (TC-110 reading, needs the owner), progress entry
-  - [ ] 2. Tests first, with stubs (they compile and fail)
+  - [x] 2. Tests first, with stubs (they compile and fail: 10 new tests fail; the 163 earlier tests pass)
   - [ ] 3. Compressor and compressed frames
   - [ ] 4. Mux: channels, credit, queues and merging, request table
   - [ ] 5. Protocol description, full run, merge, progress

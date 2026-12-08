@@ -3,6 +3,8 @@
 add_library(spancom_link STATIC
   link.cpp
   link.h
+  mux.cpp
+  mux.h
   reconnect.cpp
   reconnect.h
   timer.cpp

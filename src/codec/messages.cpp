@@ -93,6 +93,9 @@ const char* message_name(std::uint16_t type) {
 
 bool is_known_message(std::uint16_t type) { return message_name(type) != nullptr; }
 
+bool is_request(std::uint16_t) { return false; }   // stub (WP-1.7 sub-task 2)
+bool is_response(std::uint16_t) { return false; }  // stub (WP-1.7 sub-task 2)
+
 std::string encode(const Hello& m) {
     Writer w;
     w.u16(static_cast<std::uint16_t>(m.versions.size()));

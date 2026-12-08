@@ -61,6 +61,7 @@ add_subdirectory(security)
 add_subdirectory(codec)
 add_subdirectory(link)
 add_subdirectory(pairing)
+add_subdirectory(mux)
 
 # PE checks on every shipped executable (PLT-004, legacy sub-system version).
 # The newest host-x64 dumpbin is used for both variants: the v141 host tools
@@ -73,7 +74,7 @@ list(GET _dumpbins 0 _dumpbin_newest)
 find_program(SPANCOM_DUMPBIN dumpbin HINTS "${_dumpbin_newest}/.." REQUIRED NO_DEFAULT_PATH)
 
 get_property(_shipped GLOBAL PROPERTY SPANCOM_SHIPPED_TARGETS)
-foreach(exe_target IN LISTS _shipped ITEMS spancom_unit_tests spancom_tlstrial spancom_comtrial spancom_transport_tests spancom_security_tests spancom_codec_tests spancom_link_tests spancom_pairing_tests)
+foreach(exe_target IN LISTS _shipped ITEMS spancom_unit_tests spancom_tlstrial spancom_comtrial spancom_transport_tests spancom_security_tests spancom_codec_tests spancom_link_tests spancom_pairing_tests spancom_mux_tests)
   add_test(NAME pe.no_crt_imports.${exe_target}
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:${exe_target}>

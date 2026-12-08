@@ -85,6 +85,13 @@ const std::uint16_t kReplayEnd = 0x0903;
 const char* message_name(std::uint16_t type);
 bool is_known_message(std::uint16_t type);
 
+// Requests start with a request identifier and get exactly one response
+// (Part 2, 5.5): OPEN, LIST_SERVERS, GET_STATUS, the group and item requests,
+// READ, WRITE, BROWSE, GET_PROPERTIES. Responses: OPEN_ACK, SERVER_LIST,
+// STATUS, the *_RESULT messages, BROWSE_RESULT, PROPERTIES.
+bool is_request(std::uint16_t type);
+bool is_response(std::uint16_t type);
+
 // Field limits of the link-level messages.
 const std::size_t kMaxVersions = 16;
 const std::size_t kMaxNodeIdBytes = 64;

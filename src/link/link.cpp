@@ -1017,3 +1017,12 @@ void Link::drop_peer(const std::string& fingerprint, const std::string& reason) 
 
 }  // namespace link
 }  // namespace spancom
+
+namespace spancom {
+namespace link {
+
+// Stub (WP-1.7 sub-task 2): implemented in sub-task 4.
+void Link::protocol_error(const std::string&, const std::string&) {}
+
+}  // namespace link
+}  // namespace spancom
