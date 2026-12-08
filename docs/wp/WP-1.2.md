@@ -81,7 +81,7 @@ No OPC behaviour. The address forms follow RFC 4291, section 2.2 (IPv6 text form
 | `transport.peer_close_reported_once` | Closed callback exactly once, on peer close and on abort | Stub |
 | `transport.dial_refused` / `dial_unknown_name` | Connection refused and a name that does not exist give the right error codes | Stub |
 | `transport.port_in_use` | A second listener on the same port fails with a clear error | Stub |
-| `transport.stop_with_open_connections` | The I/O service stops cleanly with connections and a listener still open; no callback after stop | Stub |
+| `transport.stop_after_closing_everything` | After the listener is stopped and the connections are aborted, the I/O service stops within 2 s with no operation outstanding and no callback afterwards | Stub |
 
 ## Files allowed to change
 

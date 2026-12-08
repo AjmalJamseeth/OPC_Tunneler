@@ -16,6 +16,8 @@ add_executable(spancom_unit_tests
   unit/test_config.cpp
   unit/test_config_store.cpp
   unit/test_text.cpp
+  unit/test_net_address.cpp
+  unit/test_config_net.cpp
 )
 target_link_libraries(spancom_unit_tests PRIVATE spancom_core spancom_build_flags)
 spancom_console_executable(spancom_unit_tests)
@@ -54,6 +56,7 @@ endfunction()
 
 add_subdirectory(tls)
 add_subdirectory(com)
+add_subdirectory(transport)
 
 # PE checks on every shipped executable (PLT-004, legacy sub-system version).
 # The newest host-x64 dumpbin is used for both variants: the v141 host tools
@@ -66,7 +69,7 @@ list(GET _dumpbins 0 _dumpbin_newest)
 find_program(SPANCOM_DUMPBIN dumpbin HINTS "${_dumpbin_newest}/.." REQUIRED NO_DEFAULT_PATH)
 
 get_property(_shipped GLOBAL PROPERTY SPANCOM_SHIPPED_TARGETS)
-foreach(exe_target IN LISTS _shipped ITEMS spancom_unit_tests spancom_tlstrial spancom_comtrial)
+foreach(exe_target IN LISTS _shipped ITEMS spancom_unit_tests spancom_tlstrial spancom_comtrial spancom_transport_tests)
   add_test(NAME pe.no_crt_imports.${exe_target}
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:${exe_target}>

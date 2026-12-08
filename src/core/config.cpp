@@ -683,6 +683,8 @@ json::Value strings_value(const std::vector<std::string>& v) {
 
 }  // namespace
 
+std::uint16_t effective_port(const Link&) { return 0; }  // stub (WP-1.2 sub-task 2)
+
 const char* role_name(Role role) {
     const int i = static_cast<int>(role);
     return (i >= 0 && i < 3) ? kRoleNames[i] : "unknown";

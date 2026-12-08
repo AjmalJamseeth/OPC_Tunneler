@@ -16,6 +16,9 @@ namespace config {
 
 const int kSchemaVersion = 1;
 
+// Default TCP port of a link whose port is 0 (NET-001; ADR-0011).
+const std::uint16_t kDefaultPort = 4855;
+
 enum class Role { server_side, client_side, both };
 enum class LinkMode { listen, dial };
 enum class QualityOnLoss { bad_comm_failure };
@@ -41,6 +44,9 @@ struct Link {
     Reconnect reconnect;
     bool compression = true;
 };
+
+// The port a link uses: its own, or kDefaultPort when it is 0.
+std::uint16_t effective_port(const Link& link);
 
 struct Rules {
     std::vector<std::string> browse;
