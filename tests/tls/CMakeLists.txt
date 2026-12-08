@@ -29,6 +29,14 @@ add_test(NAME tls.refuses_no_client_cert_tls12
   COMMAND ${_trial} selftest --expect refused --client-no-cert --tls 1.2)
 add_test(NAME tls.info
   COMMAND ${_trial} info)
+# The crypto library must be built thread-safe (fix of 8 Dec 2026): without
+# it, parallel handshakes failed about once in a thousand.
+set_tests_properties(tls.info PROPERTIES
+  PASS_REGULAR_EXPRESSION "threading: on.*RESULT: PASS")
+# 4 pairs of threads, 50 handshakes each, all at the same time. Before the
+# fix this failed on every run (1 to 4 of 200 handshakes, once a crash).
+add_test(NAME tls.stress_parallel
+  COMMAND ${_trial} stress --pairs 4 --rounds 50)
 # The build output is not signed: the check must say so (and not crash).
 add_test(NAME tls.verify_signature_unsigned
   COMMAND ${_trial} verify-signature)

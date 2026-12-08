@@ -42,6 +42,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| Fix | Done | 8 Dec 2026 | TLS library made thread-safe (ADR-0005 addendum): parallel handshakes failed about 1 in 1 000 before; new test `tls.stress_parallel`; full run 26/26 in legacy, modern, ASan; analysis clean |
 | 0.3 | Done | 7 Dec 2026 | Templates for briefs and decision records; `docs/README.md` index |
 | 0.6 | Note written; owner decision open | 7 Dec 2026 | `docs/legal/WP-0.6-licence-note.md`: findings on the OPC Foundation terms, recommendation "require, do not carry" (provisional) |
 | 0.5 | Desk part done; lab run open | 7 Dec 2026 | COM trial: activation, call, callback from a server thread, server exit; 25/25 tests both builds; service mode built, needs administrator run. ADR-0008 provisional |

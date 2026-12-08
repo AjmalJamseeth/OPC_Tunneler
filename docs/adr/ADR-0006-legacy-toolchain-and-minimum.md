@@ -12,7 +12,7 @@
 
 - Both builds and all tests pass on the build laptop (ADR-0005).
 - The legacy executables import no run-time DLL and declare sub-system 6.00 (tests `pe.*`).
-- The complete list of Windows functions the legacy trial program imports is in `tests/lab/wp-0.2/legacy-imports.txt` (122 functions from `KERNEL32`, `WS2_32`, `bcrypt`, `WINTRUST`). By the session's reading they all exist on Vista / Server 2008; the lab run on Server 2008 SP2 is the proof, not this reading.
+- The complete list of Windows functions the legacy trial program imports is in `tests/lab/wp-0.2/legacy-imports.txt` (129 functions from `KERNEL32`, `WS2_32`, `bcrypt`, `WINTRUST`; 122 before the thread-safety fix of 8 December 2026 added the seven slim-lock and condition-variable functions, all present since Vista / Server 2008). By the session's reading they all exist on Vista / Server 2008; the lab run on Server 2008 SP2 is the proof, not this reading.
 
 ## Why XP / 2003 is not reached, and what it would take
 
