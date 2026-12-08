@@ -685,3 +685,36 @@ TEST_CASE("peer.r05_stop_from_a_handler") {
     a.close();
     server.stop();
 }
+
+TEST_CASE("peer.r08_idle_connections_do_not_lock_out") {
+    // Review finding R-08: eight connections that never start TLS filled the
+    // handshake table, and the real peer's connection was the one refused.
+    Env env;
+    auto peer_id = identity("peer");
+    Server server;
+    CHECK(server.start(env, peer_id->fingerprint()));
+    std::vector<SOCKET> idle;
+    for (int i = 0; i < 10; ++i) {
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in a = {};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        a.sin_port = htons(server.link->listen_port());
+        if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0) {
+            idle.push_back(s);
+        } else {
+            closesocket(s);
+        }
+    }
+    CHECK(idle.size() == 10);
+    Sleep(300);  // all accepted and waiting for TLS
+    RawPeer a(peer_id);
+    CHECK(a.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    CHECK(a.handshake());
+    CHECK(spancom::test::wait_for([&] { return server.ups.load() == 1; }));
+    for (SOCKET s : idle) {
+        closesocket(s);
+    }
+    a.close();
+    server.stop();
+}

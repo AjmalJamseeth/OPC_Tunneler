@@ -63,6 +63,9 @@ public:
 
     // Compressed frames are refused until compression has been negotiated.
     void set_compression_allowed(bool allowed) { compression_allowed_ = allowed; }
+    // Changes the limits for the frames that follow. Call only between
+    // feed() calls, and only to raise limits that the buffered data met.
+    void set_limits(const Limits& limits) { limits_ = limits; }
 
     // Adds received bytes; complete messages are appended to *out. Returns
     // false at the first violation; error() names it, and the decoder stays

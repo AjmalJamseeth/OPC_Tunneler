@@ -75,6 +75,17 @@ namespace {
 
 const std::size_t kMaxPendingHandshakes = 8;
 
+// Limits for a stranger that may only enrol: ENROL is a few hundred bytes.
+codec::Limits enrol_limits(const codec::Limits& full) {
+    codec::Limits l = full;
+    const std::size_t small = 64u * 1024u;
+    l.max_frame_payload = l.max_frame_payload < small ? l.max_frame_payload : small;
+    l.max_message = l.max_message < small ? l.max_message : small;
+    l.max_reassembly = l.max_reassembly < small ? l.max_reassembly : small;
+    l.max_reassembly_channels = 1;
+    return l;
+}
+
 std::string bytes_to_hex(const std::string& bytes) {
     static const char digits[] = "0123456789abcdef";
     std::string s;
@@ -404,14 +415,30 @@ void Link::adopt(std::shared_ptr<transport::Connection> c, bool server) {
     };
     conn->tls = transport::TlsSession::create(server ? tls_server_ : tls_client_, c, check, h,
                                               tl);
+    std::shared_ptr<Conn> evicted;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stopped_ || (server && pending_.size() >= kMaxPendingHandshakes)) {
+        if (!stopped_ && server && pending_.size() >= kMaxPendingHandshakes) {
+            // The table is full: make room by dropping the oldest connection
+            // that has not finished TLS, rather than refusing the newcomer.
+            // Idle connections then cannot lock out the real peer, whose TLS
+            // completes in milliseconds (review finding R-08).
+            for (const auto& p : pending_) {
+                if (!p->established && !p->dead &&
+                    (!evicted || p->last_heard_ms < evicted->last_heard_ms)) {
+                    evicted = p;
+                }
+            }
+        }
+        if (stopped_ || (server && pending_.size() >= kMaxPendingHandshakes && !evicted)) {
             conn->dead = true;
         } else {
             pending_.insert(conn);
             conn->last_heard_ms = TimerService::now_ms();
         }
+    }
+    if (evicted) {
+        fail_conn(evicted, "dropped: the handshake table was full", std::string(), false, false);
     }
     if (conn->dead) {
         c->abort();
@@ -461,6 +488,10 @@ void Link::on_tls_established(const std::shared_ptr<Conn>& conn,
         }
     }
     if (conn->enrolling) {
+        // A stranger admitted only to enrol may send nothing but a small
+        // ENROL until it has enrolled: small limits until then (R-08). This
+        // runs before any of the connection's data is decoded.
+        conn->decoder.set_limits(enrol_limits(settings_.limits));
         return;
     }
     if (!token.empty()) {
@@ -579,6 +610,10 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
             std::lock_guard<std::mutex> lock(mutex_);
             conn->enrolling = false;
         }
+        // Enrolled: full limits. The importer sends nothing more before it
+        // has received ENROL_ACK, so no buffered frame was judged by the
+        // small limits.
+        conn->decoder.set_limits(settings_.limits);
         codec::EnrolAck ack;
         ack.code = 0;
         ack.text = "enrolled";
