@@ -3,6 +3,8 @@
 #include <initializer_list>
 #include <map>
 
+#include "core/net_address.h"
+
 namespace spancom {
 namespace config {
 
@@ -163,6 +165,38 @@ bool rule_fingerprint(Checker& ck, const std::string& path, const std::string& s
     return true;
 }
 
+// A dialing link needs a host name or IP address; a listening link may name
+// the local IP address to bind to (WP-1.2).
+bool rule_link_address(Checker& ck, const std::string& path, const Link& l) {
+    if (l.address.empty()) {
+        return true;  // "required when dialing" is a relation check
+    }
+    if (l.mode == LinkMode::listen) {
+        net::IpAddress a;
+        if (!net::parse_ip(l.address, &a)) {
+            return ck.fail_at(path, "a listening link binds to a local IP address; a host name "
+                                    "is not accepted here (leave it empty for all addresses)");
+        }
+        return true;
+    }
+    if (!net::is_valid_address(l.address)) {
+        return ck.fail_at(path, "must be an IP address or a host name");
+    }
+    return true;
+}
+
+// Every allow-list entry is an address or a range (SEC-004).
+bool rule_allow(Checker& ck, const std::string& path, const std::vector<std::string>& allow) {
+    for (std::size_t i = 0; i < allow.size(); ++i) {
+        net::IpRange r;
+        std::string reason;
+        if (!net::parse_range(allow[i], &r, &reason)) {
+            return ck.fail_at(index(path, i), reason);
+        }
+    }
+    return true;
+}
+
 bool rule_strings(Checker& ck, const std::string& path, const std::vector<std::string>& v,
                   std::size_t max_count, std::size_t lo, std::size_t hi) {
     if (!rule_count(ck, path, v.size(), max_count)) {
@@ -195,6 +229,8 @@ bool check_fields(Checker& ck, const Config& c) {
         if (!rule_link_name(ck, p + ".name", l.name) ||
             !rule_length(ck, p + ".address", l.address, 0, 255) ||
             !rule_fingerprint(ck, p + ".peer_fingerprint", l.peer_fingerprint) ||
+            !rule_link_address(ck, p + ".address", l) ||
+            !rule_allow(ck, p + ".allow", l.allow) ||
             !rule_strings(ck, p + ".allow", l.allow, kMaxAllow, 1, 255) ||
             !rule_range(ck, p + ".keepalive_ms", l.keepalive_ms, 250, 60000) ||
             !rule_range(ck, p + ".missed", l.missed, 2, 10) ||
@@ -635,7 +671,9 @@ bool read_config(Checker& ck, const json::Value& doc, Config* c) {
             const std::string p = index("links", i);
             if (!read_link(rd, links->elements()[i], p, &l) ||
                 !rule_link_name(ck, p + ".name", l.name) ||
-                !rule_fingerprint(ck, p + ".peer_fingerprint", l.peer_fingerprint)) {
+                !rule_fingerprint(ck, p + ".peer_fingerprint", l.peer_fingerprint) ||
+                !rule_link_address(ck, p + ".address", l) ||
+                !rule_allow(ck, p + ".allow", l.allow)) {
                 return false;
             }
             c->links.push_back(l);
@@ -682,6 +720,10 @@ json::Value strings_value(const std::vector<std::string>& v) {
 }
 
 }  // namespace
+
+std::uint16_t effective_port(const Link& link) {
+    return link.port == 0 ? kDefaultPort : link.port;
+}
 
 const char* role_name(Role role) {
     const int i = static_cast<int>(role);

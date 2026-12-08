@@ -10,6 +10,8 @@ add_library(spancom_core STATIC
   json.h
   log.cpp
   log.h
+  net_address.cpp
+  net_address.h
   text.cpp
   text.h
   unique_handle.cpp
@@ -18,6 +20,6 @@ add_library(spancom_core STATIC
   version.h
 )
 target_include_directories(spancom_core PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(spancom_core PRIVATE spancom_build_flags)
+target_link_libraries(spancom_core PUBLIC ws2_32 PRIVATE spancom_build_flags)
 target_compile_definitions(spancom_core PRIVATE
   SPANCOM_VERSION_STRING="${PROJECT_VERSION}")
