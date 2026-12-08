@@ -15,6 +15,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "codec/frame.h"
@@ -114,7 +115,10 @@ public:
 
     // Listen: opens the listening port. Dial: starts the first attempt.
     Error start();
-    // Closes everything. No callback starts after stop() has returned.
+    // Closes everything. No callback starts after stop() has returned. It may
+    // be called from inside a callback; it then waits for nothing. Called
+    // from elsewhere, it waits for a running timer callback and for the dial
+    // thread, which can take as long as a name lookup that is under way.
     void stop();
 
     // Sends one message while the link is up. Refused when down
@@ -186,7 +190,10 @@ private:
     TimerService::TimerId reconnect_timer_ = 0;
     TimerService::TimerId supervise_timer_ = 0;
     bool ever_up_ = false;
+    class CallbackLock;
     std::recursive_mutex callback_mutex_;  // one callback at a time; stop() may be called from one
+    int callback_depth_ = 0;                // guarded by callback_mutex_
+    std::atomic<std::thread::id> callback_owner_;  // the thread holding callback_mutex_
 };
 
 }  // namespace link

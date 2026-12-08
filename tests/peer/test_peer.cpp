@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -67,6 +68,8 @@ struct Server {
     std::vector<std::string> events;
 
     link::LinkSettings::TestHooks hooks;
+    std::uint32_t keepalive_ms = 0;  // 0: the default
+    std::function<void(const std::string& payload)> on_payload;
 
     bool start(Env& env, const std::string& peer_fp) {
         link::Mux::Handlers mh;
@@ -78,8 +81,13 @@ struct Server {
             events.push_back(up ? "up" : "down");
         };
         mh.on_message = [this](std::uint32_t, std::uint16_t, const std::string& payload) {
-            std::lock_guard<std::mutex> lock(event_mutex);
-            events.push_back("msg:" + payload.substr(0, 1));
+            {
+                std::lock_guard<std::mutex> lock(event_mutex);
+                events.push_back("msg:" + payload.substr(0, 1));
+            }
+            if (on_payload) {
+                on_payload(payload);
+            }
         };
         mux = link::Mux::create(env.timers, link::Mux::Settings(), mh);
         link::LinkSettings s;
@@ -88,6 +96,10 @@ struct Server {
         s.mode = spancom::config::LinkMode::listen;
         s.peer_check = transport::pin_fingerprint(peer_fp);
         s.handshake_timeout_ms = 3000;
+        if (keepalive_ms != 0) {
+            s.keepalive_ms = keepalive_ms;
+            s.missed = 3;
+        }
         s.test_hooks = hooks;
         link = link::Link::create(env.io, env.timers, id, s, mux->link_handlers());
         mux->attach(link, false);
@@ -620,5 +632,56 @@ TEST_CASE("peer.r03_old_loss_not_reported_after_new_up") {
     CHECK(server.link->status().state == LinkState::up);
     a.close();
     b.close();
+    server.stop();
+}
+
+TEST_CASE("peer.r05_stop_from_a_handler") {
+    // Review finding R-05: stop() is allowed from inside a handler, but it
+    // waited for the timer thread while holding the callback lock, and the
+    // timer thread was itself waiting for that lock to report the loss.
+    Env env;
+    auto peer_id = identity("peer");
+    Server server;
+    server.keepalive_ms = 250;  // the silent peer is declared lost after ~750 ms
+    std::atomic<bool> timer_reporting(false);
+    std::atomic<bool> stop_returned(false);
+    std::atomic<unsigned long long> stop_ms(0);
+    server.hooks.before_lost = [&] {
+        timer_reporting = true;  // on the timer thread, about to report the loss
+        Sleep(100);
+    };
+    server.on_payload = [&](const std::string& payload) {
+        if (payload != "S") {
+            return;
+        }
+        // Inside the handler (callback lock held): wait until the timer thread
+        // is blocked on that lock, then stop the link.
+        spancom::test::wait_for([&] { return timer_reporting.load(); }, 5000);
+        Sleep(300);
+        const unsigned long long t0 = GetTickCount64();
+        server.link->stop();
+        stop_ms = GetTickCount64() - t0;
+        stop_returned = true;
+    };
+    CHECK(server.start(env, peer_id->fingerprint()));
+    RawPeer a(peer_id);
+    CHECK(a.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    CHECK(a.handshake());
+    a.message(codec::msg::kDataChange, 1, "S");  // then silent: no keep-alives
+    const bool returned = spancom::test::wait_for([&] { return stop_returned.load(); }, 8000);
+    CHECK(timer_reporting.load());
+    CHECK(returned);
+    if (!returned) {
+        // Deadlocked threads cannot be joined: report and end the process.
+        std::puts("  stop() did not return: deadlock");
+        std::fflush(stdout);
+        std::_Exit(1);
+    }
+    char line[96];
+    std::snprintf(line, sizeof line, "    stop() from the handler returned after %llu ms",
+                  stop_ms.load());
+    std::puts(line);
+    CHECK(stop_ms.load() < 2000);
+    a.close();
     server.stop();
 }

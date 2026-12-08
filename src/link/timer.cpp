@@ -44,6 +44,27 @@ TimerService::TimerId TimerService::schedule(std::uint32_t delay_ms, std::functi
     return id;
 }
 
+bool TimerService::cancel_without_wait(TimerId id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return remove_locked(id);
+}
+
+bool TimerService::remove_locked(TimerId id) {
+    auto it = index_.find(id);
+    if (it == index_.end()) {
+        return false;
+    }
+    auto range = due_.equal_range(it->second);
+    for (auto d = range.first; d != range.second; ++d) {
+        if (d->second.id == id) {
+            due_.erase(d);
+            break;
+        }
+    }
+    index_.erase(it);
+    return true;
+}
+
 bool TimerService::cancel(TimerId id) {
     std::unique_lock<std::mutex> lock(mutex_);
     auto it = index_.find(id);

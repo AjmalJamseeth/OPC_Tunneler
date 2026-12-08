@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <sstream>
+#include <thread>
 
 #include "codec/messages.h"
 #include "codec/tunnel_errors.h"
@@ -19,6 +20,29 @@ namespace link {
 //   Conn::send_mutex              keeps frames and sequence numbers in order;
 //                                 held while queuing on the TLS session,
 //                                 which never waits.
+
+// Holds callback_mutex_ and records which thread holds it, so that stop()
+// can tell whether it runs inside a callback (review finding R-05).
+class Link::CallbackLock {
+public:
+    explicit CallbackLock(Link& link) : link_(link) {
+        link_.callback_mutex_.lock();
+        if (link_.callback_depth_++ == 0) {
+            link_.callback_owner_ = std::this_thread::get_id();
+        }
+    }
+    ~CallbackLock() {
+        if (--link_.callback_depth_ == 0) {
+            link_.callback_owner_ = std::thread::id();
+        }
+        link_.callback_mutex_.unlock();
+    }
+    CallbackLock(const CallbackLock&) = delete;
+    CallbackLock& operator=(const CallbackLock&) = delete;
+
+private:
+    Link& link_;
+};
 
 struct Link::Conn {
     bool server = false;
@@ -235,13 +259,27 @@ void Link::stop() {
         }
         status_.state = LinkState::closed;
     }
+    // Called from inside a callback, stop() must not wait for the timer
+    // thread or the dial thread: either may be waiting for the callback lock
+    // this thread holds (review finding R-05). Nothing is lost by not
+    // waiting: every late callback checks stopped_ under that lock first.
+    const bool inside_callback = callback_owner_.load() == std::this_thread::get_id();
     for (TimerService::TimerId id : timers) {
         if (id != 0) {
-            timers_.cancel(id);
+            if (inside_callback) {
+                timers_.cancel_without_wait(id);
+            } else {
+                timers_.cancel(id);
+            }
         }
     }
     if (listener) {
         listener->stop();
+    }
+    if (inside_callback && dialer) {
+        // Released on an I/O thread, which joins the dial thread there.
+        std::shared_ptr<transport::Dialer> last = std::move(dialer);
+        io_.post([last] {});
     }
     dialer.reset();  // joins the dial thread, outside every lock
     if (current && current->tls) {
@@ -253,13 +291,13 @@ void Link::stop() {
         }
     }
     // Wait for a callback that started before stop() (none starts after).
-    std::lock_guard<std::recursive_mutex> wait_for_callbacks(callback_mutex_);
+    CallbackLock wait_for_callbacks(*this);
 }
 
 void Link::set_state(LinkState s, const std::string& reason) {
     // The callback lock first, so the recorded state and the order of the
     // reports always agree (review finding R-03).
-    std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
+    CallbackLock cb(*this);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopped_) {
@@ -728,7 +766,7 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
     if (settings_.test_hooks.before_deliver) {
         settings_.test_hooks.before_deliver(m);
     }
-    std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
+    CallbackLock cb(*this);
     {
         // Checked again under the callback lock: a connection that failed or
         // was replaced meanwhile delivers nothing more (review finding R-03).
@@ -791,7 +829,7 @@ void Link::went_up(const std::shared_ptr<Conn>& conn) {
     // Report under the callback lock, and only if this connection is still
     // the live one: the handshake time-out may have failed it meanwhile, and
     // has then reported the loss itself (review finding R-03).
-    std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
+    CallbackLock cb(*this);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopped_ || conn->dead || current_ != conn) {
@@ -873,7 +911,7 @@ void Link::lost(const std::shared_ptr<Conn>& conn, const std::string& reason, bo
     // Decide and report under the callback lock, so that a connection coming
     // up meanwhile is reported either before (and then nothing is lost) or
     // after this (review finding R-03).
-    std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
+    CallbackLock cb(*this);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopped_) {
@@ -1084,7 +1122,7 @@ void Link::protocol_error(const std::string& check, const std::string& text) {
     {
         // During a delivery, the error concerns the connection whose message
         // is being delivered, not whichever is current by now (R-03).
-        std::lock_guard<std::recursive_mutex> cb(callback_mutex_);
+        CallbackLock cb(*this);
         conn = delivering_;
     }
     if (!conn) {
