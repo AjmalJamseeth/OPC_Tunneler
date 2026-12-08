@@ -49,3 +49,5 @@ Implemented in the fix package `fix/allow-list-empty-admits-nobody`:
   - `core.net_address`'s empty-list check was changed as the owner instructed, with a reference to the decision;
   - new tests: `transport.empty_allow_list_admits_nobody` and `link.empty_allow_list_shown_in_status`;
   - the test set-ups that listen now list the loopback addresses.
+
+Full run of the fix package (`build.cmd full`, 9 December 2026): `100% tests passed, 0 tests failed out of 227` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
