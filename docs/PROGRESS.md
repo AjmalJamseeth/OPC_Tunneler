@@ -6,7 +6,7 @@
 
 - **Working on:** WP-1.4 codec (frames, message set, VARIANT encoding, limits, tunnel error codes). Brief: `docs/wp/WP-1.4.md`. **Branch:** `wp/1.4-codec`.
   - [x] 1. Brief, ADR-0012 (encoding decisions), citation (`tests/citations/variant-types.md`), progress entry
-  - [ ] 2. Tests first, with stubs (they compile and fail)
+  - [x] 2. Tests first, with stubs (they compile and fail: 15 of 15 codec tests fail in both builds)
   - [ ] 3. Wire primitives and frames
   - [ ] 4. Values and COM conversion
   - [ ] 5. Link-level messages, tunnel errors, protocol description
