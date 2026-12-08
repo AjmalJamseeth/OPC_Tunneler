@@ -49,6 +49,15 @@ public:
     FaultRelay& operator=(const FaultRelay&) = delete;
 
     std::uint16_t port() const { return port_; }
+    // Breaks every connection now (both sides see the connection close).
+    // The sockets are shut down, not closed, so that their handles cannot be
+    // reused while a pump thread still uses them; they are closed at stop().
+    void reset() {
+        std::lock_guard<std::mutex> lock(m_);
+        for (SOCKET s : sockets_) {
+            shutdown(s, SD_BOTH);
+        }
+    }
     void cut() { cut_ = true; }
     void restore() { cut_ = false; }
     int connections() const { return connections_; }

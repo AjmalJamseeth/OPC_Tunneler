@@ -84,6 +84,10 @@ struct LinkStatus {
     std::uint16_t version = 0;
     std::uint64_t capabilities = 0;
     std::int64_t clock_offset_ms = 0;   // peer clock minus ours, at connection (REL-010)
+    bool compression = false;           // agreed for the current connection (NET-004)
+    std::uint64_t frames_sent = 0;
+    std::uint64_t compressed_frames_sent = 0;
+    std::uint64_t compressed_frames_received = 0;
 };
 
 class Link : public std::enable_shared_from_this<Link> {
@@ -113,6 +117,10 @@ public:
     LinkStatus status() const;
     // The listening port actually used (tests listen on port 0).
     std::uint16_t listen_port() const;
+
+    // The layer above found a protocol violation: the link closes with ERROR
+    // naming the check (Part 2, 5.5 "Robustness").
+    void protocol_error(const std::string& check, const std::string& text);
 
     // Closes the link if it is up with this peer (after a revoke). Later
     // attempts by the peer are refused by the authority.

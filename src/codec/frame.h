@@ -42,10 +42,12 @@ std::string encode_frame(const FrameHeader& header, const std::string& payload);
 
 // A whole message as frames of at most max_frame_payload bytes each, numbered
 // from *next_sequence (which is advanced). An empty payload gives one frame.
+// With compress set, each frame's payload is compressed when that makes it
+// smaller, and the frame is then flagged as compressed (NET-004).
 std::vector<std::string> encode_message(std::uint16_t type, std::uint32_t channel,
                                         const std::string& payload, std::uint32_t* next_sequence,
-                                        std::size_t max_frame_payload,
-                                        bool compressed = false);
+                                        std::size_t max_frame_payload, bool compress = false,
+                                        std::size_t* compressed_frames = nullptr);
 
 struct Message {
     std::uint16_t type = 0;
@@ -70,6 +72,8 @@ public:
     const CodecError& error() const { return error_; }
     // Bytes held: an incomplete frame plus messages being reassembled.
     std::size_t buffered() const;
+    // Frames received compressed so far.
+    std::size_t compressed_frames() const { return compressed_frames_; }
 
 private:
     bool fail(const char* check, const std::string& detail);
@@ -83,6 +87,7 @@ private:
     std::size_t total_offset_ = 0;     // stream offset, for error messages
     std::map<std::uint32_t, Message> partial_;  // per channel, more follows
     std::size_t partial_bytes_ = 0;
+    std::size_t compressed_frames_ = 0;
     CodecError error_;
 };
 

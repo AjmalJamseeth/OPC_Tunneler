@@ -1,6 +1,6 @@
 # WP-1.4 codec tests. Each TEST_CASE is registered separately with CTest.
 
-set(_sources test_wire_frame.cpp test_values.cpp test_messages.cpp)
+set(_sources test_wire_frame.cpp test_values.cpp test_messages.cpp test_compress.cpp)
 add_executable(spancom_codec_tests codec_main.cpp ${_sources})
 target_include_directories(spancom_codec_tests PRIVATE ../unit)
 target_link_libraries(spancom_codec_tests PRIVATE

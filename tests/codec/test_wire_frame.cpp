@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "codec/compress.h"
 #include "codec/frame.h"
 #include "codec/value.h"
 #include "codec/wire.h"
@@ -319,8 +320,16 @@ TEST_CASE("codec.tc112_frame_limits") {
         codec::FrameDecoder d2(l);
         d2.set_compression_allowed(true);
         out.clear();
-        CHECK_STR_EQ(feed_all(d2, frame(1, codec::kFlagCompressed, 0, 0, "x"), &out), "");
-        CHECK(out.size() == 1 && out[0].compressed);
+        // Since WP-1.7 a compressed payload must be real compressed data (the
+        // placeholder "x" of WP-1.4 is now malformed and refused, below).
+        CHECK_STR_EQ(feed_all(d2, frame(1, codec::kFlagCompressed, 0, 0, codec::compress("x")),
+                              &out),
+                     "");
+        CHECK(out.size() == 1 && out[0].compressed && out[0].payload == "x");
+        codec::FrameDecoder d3(l);
+        d3.set_compression_allowed(true);
+        CHECK_STR_EQ(feed_all(d3, frame(1, codec::kFlagCompressed, 0, 0, "x"), &out),
+                     "format.compressed_data");
     }
 }
 

@@ -93,6 +93,33 @@ const char* message_name(std::uint16_t type) {
 
 bool is_known_message(std::uint16_t type) { return message_name(type) != nullptr; }
 
+bool is_request(std::uint16_t type) {
+    switch (type) {
+    case msg::kOpen: case msg::kListServers: case msg::kGetStatus:
+    case msg::kAddGroup: case msg::kSetGroupState: case msg::kRemoveGroup:
+    case msg::kAddItems: case msg::kValidateItems: case msg::kRemoveItems:
+    case msg::kSetActive: case msg::kSetDatatype: case msg::kSetDeadband: case msg::kSetSampling:
+    case msg::kRead: case msg::kWrite: case msg::kBrowse: case msg::kGetProperties:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool is_response(std::uint16_t type) {
+    switch (type) {
+    case msg::kOpenAck: case msg::kServerList: case msg::kStatus:
+    case msg::kAddGroupResult: case msg::kSetGroupStateResult: case msg::kRemoveGroupResult:
+    case msg::kAddItemsResult: case msg::kValidateItemsResult: case msg::kRemoveItemsResult:
+    case msg::kSetActiveResult: case msg::kSetDatatypeResult: case msg::kSetDeadbandResult:
+    case msg::kSetSamplingResult: case msg::kReadResult: case msg::kWriteResult:
+    case msg::kBrowseResult: case msg::kProperties:
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::string encode(const Hello& m) {
     Writer w;
     w.u16(static_cast<std::uint16_t>(m.versions.size()));
