@@ -6,6 +6,7 @@
 //   spancom-tlstrial selftest [--expect pass|refused] [--tls 1.2|1.3]
 //                    [--raw-hello tls11|rsa-kx|ecdhe-cbc]
 //                    [--client-wrong-pin] [--client-no-cert]
+//   spancom-tlstrial stress [--pairs P] [--rounds N] [--tls 1.2|1.3]
 //   spancom-tlstrial server --port N [--tls 1.2|1.3]
 //   spancom-tlstrial client --host H --port N --pin FINGERPRINT [--tls 1.2|1.3]
 //   spancom-tlstrial verify-signature [FILE]   (default: this program)
@@ -29,12 +30,14 @@
 #include "mbedtls/version.h"
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
+#include "spancom_tls_threading.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -83,9 +86,19 @@ struct Options {
     std::string port;
     std::string pin;
     std::string file;
+    unsigned pairs = 4;    // stress: parallel connection pairs
+    unsigned rounds = 50;  // stress: handshakes per pair
 };
 
 // ---------------------------------------------------------------- helpers
+
+const char* threading_state() {
+#if defined(MBEDTLS_THREADING_C)
+    return "on (Windows slim reader/writer locks)";
+#else
+    return "OFF (crypto library not safe for use from several threads)";
+#endif
+}
 
 std::string mbed_error(int code) {
     char buf[32];
@@ -548,6 +561,7 @@ int mode_info() {
     std::printf("program: spancom-tlstrial (%s)\n", spancom::version::full().c_str());
     std::printf("os: %s\n", os_version().c_str());
     std::printf("tls library: %s\n", MBEDTLS_VERSION_STRING_FULL);
+    std::printf("threading: %s\n", threading_state());
     unsigned char r[32];
     const psa_status_t st = psa_generate_random(r, sizeof(r));
     std::printf("random source: %s\n", st == PSA_SUCCESS ? "ok" : "FAILED");
@@ -741,6 +755,92 @@ int mode_selftest(const Options& o) {
     return outcome == o.expect ? 0 : 1;
 }
 
+// One complete loop-back handshake with data echo between the two given
+// identities. Returns true on success; otherwise *why says what failed.
+bool one_handshake(const Options& o, Identity& server_id, Identity& client_id,
+                   std::string* why) {
+    Net listener;
+    std::string port;
+    if (!listen_loopback(listener, port, std::string())) {
+        *why = "listen failed";
+        return false;
+    }
+    Outcome server_r;
+    PinCheck server_pin;
+    server_pin.expected = client_id.fpr;
+    std::thread server([&]() {
+        Net conn;
+        const int ret = mbedtls_net_accept(&listener.ctx, &conn.ctx, nullptr, 0, nullptr);
+        if (ret != 0) {
+            server_r.error = ret;
+        } else {
+            serve_one(conn, o, server_id, server_r, server_pin);
+        }
+    });
+    Outcome client_r;
+    PinCheck client_pin;
+    client_pin.expected = server_id.fpr;
+    Net conn;
+    const int ret = mbedtls_net_connect(&conn.ctx, "127.0.0.1", port.c_str(), MBEDTLS_NET_PROTO_TCP);
+    if (ret == 0) {
+        run_client(conn, o, &client_id, client_id, client_r, client_pin);
+        mbedtls_net_close(&conn.ctx);
+    } else {
+        client_r.error = ret;
+    }
+    server.join();
+    const bool ok = client_r.handshake_ok && server_r.handshake_ok && client_r.data_ok &&
+                    server_r.data_ok && suite_permitted(client_r.suite.c_str());
+    if (!ok) {
+        *why = "client " + mbed_error(client_r.error) + ", server " + mbed_error(server_r.error);
+    }
+    return ok;
+}
+
+// Several handshakes at the same time, repeatedly: the crypto library must be
+// safe when connections on different threads use it together (the product
+// runs one protocol thread per link).
+int mode_stress(const Options& o) {
+    Identity server_id;
+    Identity client_id;
+    if (!make_identity("trial-server", server_id) || !make_identity("trial-client", client_id)) {
+        std::printf("RESULT: FAIL (identity)\n");
+        return 1;
+    }
+    std::printf("threading: %s\n", threading_state());
+    std::printf("%u parallel pairs x %u handshakes\n", o.pairs, o.rounds);
+    std::atomic<unsigned> failures(0);
+    std::atomic<unsigned> done(0);
+    std::mutex first_mutex;
+    std::string first_failure;
+    std::vector<std::thread> pairs;
+    for (unsigned p = 0; p < o.pairs; ++p) {
+        pairs.push_back(std::thread([&]() {
+            for (unsigned r = 0; r < o.rounds; ++r) {
+                std::string why;
+                if (!one_handshake(o, server_id, client_id, &why)) {
+                    ++failures;
+                    std::lock_guard<std::mutex> lock(first_mutex);
+                    if (first_failure.empty()) {
+                        first_failure = why;
+                    }
+                }
+                ++done;
+            }
+        }));
+    }
+    for (std::thread& t : pairs) {
+        t.join();
+    }
+    std::printf("handshakes: %u, failed: %u\n", done.load(), failures.load());
+    if (!first_failure.empty()) {
+        std::printf("first failure: %s\n", first_failure.c_str());
+    }
+    const bool ok = failures == 0 && done == o.pairs * o.rounds;
+    std::printf("RESULT: %s\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 int mode_server(const Options& o) {
     if (o.port.empty()) {
         std::printf("server needs --port\n");
@@ -832,6 +932,10 @@ bool parse(int argc, char** argv, Options& o) {
             o.port = argv[++i];
         } else if (a == "--pin" && has_value) {
             o.pin = argv[++i];
+        } else if (a == "--pairs" && has_value) {
+            o.pairs = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
+        } else if (a == "--rounds" && has_value) {
+            o.rounds = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
         } else if (a == "--client-wrong-pin") {
             o.client_wrong_pin = true;
         } else if (a == "--client-no-cert") {
@@ -843,6 +947,10 @@ bool parse(int argc, char** argv, Options& o) {
     }
     if (!o.tls.empty() && o.tls != "1.2" && o.tls != "1.3") {
         std::printf("--tls must be 1.2 or 1.3\n");
+        return false;
+    }
+    if (o.pairs < 1 || o.pairs > 16 || o.rounds < 1 || o.rounds > 10000) {
+        std::printf("--pairs must be 1 to 16 and --rounds 1 to 10000\n");
         return false;
     }
     if (o.expect != "pass" && o.expect != "refused") {
@@ -859,6 +967,7 @@ void usage() {
         "  spancom-tlstrial selftest [--expect pass|refused] [--tls 1.2|1.3]\n"
         "                   [--raw-hello tls11|rsa-kx|ecdhe-cbc]\n"
         "                   [--client-wrong-pin] [--client-no-cert]\n"
+        "  spancom-tlstrial stress [--pairs P] [--rounds N] [--tls 1.2|1.3]\n"
         "  spancom-tlstrial server --port N [--tls 1.2|1.3]\n"
         "  spancom-tlstrial client --host H --port N --pin FINGERPRINT [--tls 1.2|1.3]\n"
         "  spancom-tlstrial verify-signature [FILE]\n");
@@ -885,12 +994,13 @@ int main(int argc, char** argv) {
         return 2;
     }
     // A server waits for a person to start the client; allow ten minutes.
-    start_watchdog(o.mode == "server" ? 600u : 90u);
+    start_watchdog(o.mode == "server" ? 600u : (o.mode == "stress" ? 300u : 90u));
     WSADATA wsa;
     if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         std::printf("WSAStartup failed\nRESULT: FAIL\n");
         return 1;
     }
+    spancom_tls_threading_init();  // before any other Mbed TLS call
     if (psa_crypto_init() != PSA_SUCCESS) {
         std::printf("psa_crypto_init failed (random source?)\nRESULT: FAIL\n");
         return 1;
@@ -900,6 +1010,8 @@ int main(int argc, char** argv) {
         rc = mode_info();
     } else if (o.mode == "selftest") {
         rc = mode_selftest(o);
+    } else if (o.mode == "stress") {
+        rc = mode_stress(o);
     } else if (o.mode == "server") {
         rc = mode_server(o);
     } else if (o.mode == "client") {
@@ -910,6 +1022,7 @@ int main(int argc, char** argv) {
         usage();
     }
     mbedtls_psa_crypto_free();
+    spancom_tls_threading_free();
     ::WSACleanup();
     return rc;
 }
