@@ -343,6 +343,21 @@ bool check_relations(Checker& ck, const Config& c) {
 
 // ---- Reading the JSON document.
 
+// A key that tries to switch encryption off or weaken it (TC-201). Such a
+// key gets a reason of its own, not just "unknown key".
+bool looks_like_encryption_switch(const std::string& key) {
+    std::string k;
+    for (char c : key) {
+        k += (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+    for (const char* word : {"encrypt", "tls", "ssl", "plain", "insecure", "cipher", "crypt"}) {
+        if (k.find(word) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 class Reader {
 public:
     explicit Reader(Checker& ck) : ck_(ck) {}
@@ -360,6 +375,11 @@ public:
                 known = known || m.first == k;
             }
             if (!known) {
+                if (looks_like_encryption_switch(m.first)) {
+                    return fail(m.second, join(path, m.first),
+                                "encryption cannot be switched off (SEC-001): every link uses "
+                                "TLS 1.2 or later, and there is no setting for it");
+                }
                 return fail(m.second, join(path, m.first), "unknown key");
             }
         }

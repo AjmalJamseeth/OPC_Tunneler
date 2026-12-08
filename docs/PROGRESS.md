@@ -7,7 +7,7 @@
 - **Working on:** WP-1.3 TLS on the transport, cipher policy, node identity, secrets at rest. Brief: `docs/wp/WP-1.3.md`. **Branch:** `wp/1.3-tls`.
   - [x] 1. Brief and progress entry
   - [x] 2. Tests first, with stubs (they compile and fail: 19 new tests fail; all earlier tests still pass)
-  - [ ] 3. Crypto start-up, secret store, node identity
+  - [x] 3. Crypto start-up, secret store, node identity; configuration refuses encryption switches (65 of 65 unit and security tests pass, both builds; TC-207: a standard user gets "access denied" on the key file)
   - [ ] 4. TLS session
   - [ ] 5. Full run, merge, progress
 - **Finished:** WP-0.1, WP-0.3; desk parts of WP-0.2 and WP-0.5; WP-0.6 note; WP-1.1 (core library); WP-1.2 (transport: sockets, listener and dialer, default port 4855, allow-list). Fix to the TLS library (thread safety, ADR-0005 addendum).

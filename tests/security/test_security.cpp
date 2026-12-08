@@ -109,7 +109,11 @@ TEST_CASE("security.tc207_key_file_denied_to_standard_user") {
     const std::wstring path = dir.path() + L"\\node.key";
     // As installed: readable by the service account (here LocalSystem),
     // SYSTEM and Administrators only.
-    CHECK(sec::write_secret_file(path, "private key", sec::kSidLocalSystem).ok());
+    const spancom::Error written = sec::write_secret_file(path, "private key", sec::kSidLocalSystem);
+    if (!written.ok()) {
+        std::printf("    write: %s\n", written.to_string().c_str());
+    }
+    CHECK(written.ok());
     auto acl = sec::file_access_list(path);
     CHECK(acl.ok());
     std::printf("    access list: %s\n", acl.ok() ? acl.value().c_str() : "?");
