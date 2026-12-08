@@ -493,3 +493,73 @@ TEST_CASE("link.replacement_connection") {
     peer_b.link->stop();
     listener.link->stop();
 }
+
+TEST_CASE("link.r12_refused_by_peer_waits_the_maximum_delay") {
+    // Review finding R-12: when the peer refused this node's certificate, the
+    // dialer saw "fatal alert" or "record failed authentication" and retried
+    // from the first delay. Part 2, 6.6: authentication failures are never
+    // retried faster than the maximum delay.
+    Env env;
+    Node listener("listener");
+    Node dialer("dialer");
+    Node stranger("stranger");  // the listener expects this one, not the dialer
+    link::LinkSettings ls = base_settings("listener", spancom::config::LinkMode::listen);
+    ls.port = 0;
+    ls.peer_check = transport::pin_fingerprint(stranger.id->fingerprint());
+    listener.link = link::Link::create(env.io, env.timers, listener.id, ls, listener.handlers());
+    CHECK(listener.link->start().ok());
+    link::LinkSettings ds = base_settings("dialer", spancom::config::LinkMode::dial);
+    ds.address = "127.0.0.1";
+    ds.port = listener.link->listen_port();
+    ds.peer_check = transport::pin_fingerprint(listener.id->fingerprint());
+    ds.reconnect_first_ms = 200;
+    ds.reconnect_max_ms = 4000;
+    dialer.link = link::Link::create(env.io, env.timers, dialer.id, ds, dialer.handlers());
+    CHECK(dialer.link->start().ok());
+    CHECK(wait_for([&] { return dialer.down_count() >= 1; }));
+    std::printf("    dialer: %s\n", dialer.down_reason().c_str());
+    Sleep(3000);  // first-delay retries would have made several attempts by now
+    std::printf("    attempts within 3 s after the first refusal: %d\n", dialer.down_count() - 1);
+    CHECK(dialer.down_count() == 1);
+    dialer.link->stop();
+    listener.link->stop();
+}
+
+TEST_CASE("link.r13_allow_list_refusal_is_reported") {
+    // Review finding R-13 (TC-104 "one audit record"): an address refused by
+    // the allow-list reached an empty handler in the link.
+    Env env;
+    Node listener("listener");
+    link::LinkSettings ls = base_settings("listener", spancom::config::LinkMode::listen);
+    ls.port = 0;
+    std::string why;
+    CHECK(spancom::net::AllowList::parse(std::vector<std::string>(1, "10.0.0.0/8"), &ls.allow,
+                                         &why));
+    std::mutex m;
+    std::vector<std::string> refused;
+    link::Link::Handlers h = listener.handlers();
+    h.on_refused = [&](const std::string& remote, const std::string& reason) {
+        std::lock_guard<std::mutex> lock(m);
+        refused.push_back(remote + ": " + reason);
+    };
+    listener.link = link::Link::create(env.io, env.timers, listener.id, ls, h);
+    CHECK(listener.link->start().ok());
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(listener.link->listen_port());
+    connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    CHECK(wait_for([&] {
+        std::lock_guard<std::mutex> lock(m);
+        return refused.size() == 1;
+    }));
+    {
+        std::lock_guard<std::mutex> lock(m);
+        if (!refused.empty()) {
+            std::printf("    refused: %s\n", refused[0].c_str());
+        }
+    }
+    closesocket(s);
+    listener.link->stop();
+}

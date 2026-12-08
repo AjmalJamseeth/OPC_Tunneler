@@ -34,12 +34,16 @@ public:
     // unless cancel() is called from that callback. Returns true when the
     // timer was still pending.
     bool cancel(TimerId id);
+    // As cancel(), but never waits: a callback running at that moment may
+    // still finish after this returns.
+    bool cancel_without_wait(TimerId id);
 
     // Milliseconds of a steady clock, for measuring.
     static std::uint64_t now_ms();
 
 private:
     void run();
+    bool remove_locked(TimerId id);
 
     typedef std::chrono::steady_clock Clock;
     struct Entry {

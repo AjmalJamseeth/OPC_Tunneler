@@ -71,7 +71,7 @@ An array is encoded as:
 - for each dimension, u32 element count and i32 lower bound;
 - then the elements, in safe-array memory order. Fixed-size elements form one block; strings and decimals follow one after another; VT_VARIANT elements are values. Nesting is limited to 4 levels.
 
-The total number of elements may not exceed 4 000 000.
+The total number of elements may not exceed 4 000 000. In addition, the memory that the decoded values of one message would take may not exceed 64 MiB (check `limit.memory`); a receiver counts it before allocating.
 
 The element type is any fixed-size type above, VT_BSTR, VT_DECIMAL or VT_VARIANT. Interface pointers, records and by-reference values are not carried; the tunnel reports TUNNEL_E_TYPE_NOT_SUPPORTED instead. The type facts are cited in `tests/citations/variant-types.md`.
 
@@ -136,7 +136,7 @@ Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved
    - Otherwise it answers with HELLO_ACK: the adopted version and the agreed capabilities.
 3. The link is up when the peer's HELLO_ACK names the same version. A second HELLO, or a HELLO_ACK out of order, is a protocol error (`state.duplicate`, `state.unexpected`). So is any message on another channel before the link is up.
 4. **Keep-alive:**
-   - each side sends KEEPALIVE every interval (default 2 s, range 250 ms to 60 s). It may send up to a tenth of the interval early, never late;
+   - each side sends KEEPALIVE every interval (default 2 s, range 250 ms to 60 s). It may send up to one supervision tick early (a fifth of the interval, at most 100 ms), never late;
    - the receiver answers with KEEPALIVE_ACK carrying the token unchanged. The token is the sender's clock (timestamp), so the sender gets the round-trip time.
 5. **Loss detection:** any bytes received count as a sign of life. When nothing has arrived for interval × missed (default 3, range 2 to 10; at least 750 ms in total), the link is down.
 6. **Errors:** a frame that breaks a rule closes the link with ERROR, whose check names the rule (section 2, and the field checks of section 6). ERROR and CLOSE from the peer end the link with the peer's reason.
@@ -161,7 +161,7 @@ Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved
    - The requester completes each request exactly once: with the response, with TUNNEL_E_TIMEOUT, with TUNNEL_E_LINK_DOWN (never sent) or with TUNNEL_E_INTERRUPTED (sent, no answer before the link broke; ADR-0014). Nothing is retransmitted.
    - A response for an id that was never sent is a protocol error (`state.unknown_request`). A response that arrives after its time-out is ignored.
 3. **Credit:** each side allows the other 256 KiB per channel at the start of a connection.
-   - A sender may send a message when its remaining credit covers it, or when its full window is unused and the message alone is larger than the window.
+   - A sender may send a message when its remaining credit covers it, or when less than a quarter of the window is outstanding (sent but not yet granted back). Both sides use the same window size; it is not negotiated.
    - The receiver grants more with CREDIT on that channel as its application consumes, in steps of at least a quarter of the window, at most 16 MiB per message.
    - Sending beyond the credit is a protocol error (`credit.exceeded`).
 4. **Merge rule:** while a message waits for credit, a newer message with the same merge key replaces it, so only the latest value per item is sent (Part 2, 5.5). Messages without a key are never dropped. When the queue is full (1 MiB per channel, 16 MiB per link), they are refused locally with TUNNEL_E_BUSY.

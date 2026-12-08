@@ -18,6 +18,7 @@ namespace {
 
 const std::size_t kMaxTimedOutRemembered = 10000;
 const std::uint32_t kMaxCreditGrant = 16u * 1024u * 1024u;
+const std::size_t kRequestIdBytes = 4;  // the u32 in front of every request
 
 std::string with_request_id(std::uint32_t id, const std::string& body) {
     codec::Writer w;
@@ -85,6 +86,47 @@ std::uint32_t Mux::open_channel() {
     return id;
 }
 
+// The credit rule, the same on both sides: a message may go when the credit
+// covers it, or when less than a quarter of the window is outstanding. The
+// second part closes the gap of review finding R-01: the receiver grants
+// credit back in quarters, so with less than a quarter outstanding no CREDIT
+// would ever come, and a message larger than the remaining credit would wait
+// for ever. The receiver holds at most a quarter window plus one message.
+bool Mux::credit_allows(std::int64_t credit, std::int64_t size) const {
+    const std::int64_t window = static_cast<std::int64_t>(settings_.initial_credit);
+    return size <= credit || window - credit < window / 4;
+}
+
+// Whether the peer may use channel id; nullptr when it may. A channel of the
+// peer's own parity is opened by its first use, up to max_channels; one of
+// this side's parity must have been used by this side first (review finding
+// R-11).
+const char* Mux::peer_channel_check_locked(std::uint32_t id) const {
+    if (channels_.count(id) != 0) {
+        return nullptr;
+    }
+    const bool odd = (id % 2) == 1;
+    const bool ours = odd == dialing_side_;
+    if (ours) {
+        return "state.unknown_channel";
+    }
+    if (channels_.size() >= settings_.max_channels) {
+        return "limit.channels";
+    }
+    return nullptr;
+}
+
+void Mux::peer_violation(const char* check, const std::string& text) {
+    std::shared_ptr<Link> link;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        link = link_;
+    }
+    if (link) {
+        link->protocol_error(check, text);
+    }
+}
+
 Mux::Channel& Mux::channel_locked(std::uint32_t id) {
     auto it = channels_.find(id);
     if (it == channels_.end()) {
@@ -98,6 +140,12 @@ Mux::Channel& Mux::channel_locked(std::uint32_t id) {
 
 Error Mux::send(std::uint32_t channel, std::uint16_t type, const std::string& payload,
                 std::uint64_t merge_key) {
+    if (payload.size() > settings_.max_message) {
+        // The peer would close the link for it (review finding R-06).
+        return Error(ErrorCode::too_large, "TUNNEL_E_TOO_LARGE: " +
+                                               std::to_string(payload.size()) +
+                                               " bytes, more than the maximum message");
+    }
     std::lock_guard<std::mutex> send_lock(send_mutex_);
     std::shared_ptr<Link> link;
     {
@@ -120,13 +168,12 @@ Error Mux::send(std::uint32_t channel, std::uint16_t type, const std::string& pa
             }
         }
         const std::int64_t size = static_cast<std::int64_t>(payload.size());
-        const bool can_send_now =
-            c.queue.empty() &&
-            (size <= c.send_credit || c.send_credit == static_cast<std::int64_t>(
-                                                           settings_.initial_credit));
+        const bool can_send_now = c.queue.empty() && credit_allows(c.send_credit, size);
         if (!can_send_now) {
-            if (merge_key == 0 && (c.queued + payload.size() > settings_.channel_queue_limit ||
-                                   queued_total_ + payload.size() > settings_.total_queue_limit)) {
+            // Keyed messages count too: one key per item would otherwise make
+            // the queue unbounded (review finding R-11).
+            if (c.queued + payload.size() > settings_.channel_queue_limit ||
+                queued_total_ + payload.size() > settings_.total_queue_limit) {
                 return Error(ErrorCode::too_large,
                              "TUNNEL_E_BUSY: the channel's queue is full (" +
                                  std::to_string(c.queued) + " bytes waiting)");
@@ -172,7 +219,9 @@ void Mux::request(std::uint32_t channel, std::uint16_t type, const std::string& 
     std::uint32_t refused = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!up_ || !link_) {
+        if (body.size() + kRequestIdBytes > settings_.max_message) {
+            refused = codec::TUNNEL_E_TOO_LARGE;  // the peer would close the link (R-06)
+        } else if (!up_ || !link_) {
             refused = codec::TUNNEL_E_LINK_DOWN;
         } else if (pending_.size() >= settings_.max_outstanding) {
             refused = codec::TUNNEL_E_BUSY;
@@ -215,9 +264,7 @@ void Mux::request(std::uint32_t channel, std::uint16_t type, const std::string& 
             } else {
                 Channel& c = channel_locked(channel);
                 const std::int64_t size = static_cast<std::int64_t>(payload.size());
-                if (c.queue.empty() &&
-                    (size <= c.send_credit ||
-                     c.send_credit == static_cast<std::int64_t>(settings_.initial_credit))) {
+                if (c.queue.empty() && credit_allows(c.send_credit, size)) {
                     c.send_credit -= size;
                     it->second.sent = true;  // from here the outcome may be unknown
                     send_now = true;
@@ -238,7 +285,32 @@ void Mux::request(std::uint32_t channel, std::uint16_t type, const std::string& 
             }
         }
         if (send_now) {
-            link->send(type, channel, payload);  // a failure shows as link loss
+            const Error e = link->send(type, channel, payload);
+            if (e.code() == ErrorCode::too_large) {
+                // The connection's own queue is full: keep the request, not
+                // yet sent, and try again (review finding R-06). Other
+                // failures show as link loss.
+                std::lock_guard<std::mutex> lock(mutex_);
+                auto it = pending_.find(id);
+                if (it != pending_.end()) {
+                    it->second.sent = false;
+                    Channel& c = channel_locked(channel);
+                    c.send_credit += static_cast<std::int64_t>(payload.size());
+                    Queued q;
+                    q.type = type;
+                    q.payload = payload;
+                    q.request_id = id;
+                    c.queue.push_front(std::move(q));
+                    c.queued += payload.size();
+                    queued_total_ += payload.size();
+                    std::weak_ptr<Mux> again = shared_from_this();
+                    timers_.schedule(10, [again, channel]() {
+                        if (auto self = again.lock()) {
+                            self->pump(channel);
+                        }
+                    });
+                }
+            }
             return;
         }
     }
@@ -272,8 +344,7 @@ void Mux::pump(std::uint32_t channel) {
                 return;
             }
             const std::int64_t size = static_cast<std::int64_t>(c.queue.front().payload.size());
-            if (size > c.send_credit &&
-                c.send_credit != static_cast<std::int64_t>(settings_.initial_credit)) {
+            if (!credit_allows(c.send_credit, size)) {
                 return;  // wait for credit
             }
             q = std::move(c.queue.front());
@@ -350,23 +421,40 @@ void Mux::on_link_message(const codec::Message& m) {
             }
             return;
         }
+        const char* refused = nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            channel_locked(m.channel).send_credit += cr.bytes;
+            refused = peer_channel_check_locked(m.channel);
+            if (refused == nullptr) {
+                channel_locked(m.channel).send_credit += cr.bytes;
+            }
+        }
+        if (refused != nullptr) {
+            peer_violation(refused, "CREDIT on channel " + std::to_string(m.channel));
+            return;
         }
         pump(m.channel);
         return;
     }
     bool hold = false;
     bool violation = false;
+    const char* refused = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        refused = peer_channel_check_locked(m.channel);
+    }
+    if (refused != nullptr) {
+        peer_violation(refused, "a message on channel " + std::to_string(m.channel));
+        return;
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         Channel& c = channel_locked(m.channel);
         const std::int64_t size = static_cast<std::int64_t>(m.payload.size());
-        // The peer may send when it has credit for the message, or when its
-        // window is full and the message alone is larger than the window.
-        if (size > c.receive_allowance &&
-            c.receive_allowance != static_cast<std::int64_t>(settings_.initial_credit)) {
+        // The peer follows the same rule (credit_allows); the receiver's
+        // allowance is never below the sender's credit, so a conforming peer
+        // always passes.
+        if (!credit_allows(c.receive_allowance, size)) {
             violation = true;
         } else {
             c.receive_allowance -= size;
@@ -409,6 +497,19 @@ void Mux::deliver(const codec::Message& m) {
             if (link) {
                 link->protocol_error("format.truncated", "a response without a request id");
             }
+            return;
+        }
+        bool wrong_channel = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = pending_.find(id);
+            wrong_channel = it != pending_.end() && it->second.channel != m.channel;
+        }
+        if (wrong_channel) {
+            // A response belongs on its request's channel (review R-11).
+            peer_violation("state.wrong_channel",
+                           "the response for request " + std::to_string(id) +
+                               " arrived on channel " + std::to_string(m.channel));
             return;
         }
         if (complete(id, 0, body)) {
@@ -476,8 +577,28 @@ void Mux::consumed(std::uint32_t channel, std::size_t bytes) {
     if (grant != 0 && link) {
         codec::Credit cr;
         cr.bytes = grant;
-        std::lock_guard<std::mutex> send_lock(send_mutex_);
-        link->send(codec::msg::kCredit, channel, codec::encode(cr));
+        Error e;
+        {
+            std::lock_guard<std::mutex> send_lock(send_mutex_);
+            e = link->send(codec::msg::kCredit, channel, codec::encode(cr));
+        }
+        if (e.code() == ErrorCode::too_large) {
+            // The connection's queue is full: take the grant back and try
+            // again shortly; a lost CREDIT would stall the peer (R-06).
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                Channel& c = channel_locked(channel);
+                c.received_unacked += grant;
+                c.receive_allowance -= grant;
+                --stats_.credit_sent;
+            }
+            std::weak_ptr<Mux> weak = shared_from_this();
+            timers_.schedule(10, [weak, channel]() {
+                if (auto self = weak.lock()) {
+                    self->consumed(channel, 0);
+                }
+            });
+        }
     }
 }
 

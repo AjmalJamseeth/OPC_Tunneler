@@ -541,3 +541,102 @@ TEST_CASE("mux.tc113_compression") {
         p.stop();
     }
 }
+
+TEST_CASE("mux.r01_credit_gap_does_not_stall") {
+    // Review finding R-01: less than a quarter window consumed but not yet
+    // granted, followed by a message larger than the remaining credit, used
+    // to stall the channel for good.
+    Env env;
+    Pair p;
+    CHECK(p.start(env, false));
+    CHECK(p.up());
+    const std::uint32_t ch = p.client.mux->open_channel();
+    CHECK(p.client.mux->send(ch, codec::msg::kDataChange, std::string(60 * 1024, 'a')).ok());
+    CHECK(wait_for([&] { return p.server.message_count() == 1; }));
+    CHECK(p.client.mux->send(ch, codec::msg::kDataChange, std::string(200 * 1024, 'b')).ok());
+    CHECK(wait_for([&] { return p.server.message_count() == 2; }, 2000));
+    const std::uint32_t ch2 = p.client.mux->open_channel();
+    CHECK(p.client.mux->send(ch2, codec::msg::kDataChange, std::string(10, 'c')).ok());
+    CHECK(wait_for([&] { return p.server.message_count() == 3; }));
+    CHECK(p.client.mux->send(ch2, codec::msg::kDataChange, std::string(300 * 1024, 'd')).ok());
+    CHECK(wait_for([&] { return p.server.message_count() == 4; }, 2000));
+    CHECK(p.client.mux->queued_total() == 0);
+    p.stop();
+}
+
+TEST_CASE("mux.r06_large_requests") {
+    // Review finding R-06: a request between 8 and 16 MiB could never be sent
+    // (the connection queue held 8 MiB) and was dropped silently, ending as a
+    // time-out; a request above the 16 MiB maximum was sent anyway and the
+    // peer closed the link.
+    Env env;
+    Pair p;
+    CHECK(p.start(env, false));
+    CHECK(p.up());
+    std::atomic<std::size_t> got_size(0);
+    p.server.request_handler = [&](std::uint32_t ch, std::uint16_t, std::uint32_t rid,
+                                   const std::string& body) {
+        got_size = body.size();
+        p.server.mux->respond(ch, codec::msg::kWriteResult, rid, u64_body(1));
+    };
+    const std::uint32_t ch = p.client.mux->open_channel();
+    std::atomic<int> done(0);
+    std::atomic<std::uint32_t> result(1);
+    const std::size_t nine_mib = 9u * 1024u * 1024u;
+    std::string noise(nine_mib, 'z');  // incompressible, so compression cannot hide it
+    std::mt19937 rng(1234);
+    for (char& ch_byte : noise) {
+        ch_byte = static_cast<char>(rng() & 0xFF);
+    }
+    p.client.mux->request(ch, codec::msg::kWrite, noise,
+                          [&](std::uint32_t r, const std::string&) {
+                              result = r;
+                              ++done;
+                          },
+                          10000);
+    CHECK(wait_for([&] { return done.load() == 1; }, 12000));
+    CHECK(result.load() == 0);
+    CHECK(got_size.load() == nine_mib);
+    // Above the maximum: refused at once, and the link stays up.
+    std::atomic<int> big_done(0);
+    std::atomic<std::uint32_t> big_result(0);
+    const unsigned long long t0 = GetTickCount64();
+    p.client.mux->request(ch, codec::msg::kWrite, std::string(17u * 1024u * 1024u, 'x'),
+                          [&](std::uint32_t r, const std::string&) {
+                              big_result = r;
+                              ++big_done;
+                          },
+                          10000);
+    CHECK(wait_for([&] { return big_done.load() == 1; }, 12000));
+    CHECK(big_result.load() == codec::TUNNEL_E_TOO_LARGE);
+    CHECK(GetTickCount64() - t0 < 1000);
+    CHECK(!p.client.mux->send(ch, codec::msg::kDataChange, std::string(17u * 1024u * 1024u, 'y'))
+               .ok());
+    Sleep(300);
+    CHECK(p.client.link->status().state == LinkState::up);
+    p.stop();
+}
+
+TEST_CASE("mux.r11_keyed_messages_count_against_queue_limits") {
+    // Review finding R-11: messages with a merge key were queued beyond the
+    // per-channel limit, so with one key per item the queue was unbounded.
+    Env env;
+    Pair p;
+    link::Mux::Settings ms;
+    ms.initial_credit = 16 * 1024;
+    ms.channel_queue_limit = 64 * 1024;
+    CHECK(p.start(env, false, true, true, ms));
+    CHECK(p.up());
+    const std::uint32_t ch = p.client.mux->open_channel();
+    p.server.mux->set_consuming(ch, false);  // nothing is granted back
+    int refused = 0;
+    for (std::uint64_t key = 1; key <= 400; ++key) {
+        if (!p.client.mux->send(ch, codec::msg::kDataChange, std::string(1024, 'k'), key).ok()) {
+            ++refused;
+        }
+    }
+    std::printf("    queued %zu bytes, refused %d of 400\n", p.client.mux->queued_total(), refused);
+    CHECK(p.client.mux->queued_total() <= ms.channel_queue_limit);
+    CHECK(refused > 0);
+    p.stop();
+}

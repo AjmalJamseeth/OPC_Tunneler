@@ -51,7 +51,12 @@ private:
 
 struct ConnectionLimits {
     std::size_t receive_buffer = 64u * 1024u;
-    std::size_t send_queue_bytes = 8u * 1024u * 1024u;
+    // Must hold one largest protocol message (16 MiB) with its framing, or
+    // such a message could never be sent (review finding R-06).
+    std::size_t send_queue_bytes = 24u * 1024u * 1024u;
+    // close() waits this long for the peer's own close, then aborts (review
+    // finding R-02: a peer that never closes must not hold the connection).
+    unsigned close_linger_ms = 2000;
 };
 
 class Connection : public std::enable_shared_from_this<Connection> {
@@ -76,6 +81,8 @@ public:
 
     // Queues bytes for sending. Refused with too_large when the queue would
     // exceed its limit, and with io_error after the connection has closed.
+    // Never calls a handler on the caller's thread, so it may be called with
+    // a lock held that the handlers also take.
     Error send(std::string bytes);
 
     // Bytes queued but not yet confirmed sent by Windows, and the limit.
@@ -86,7 +93,8 @@ public:
     // still delivered.
     void set_reading(bool reading);
 
-    // Sends what is queued, then closes. on_closed follows.
+    // Sends what is queued, then closes. on_closed follows. If the peer has
+    // not closed within close_linger_ms, the connection aborts.
     void close();
     // Closes at once with a reset; queued data is dropped. on_closed follows.
     void abort();
@@ -104,7 +112,7 @@ private:
 
     Connection(IoService& io, UniqueSocket socket, const ConnectionLimits& limits);
     void start_read();
-    void start_write(std::uintptr_t socket, std::string data);
+    void start_write(std::uintptr_t socket, std::string data, bool from_send);
     void on_read(std::uint32_t bytes, std::uint32_t error);
     void on_write(WriteOp* op, std::uint32_t bytes, std::uint32_t error);
     void finish(const Error& reason);
@@ -112,6 +120,7 @@ private:
     void cancel_if_finished();
     void deliver_closed_if_due();
     void shutdown_send_if_due_locked();
+    void arm_linger();
 
     // State, all guarded by mutex_. The socket is closed only when no
     // receive or send is pending, so its handle can never be reused while
@@ -149,6 +158,9 @@ struct ListenerConfig {
                                // port before this point
     net::AllowList allow;
     ConnectionLimits limits;
+    // Tests only; empty in the product. Returning true makes the start of an
+    // accept fail, as when the process is out of sockets (WP-1.9, R-09).
+    std::function<bool()> test_fail_accept;
 };
 
 class Listener : public std::enable_shared_from_this<Listener> {
@@ -159,7 +171,8 @@ public:
         // A connection refused by the allow-list, closed before any byte was
         // exchanged. remote is "address:port"; for the audit log (SEC-008).
         std::function<void(const std::string& remote, const std::string& reason)> on_refused;
-        // Accepting stopped because of an error (not after stop()).
+        // Accepting stopped: no accept could be started (not after stop()).
+        // Reported once; the listener is then of no further use.
         std::function<void(const Error& error)> on_error;
     };
 
@@ -176,7 +189,8 @@ private:
     friend struct AcceptOp;
     Listener(IoService& io, const ListenerConfig& config, Handlers handlers);
     Error open();
-    void post_accept();
+    bool post_accept();
+    void refill();
     void on_accept(AcceptOp* op, std::uint32_t error);
 
     IoService& io_;
@@ -187,6 +201,8 @@ private:
     int family_ = 0;
     std::uint16_t port_ = 0;
     std::atomic<bool> stopped_;
+    int accepts_ = 0;             // accepts outstanding; guarded by mutex_
+    bool error_reported_ = false;  // guarded by mutex_
     void* accept_ex_ = nullptr;        // AcceptEx function (not owned)
     void* get_addresses_ = nullptr;    // GetAcceptExSockaddrs function (not owned)
 };

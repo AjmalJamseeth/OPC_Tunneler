@@ -15,6 +15,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "codec/frame.h"
@@ -65,6 +66,14 @@ struct LinkSettings {
     std::shared_ptr<security::PeerAuthority> authority;
     // Importer: the token from the pairing file, sent once as ENROL.
     std::string enrol_token;
+    // Tests only; empty in the product. Called with no lock held, so a test
+    // can hold a thread at that point while it arranges a race (WP-1.9).
+    struct TestHooks {
+        std::function<void(const codec::Message& m)> before_deliver;  // to the layer above
+        std::function<void()> before_lost;  // before a lost connection is reported
+        std::function<bool()> fail_accept;  // true: the listener cannot start an accept
+    };
+    TestHooks test_hooks;
 };
 
 // Settings from the configuration of one link (Part 2, Appendix C).
@@ -92,12 +101,18 @@ struct LinkStatus {
 
 class Link : public std::enable_shared_from_this<Link> {
 public:
+    // Handlers run on the shared I/O and timer threads, under the link's
+    // callback lock, one at a time. They must not block (no COM call, disk
+    // write or wait): that would delay keep-alives on every link (ADR-0016).
     struct Handlers {
         // Every change of state, with the reason (empty when there is none).
         std::function<void(LinkState state, const std::string& reason)> on_state;
         // Messages for the layers above: data channels, and control messages
         // the link does not handle itself (CREDIT). Only while up.
         std::function<void(const codec::Message& message)> on_message;
+        // A connection refused by the allow-list before any byte was
+        // exchanged; remote is "address:port". For the audit log (TC-104).
+        std::function<void(const std::string& remote, const std::string& reason)> on_refused;
     };
 
     static std::shared_ptr<Link> create(transport::IoService& io, TimerService& timers,
@@ -107,7 +122,10 @@ public:
 
     // Listen: opens the listening port. Dial: starts the first attempt.
     Error start();
-    // Closes everything. No callback starts after stop() has returned.
+    // Closes everything. No callback starts after stop() has returned. It may
+    // be called from inside a callback; it then waits for nothing. Called
+    // from elsewhere, it waits for a running timer callback and for the dial
+    // thread, which can take as long as a name lookup that is under way.
     void stop();
 
     // Sends one message while the link is up. Refused when down
@@ -140,6 +158,9 @@ private:
     void dial();
     void on_dialed(std::uint64_t generation, Result<std::shared_ptr<transport::Connection>> r);
     void adopt(std::shared_ptr<transport::Connection> c, bool server);
+    Error open_listener();
+    void enrol_acknowledged(const std::shared_ptr<Conn>& conn);
+    void listener_failed(const Error& e);
     void on_tls_established(const std::shared_ptr<Conn>& conn, const transport::TlsInfo& info);
     void on_tls_data(const std::shared_ptr<Conn>& conn, const std::uint8_t* data, std::size_t n);
     void on_tls_closed(const std::shared_ptr<Conn>& conn, const Error& reason);
@@ -166,6 +187,7 @@ private:
     std::shared_ptr<transport::TlsContext> tls_server_;
 
     mutable std::mutex mutex_;
+    std::shared_ptr<Conn> delivering_;  // guarded by callback_mutex_: whose message is being delivered
     LinkStatus status_;
     bool started_ = false;
     std::atomic<bool> stopped_;
@@ -178,7 +200,10 @@ private:
     TimerService::TimerId reconnect_timer_ = 0;
     TimerService::TimerId supervise_timer_ = 0;
     bool ever_up_ = false;
+    class CallbackLock;
     std::recursive_mutex callback_mutex_;  // one callback at a time; stop() may be called from one
+    int callback_depth_ = 0;                // guarded by callback_mutex_
+    std::atomic<std::thread::id> callback_owner_;  // the thread holding callback_mutex_
 };
 
 }  // namespace link

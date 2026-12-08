@@ -556,3 +556,68 @@ TEST_CASE("codec.value_limits") {
     CHECK(codec::to_value(a, &out, l) == static_cast<HRESULT>(codec::TUNNEL_E_TOO_LARGE));
     VariantClear(&a);
 }
+
+TEST_CASE("codec.r07_value_memory_budget") {
+    // Review finding R-07: the fit check counted the wire size of each
+    // element (2 bytes per VARIANT, 4 per string), but each decoded element
+    // takes far more memory. A message of a few megabytes could demand
+    // hundreds. Decoding must stop at a memory budget, before allocating.
+    auto header = [](codec::Writer& w, std::uint16_t element, std::uint32_t count) {
+        w.u16(static_cast<std::uint16_t>(codec::kVtArray | element));
+        w.u8(1);       // one dimension
+        w.u32(count);  // elements
+        w.i32(0);      // lower bound
+    };
+    auto check_of = [](const codec::Writer& w) {
+        codec::Reader r(w.data().data(), w.size(), codec::Limits());
+        codec::Value v;
+        codec::decode_value(r, &v);
+        return r.error().check;
+    };
+    {   // 4 000 000 empty VARIANTs: 8 MB on the wire.
+        codec::Writer w;
+        header(w, codec::kVtVariant, 4000000);
+        for (std::uint32_t i = 0; i < 4000000; ++i) {
+            w.u16(codec::kVtEmpty);
+        }
+        CHECK_STR_EQ(check_of(w), "limit.memory");
+    }
+    {   // 3 000 000 empty strings: 12 MB on the wire.
+        codec::Writer w;
+        header(w, codec::kVtBstr, 3000000);
+        for (std::uint32_t i = 0; i < 3000000; ++i) {
+            w.string(std::wstring());
+        }
+        CHECK_STR_EQ(check_of(w), "limit.memory");
+    }
+    {   // Within the budget: 100 000 VARIANTs decode.
+        codec::Writer w;
+        header(w, codec::kVtVariant, 100000);
+        for (std::uint32_t i = 0; i < 100000; ++i) {
+            w.u16(codec::kVtEmpty);
+        }
+        CHECK_STR_EQ(check_of(w), "");
+    }
+}
+
+TEST_CASE("codec.r14_array_bounds_in_range") {
+    // Review finding R-14: a lower bound plus a count beyond the 32-bit
+    // signed range was accepted and passed on to SafeArrayCreate.
+    auto check_of = [](std::int32_t lower, std::uint32_t count) {
+        codec::Writer w;
+        w.u16(static_cast<std::uint16_t>(codec::kVtArray | codec::kVtUi1));
+        w.u8(1);
+        w.u32(count);
+        w.i32(lower);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            w.u8(0);
+        }
+        codec::Reader r(w.data().data(), w.size(), codec::Limits());
+        codec::Value v;
+        codec::decode_value(r, &v);
+        return r.error().check;
+    };
+    CHECK_STR_EQ(check_of(2147483647, 2), "format.array_bounds");
+    CHECK_STR_EQ(check_of(2147483646, 2), "");   // ends exactly at the top
+    CHECK_STR_EQ(check_of(-5, 3), "");
+}

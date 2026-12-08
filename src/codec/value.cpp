@@ -185,6 +185,15 @@ bool decode_value(Reader& r, Value* out, std::size_t depth) {
     for (std::uint8_t d = 0; d < dims; ++d) {
         ArrayBound b;
         if (!r.u32(&b.count) || !r.i32(&b.lower)) return false;
+        // Every index must be a 32-bit signed number, as COM requires
+        // (review finding R-14).
+        if (b.count > 0 &&
+            static_cast<std::int64_t>(b.lower) + static_cast<std::int64_t>(b.count) - 1 >
+                2147483647LL) {
+            return r.fail("format.array_bounds",
+                          "lower bound " + std::to_string(b.lower) + " with " +
+                              std::to_string(b.count) + " elements leaves the index range");
+        }
         count *= b.count;  // at most 2^32 per step: checked before it can overflow
         if (count > limits.max_array_elements) {
             return r.fail("limit.array_elements", "array of more than " +
@@ -205,6 +214,15 @@ bool decode_value(Reader& r, Value* out, std::size_t depth) {
         return r.fail("format.truncated", std::to_string(n) + " elements cannot fit in " +
                                               std::to_string(r.remaining()) + " bytes");
     }
+    // The memory the elements take once decoded, charged before allocating
+    // (review finding R-07). String contents are charged as they are read.
+    const std::size_t memory_each = fixed > 0                ? fixed
+                                    : element == kVtBstr    ? sizeof(std::wstring) + 1
+                                    : element == kVtDecimal ? sizeof(Decimal)
+                                                            : sizeof(Value);
+    if (!r.charge(sizeof(ArrayData) + n * memory_each, "an array")) {
+        return false;
+    }
     if (fixed > 0) {
         a->fixed.resize(n * fixed);
         if (!r.raw(a->fixed.data(), a->fixed.size())) return false;
@@ -214,6 +232,7 @@ bool decode_value(Reader& r, Value* out, std::size_t depth) {
         for (std::size_t i = 0; i < n; ++i) {
             bool is_null = false;
             if (!r.string(&a->strings[i], &is_null)) return false;
+            if (!r.charge(a->strings[i].size() * sizeof(wchar_t), "a string")) return false;
             a->string_null[i] = is_null ? 1 : 0;
         }
     } else if (element == kVtDecimal) {

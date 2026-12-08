@@ -143,9 +143,10 @@ public:
     // Exporter: checks the token, adds the peer and voids the token.
     virtual EnrolResult enrol(const std::string& link, const std::string& fingerprint,
                               const std::string& peer_name, const std::string& token) = 0;
-    // Importer: the exporter accepted our token; add it to our list.
-    virtual void enrolled_with(const std::string& link, const std::string& fingerprint,
-                               const std::string& peer_name) = 0;
+    // Importer: the exporter accepted our token; add it to our list. An
+    // error means the list could not be saved.
+    virtual Error enrolled_with(const std::string& link, const std::string& fingerprint,
+                                const std::string& peer_name) = 0;
     // A certificate was refused (TC-206; recorded by the audit log, WP-3.2).
     virtual void refused(const std::string& link, const std::string& fingerprint,
                          const std::string& reason) = 0;
@@ -165,8 +166,8 @@ public:
     bool enrolment_open(const std::string& link) override;
     EnrolResult enrol(const std::string& link, const std::string& fingerprint,
                       const std::string& peer_name, const std::string& token) override;
-    void enrolled_with(const std::string& link, const std::string& fingerprint,
-                       const std::string& peer_name) override;
+    Error enrolled_with(const std::string& link, const std::string& fingerprint,
+                        const std::string& peer_name) override;
     void refused(const std::string& link, const std::string& fingerprint,
                  const std::string& reason) override;
 

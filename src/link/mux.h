@@ -38,12 +38,17 @@ public:
         std::size_t total_queue_limit = 16u * 1024u * 1024u;
         std::uint32_t call_timeout_ms = 30000;
         std::size_t max_outstanding = 10000;               // requests per link
+        std::size_t max_message = codec::Limits().max_message;  // as the peer accepts
+        std::size_t max_channels = 4096;  // channel table entries per link (R-11)
     };
 
     // result 0: the response arrived (body is the response after the request
     // id); otherwise a tunnel error code (codec/tunnel_errors.h).
     typedef std::function<void(std::uint32_t result, const std::string& body)> Completion;
 
+    // Handlers and request completions run on the shared I/O and timer
+    // threads. They must not block (no COM call, disk write or wait): hand
+    // such work to another thread (ADR-0016).
     struct Handlers {
         // A request from the peer: answer it with respond().
         std::function<void(std::uint32_t channel, std::uint16_t type, std::uint32_t request_id,
@@ -124,6 +129,9 @@ private:
 
     Mux(TimerService& timers, Settings settings, Handlers handlers);
     Channel& channel_locked(std::uint32_t id);
+    bool credit_allows(std::int64_t credit, std::int64_t size) const;
+    const char* peer_channel_check_locked(std::uint32_t id) const;
+    void peer_violation(const char* check, const std::string& text);
     void pump(std::uint32_t channel);
     void on_link_state(LinkState s);
     void on_link_message(const codec::Message& m);

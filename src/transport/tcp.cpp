@@ -258,11 +258,11 @@ Error Connection::send(std::string bytes) {
         first = std::move(bytes);
         s = socket_.get();
     }
-    start_write(s, std::move(first));
+    start_write(s, std::move(first), true);
     return Error::success();
 }
 
-void Connection::start_write(std::uintptr_t s, std::string data) {
+void Connection::start_write(std::uintptr_t s, std::string data, bool from_send) {
     std::unique_ptr<WriteOp> op(new WriteOp(shared_from_this(), std::move(data)));
     WSABUF buf;
     buf.buf = &op->data[0];
@@ -283,7 +283,14 @@ void Connection::start_write(std::uintptr_t s, std::string data) {
         }
         finish(e);
         release_socket_if_idle();
-        deliver_closed_if_due();
+        if (from_send) {
+            // send() never calls a handler on the caller's thread: the caller
+            // may hold locks that on_closed needs (review finding R-04).
+            std::shared_ptr<Connection> self = shared_from_this();
+            io_.post([self] { self->deliver_closed_if_due(); });
+        } else {
+            deliver_closed_if_due();
+        }
         return;
     }
     op.release();  // owned by Windows until the completion port returns it
@@ -328,7 +335,7 @@ void Connection::on_write(WriteOp* op, std::uint32_t bytes, std::uint32_t error)
         }
     }
     if (!next.empty()) {
-        start_write(s, std::move(next));
+        start_write(s, std::move(next), false);
     }
     release_socket_if_idle();
 }
@@ -366,7 +373,58 @@ void Connection::close() {
         reading_wanted_ = true;  // read until the peer's close arrives
         shutdown_send_if_due_locked();
     }
+    arm_linger();
     start_read();
+}
+
+namespace {
+
+// One-shot timer bounding close(). Windows owns it from creation until the
+// callback runs (like the I/O operations); it refers to the connection only
+// weakly, so it never keeps a connection alive.
+struct LingerTimer {
+    std::weak_ptr<Connection> connection;
+    std::mutex mutex;  // held during creation, until the handle is stored
+    HANDLE handle = nullptr;
+};
+
+VOID CALLBACK linger_expired(PVOID parameter, BOOLEAN) {
+    std::unique_ptr<LingerTimer> timer(static_cast<LingerTimer*>(parameter));
+    {
+        std::lock_guard<std::mutex> lock(timer->mutex);
+        if (timer->handle != nullptr) {
+            // From inside the callback, without waiting: Windows removes the
+            // timer once this callback returns, and reports ERROR_IO_PENDING
+            // for that. Any other failure leaves a one-shot timer that has
+            // already fired; nothing more can be done about it here.
+            if (!DeleteTimerQueueTimer(nullptr, timer->handle, nullptr) &&
+                GetLastError() != ERROR_IO_PENDING) {
+                timer->handle = nullptr;
+            }
+        }
+    }
+    if (std::shared_ptr<Connection> c = timer->connection.lock()) {
+        c->abort();  // does nothing when the connection has finished already
+    }
+}
+
+}  // namespace
+
+void Connection::arm_linger() {
+    if (limits_.close_linger_ms == 0) {
+        return;
+    }
+    std::unique_ptr<LingerTimer> timer(new LingerTimer);
+    timer->connection = shared_from_this();
+    std::lock_guard<std::mutex> lock(timer->mutex);
+    HANDLE handle = nullptr;
+    if (CreateTimerQueueTimer(&handle, nullptr, &linger_expired, timer.get(),
+                              limits_.close_linger_ms, 0, WT_EXECUTEONLYONCE)) {
+        timer->handle = handle;
+        timer.release();  // owned by the timer until its callback runs
+    }
+    // If the timer cannot be created, close() still completes when the peer
+    // closes, as before.
 }
 
 void Connection::abort() {
@@ -470,9 +528,7 @@ Result<std::shared_ptr<Listener>> Listener::create(IoService& io, const Listener
     if (!e.ok()) {
         return e;
     }
-    for (int i = 0; i < kAcceptsOutstanding; ++i) {
-        l->post_accept();
-    }
+    l->refill();
     return l;
 }
 
@@ -578,13 +634,47 @@ Error Listener::open() {
     return Error::success();
 }
 
-void Listener::post_accept() {
+// Starts accepts until kAcceptsOutstanding are outstanding. A slot whose
+// start failed is retried at the next completion; when none is outstanding
+// at all, accepting has stopped and on_error says so (review finding R-09).
+void Listener::refill() {
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopped_ || accepts_ >= kAcceptsOutstanding) {
+                break;
+            }
+        }
+        if (!post_accept()) {
+            break;
+        }
+    }
+    bool dead = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        dead = !stopped_ && accepts_ == 0 && !error_reported_;
+        if (dead) {
+            error_reported_ = true;
+        }
+    }
+    if (dead && handlers_.on_error) {
+        handlers_.on_error(Error(ErrorCode::io_error,
+                                 "the listener on port " + std::to_string(port_) +
+                                     " cannot accept connections: no accept could be started"));
+    }
+}
+
+bool Listener::post_accept() {
+    if (config_.test_fail_accept && config_.test_fail_accept()) {
+        return false;
+    }
     std::unique_ptr<AcceptOp> op(new AcceptOp(shared_from_this()));
     const SOCKET a = WSASocketW(family_, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED);
     if (a == INVALID_SOCKET) {
-        return;  // out of sockets; the remaining accepts keep the listener alive
+        return false;  // out of sockets; retried at the next completion
     }
     op->socket = UniqueSocket(static_cast<std::uintptr_t>(a));
+    bool started = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!stopped_ && socket_.valid()) {
@@ -598,6 +688,8 @@ void Listener::post_accept() {
                           static_cast<LPOVERLAPPED>(op->overlapped())) ||
                 WSAGetLastError() == ERROR_IO_PENDING) {
                 op.release();  // owned by Windows until the completion port returns it
+                ++accepts_;
+                started = true;
             } else {
                 io_.end_operation();
             }
@@ -606,15 +698,20 @@ void Listener::post_accept() {
     // An operation that was not started is destroyed here, after the lock is
     // released: it may hold the last reference to this listener.
     op.reset();
+    return started;
 }
 
 void Listener::on_accept(AcceptOp* op, std::uint32_t error) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        --accepts_;
+    }
     if (stopped_) {
         return;  // the accepted socket (if any) closes with the operation
     }
     if (error != 0) {
         // A client that gave up before the accept completed; keep listening.
-        post_accept();
+        refill();
         return;
     }
     {
@@ -636,7 +733,7 @@ void Listener::on_accept(AcceptOp* op, std::uint32_t error) {
     if (!config_.allow.admits(peer)) {
         // Closed with a reset before any byte was read or written.
         op->socket.reset_hard();
-        post_accept();
+        refill();
         if (handlers_.on_refused) {
             handlers_.on_refused(peer_text, "source address not in the allow-list");
         }
@@ -644,7 +741,7 @@ void Listener::on_accept(AcceptOp* op, std::uint32_t error) {
     }
     Result<std::shared_ptr<Connection>> c =
         Connection::adopt(io_, std::move(op->socket), config_.limits);
-    post_accept();
+    refill();
     if (c.ok() && handlers_.on_accept) {
         handlers_.on_accept(c.take());
     }

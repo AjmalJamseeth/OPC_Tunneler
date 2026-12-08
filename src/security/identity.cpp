@@ -105,12 +105,15 @@ Result<std::shared_ptr<NodeIdentity>> NodeIdentity::create(const std::string& na
         return Error(ErrorCode::internal, "key copy failed (" + mbed_error(ret) + ")");
     }
 
+    unsigned char serial[16];
+    const Error serial_error = random_bytes(serial, sizeof serial);
+    if (!serial_error.ok()) {
+        return serial_error;  // never a predictable serial (review R-14)
+    }
     mbedtls_x509write_cert w;
     mbedtls_x509write_crt_init(&w);
     const std::string subject =
         "CN=" + subject_name(name) + ",OU=node,O=SpanCOM OPC Tunneler";
-    unsigned char serial[16];
-    random_bytes(serial, sizeof serial);
     serial[0] = static_cast<unsigned char>((serial[0] & 0x7F) | 0x01);  // positive, non-zero
     mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3);
     mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);

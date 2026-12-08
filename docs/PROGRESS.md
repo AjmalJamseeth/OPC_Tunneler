@@ -2,30 +2,29 @@
 
 ## Current position
 
-**8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.8 merged.**
+**8 December 2026: Phase 1 is finished (WP-1.1 to WP-1.9, all merged). The continuous run has stopped, because every remaining step needs the owner.**
 
-- **Next:** WP-1.9, the independent review of protocol and security (design and code), then the gate G-1 summary. Brief to be written: `docs/wp/WP-1.9.md`. Branch: `wp/1.9-review`.
-- **Finished:**
-  - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
-  - WP-1.1 to WP-1.7.
-  - WP-1.8: fuzzer (7 targets), scripted peer, 24-hour script. The fuzzer found and fixed one JSON-writer defect.
-- **Last full run (`build.cmd full`, WP-1.8 merge):** `100% tests passed, 0 tests failed out of 197` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
-- **Still waiting for the owner (not blocking Phase 1):**
-  - the 24-hour fuzz run (TC-114, needed for gate G-1);
-  - the reading of TC-110 (ADR-0014);
-  - the legacy lab run;
-  - confirmation of the Apache-2.0 licence option for Mbed TLS;
-  - the Core Components package check;
-  - two provisional choices: the default port and the empty allow-list;
-  - the OPC DA specifications, before Phase 2 (VR-1).
-  Phase 2 stays blocked until the lab runs pass.
+- **Finished in this run:**
+  - WP-1.8: fuzzer with 7 targets; scripted peer; 24-hour script.
+  - WP-1.9: independent review of protocol and security; all 16 findings closed (`docs/reviews/WP-1.9-review.md`).
+- **Finished before:** Phase 0 desk work (WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note) and WP-1.1 to WP-1.7.
+- **Last full run (`build.cmd full`, WP-1.9 merge):** `100% tests passed, 0 tests failed out of 216` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+- **Blocked, and why:**
+  - **Phase 2:** under ADR-0009, no Phase 2 work package starts until the legacy lab runs of WP-0.2 and WP-0.5 pass. Phase 2 also needs the OPC DA specifications (VR-1), for the citations in `tests/citations/`.
+  - **Gate G-1:** needs your 24-hour fuzz run (TC-114) and the lab runs.
+- **Exact next actions, for you** (details under "Owner actions open"):
+  1. the legacy lab run (WP-0.2 and WP-0.5);
+  2. the 24-hour fuzz run;
+  3. the OPC DA specifications.
+  The small decisions (ADR-0014, ADR-0015, ADR-0017, the licence and port choices) can be taken at any time.
+- **Next for the build agent:** once the lab runs pass and the specifications are in the repository, start Phase 2 with its first work package in Part 3, 5.4. Say "continue" to resume.
 
 ## Gate status
 
 | Gate | Condition | State |
 |---|---|---|
 | G-0 | WP-0.2, 0.5, 0.6 decided | Partly: licence and legacy minimum decided (ADR-0009); lab run open. Phase 1 allowed by owner exception |
-| G-1 | Protocol suite, 24 h fuzz, review 1.9 | Open |
+| G-1 | Protocol suite, 24 h fuzz, review 1.9 | Open, waiting only for the owner: protocol suite clean (216/216 in all builds), review 1.9 closed (WP-1.9). Missing: the 24-hour fuzz run (TC-114) and, under ADR-0009, the legacy lab runs |
 | G-2 | First client read through the tunnel on oldest and newest systems | Open |
 | G-3 | Equality run TC-315, review 2.13 | Open |
 | G-4 | Matrix, performance, soak → R1 | Open |
@@ -49,6 +48,10 @@
   2. In a command prompt in `D:\Dev\OPC_Tunneler`, run `tests\fuzz\run-24h.cmd`. It runs for 24 hours.
   3. The report appears in `tests\fuzz\results\fuzz-24h-<computer>-<date>.txt`. Commit it, or paste its last lines to the next session.
   `RESULT: PASS` at the end means TC-114 passed. Any `FINDING` line comes with a saved input file: keep it for the next session.
+- **Three small decisions from the review (not urgent; about 10 minutes; read the three files).**
+  - `docs/adr/ADR-0015-enrolment-grace-after-expiry.md`: after a pairing token expires, unknown certificates can still reach the enrolment step for 24 hours, so that a late importer is told "expired". Choose (a) keep 24 hours, (b) 1 hour (recommended), or (c) close at expiry.
+  - `docs/adr/ADR-0017-merge-rule-reading.md`: confirm that a newer value may replace a waiting one at once (recommended), rather than only after the group's update period.
+  - `docs/adr/ADR-0016-shared-io-and-timer-threads.md`: for information only. The links share threads instead of one thread per link; nothing visible changes.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.
   - What the tunnel guarantees instead (NFR-003):
@@ -72,6 +75,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 1.9 | Done | 8 Dec 2026 | Independent review by a fresh-context reviewer: 0 critical, 7 major, 7 minor, 2 notes. All closed: 14 fixed with new tests (link liveness, bounded close, ordered link state, stop() from a handler, queue-full handling, value memory budget, handshake table, listener refill, idempotent enrolment, channel checks, authentication back-off, audit hooks, robustness items); notes recorded; ADR-0015 to ADR-0017 provisional. Full run 216/216 in all three builds |
 | 1.8 | Done (24-hour run open) | 8 Dec 2026 | Fuzzer with 7 targets, shown to find a planted bug; found and fixed a JSON-writer defect; scripted peer confirms every protocol check on the wire; link-level fuzz over TLS. Short runs pass in all builds. The 24-hour TC-114 run is an owner action. Full run 197/197 in all three builds |
 | 1.7 | Done | 8 Dec 2026 | Channels, request table (exactly one completion), credit flow control, merge rule, bounded queues, compression (own compressor, ADR-0013). TC-109, TC-113 pass; TC-110 passes under ADR-0014 (owner to confirm). Full run 173/173 in all three builds |
 | 1.6 | Done | 8 Dec 2026 | Pairing: pairing file with one-time token (hash only stored, expiry, single use), authorised-peer list in protected files, ENROL on the link, revoke. TC-203 to TC-206 pass. Full run 161/161 in all three builds |
