@@ -830,3 +830,12 @@ void Link::on_tls_closed(const std::shared_ptr<Conn>& conn, const Error& reason)
 
 }  // namespace link
 }  // namespace spancom
+
+namespace spancom {
+namespace link {
+
+// Stub (WP-1.6 sub-task 2): implemented in sub-task 4.
+void Link::drop_peer(const std::string&, const std::string&) {}
+
+}  // namespace link
+}  // namespace spancom

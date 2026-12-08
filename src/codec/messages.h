@@ -141,6 +141,24 @@ struct Close {
     std::string text;
 };
 
+// ENROL (pairing, WP-1.6): the one-time token (exactly 32 bytes) and the
+// importer's node identifier. Sent by the importer as the first message.
+struct Enrol {
+    std::string token;
+    std::string node_id;
+};
+
+// ENROL_ACK: code 0 when the token was accepted; otherwise the link closes.
+struct EnrolAck {
+    std::uint32_t code = 0;
+    std::string text;
+};
+
+std::string encode(const Enrol& m);
+std::string encode(const EnrolAck& m);
+bool decode(const std::string& payload, Enrol* m, CodecError* e, const Limits& l = Limits());
+bool decode(const std::string& payload, EnrolAck* m, CodecError* e, const Limits& l = Limits());
+
 std::string encode(const Hello& m);
 std::string encode(const HelloAck& m);
 std::string encode(const Keepalive& m);

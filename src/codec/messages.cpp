@@ -185,6 +185,34 @@ bool decode(const std::string& payload, Close* m, CodecError* e, const Limits& l
                        [m](Reader& r) { return r.u32(&m->code) && r.utf8(&m->text, kMaxTextBytes); });
 }
 
+std::string encode(const Enrol& m) {
+    Writer w;
+    w.bytes(m.token);
+    w.utf8(m.node_id);
+    return w.take();
+}
+
+std::string encode(const EnrolAck& m) {
+    Writer w;
+    w.u32(m.code);
+    w.utf8(m.text);
+    return w.take();
+}
+
+bool decode(const std::string&, Enrol*, CodecError* e, const Limits&) {
+    if (e != nullptr) {
+        e->check = "stub";
+    }
+    return false;  // stub (WP-1.6 sub-task 2)
+}
+
+bool decode(const std::string&, EnrolAck*, CodecError* e, const Limits&) {
+    if (e != nullptr) {
+        e->check = "stub";
+    }
+    return false;  // stub (WP-1.6 sub-task 2)
+}
+
 void write_request_id(Writer& w, std::uint32_t id) { w.u32(id); }
 
 bool read_request_id(Reader& r, std::uint32_t* id) { return r.u32(id); }

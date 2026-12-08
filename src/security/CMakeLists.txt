@@ -5,6 +5,8 @@ add_library(spancom_security STATIC
   crypto.h
   identity.cpp
   identity.h
+  pairing.cpp
+  pairing.h
   secret_store.cpp
   secret_store.h
 )
