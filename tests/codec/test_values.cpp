@@ -599,3 +599,25 @@ TEST_CASE("codec.r07_value_memory_budget") {
         CHECK_STR_EQ(check_of(w), "");
     }
 }
+
+TEST_CASE("codec.r14_array_bounds_in_range") {
+    // Review finding R-14: a lower bound plus a count beyond the 32-bit
+    // signed range was accepted and passed on to SafeArrayCreate.
+    auto check_of = [](std::int32_t lower, std::uint32_t count) {
+        codec::Writer w;
+        w.u16(static_cast<std::uint16_t>(codec::kVtArray | codec::kVtUi1));
+        w.u8(1);
+        w.u32(count);
+        w.i32(lower);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            w.u8(0);
+        }
+        codec::Reader r(w.data().data(), w.size(), codec::Limits());
+        codec::Value v;
+        codec::decode_value(r, &v);
+        return r.error().check;
+    };
+    CHECK_STR_EQ(check_of(2147483647, 2), "format.array_bounds");
+    CHECK_STR_EQ(check_of(2147483646, 2), "");   // ends exactly at the top
+    CHECK_STR_EQ(check_of(-5, 3), "");
+}

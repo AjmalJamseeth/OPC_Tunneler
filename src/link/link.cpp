@@ -66,6 +66,8 @@ struct Link::Conn {
     std::int64_t clock_offset_ms = 0;
     std::uint64_t last_heard_ms = 0;
     std::uint64_t last_keepalive_ms = 0;
+    std::uint64_t keepalive_token = 0;    // the last token sent
+    std::uint64_t keepalive_sent_ms = 0;  // when (steady clock); 0: answered
     TimerService::TimerId handshake_timer = 0;
 
     explicit Conn(const codec::Limits& l) : decoder(l) {}
@@ -74,6 +76,16 @@ struct Link::Conn {
 namespace {
 
 const std::size_t kMaxPendingHandshakes = 8;
+
+// The peer's clock minus ours, in milliseconds, from two FILETIME values.
+// Computed without signed overflow and capped at ten years either way: the
+// peer chooses its value freely (review finding R-14).
+std::int64_t clock_offset_ms(std::uint64_t peer, std::uint64_t ours) {
+    const std::uint64_t kCapMs = 10ull * 36525ull * 24ull * 3600ull * 1000ull / 100ull;
+    const std::uint64_t diff_ms = (peer >= ours ? peer - ours : ours - peer) / 10000u;
+    const std::int64_t capped = static_cast<std::int64_t>(diff_ms < kCapMs ? diff_ms : kCapMs);
+    return peer >= ours ? capped : -capped;
+}
 
 // Limits for a stranger that may only enrol: ENROL is a few hundred bytes.
 codec::Limits enrol_limits(const codec::Limits& full) {
@@ -775,10 +787,7 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
                     conn->compress = (conn->capabilities & kCapabilityCompression) != 0;
                     conn->peer_node = h.node_id;
                     conn->peer_build = h.build;
-                    conn->clock_offset_ms =
-                        (static_cast<std::int64_t>(h.clock_utc) -
-                         static_cast<std::int64_t>(current_time_utc())) /
-                        10000;
+                    conn->clock_offset_ms = clock_offset_ms(h.clock_utc, current_time_utc());
                 }
             }
             if (duplicate) {
@@ -843,10 +852,16 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
                 protocol_error(ce.check, ce.detail);
                 return;
             }
-            const std::uint64_t now = current_time_utc();
-            const std::uint32_t rtt =
-                now >= k.token ? static_cast<std::uint32_t>((now - k.token) / 10000) : 0;
+            // Only the echo of the last keep-alive this node sent counts, and
+            // it is timed on the steady clock (review finding R-14).
             std::lock_guard<std::mutex> lock(mutex_);
+            if (k.token != conn->keepalive_token || conn->keepalive_sent_ms == 0) {
+                return;
+            }
+            const std::uint64_t elapsed = TimerService::now_ms() - conn->keepalive_sent_ms;
+            conn->keepalive_sent_ms = 0;
+            const std::uint32_t rtt =
+                static_cast<std::uint32_t>(elapsed < 0xFFFFFFFFu ? elapsed : 0xFFFFFFFFu);
             if (current_ == conn) {
                 status_.rtt_last_ms = rtt;
                 status_.rtt_avg_ms = status_.rtt_avg_ms == 0
@@ -1135,6 +1150,11 @@ void Link::supervise() {
     } else if (send_keepalive) {
         codec::Keepalive k;
         k.token = current_time_utc();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            conn->keepalive_token = k.token;
+            conn->keepalive_sent_ms = TimerService::now_ms();
+        }
         send_on(conn, codec::msg::kKeepalive, 0, codec::encode(k));
     }
 }

@@ -7,7 +7,7 @@
 - **Working on:** WP-1.9 independent review of protocol and security. Brief: `docs/wp/WP-1.9.md`. **Branch:** `wp/1.9-review`.
   - [x] 1. Brief and progress entry
   - [x] 2. Independent review (fresh-context reviewer); findings in `docs/reviews/WP-1.9-review.md`: 0 critical, 7 major (R-01 to R-07), 7 minor, 2 notes; the security design was judged sound
-  - [ ] 3. Findings closed. Done: R-01 to R-13. Next: R-14 to R-16
+  - [ ] 3. Findings closed. Done: R-01 to R-14. Next: R-15, R-16 (notes)
   - [ ] 4. Full run, merge, progress and gate G-1 summary
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.

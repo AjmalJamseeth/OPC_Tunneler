@@ -185,6 +185,15 @@ bool decode_value(Reader& r, Value* out, std::size_t depth) {
     for (std::uint8_t d = 0; d < dims; ++d) {
         ArrayBound b;
         if (!r.u32(&b.count) || !r.i32(&b.lower)) return false;
+        // Every index must be a 32-bit signed number, as COM requires
+        // (review finding R-14).
+        if (b.count > 0 &&
+            static_cast<std::int64_t>(b.lower) + static_cast<std::int64_t>(b.count) - 1 >
+                2147483647LL) {
+            return r.fail("format.array_bounds",
+                          "lower bound " + std::to_string(b.lower) + " with " +
+                              std::to_string(b.count) + " elements leaves the index range");
+        }
         count *= b.count;  // at most 2^32 per step: checked before it can overflow
         if (count > limits.max_array_elements) {
             return r.fail("limit.array_elements", "array of more than " +

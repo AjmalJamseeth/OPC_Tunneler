@@ -356,7 +356,15 @@ void TlsSession::on_bytes(const std::uint8_t* data, std::size_t size) {
                 const char* suite = mbedtls_ssl_get_ciphersuite(&st.ssl);
                 // Defence in depth: the negotiated result must be inside the
                 // policy, whatever the configuration allowed.
-                if (!suite_permitted(suite) || version == nullptr ||
+                if (st.peer_rejected || st.seen_fingerprint.empty()) {
+                    // Defence in depth: the library enforces the verify
+                    // callback's verdict today; the session does not rely on
+                    // that alone (review finding R-14).
+                    st.fail_reason = Error(ErrorCode::access_denied,
+                                           "TLS handshake completed without an approved peer "
+                                           "certificate");
+                    st.finished = true;
+                } else if (!suite_permitted(suite) || version == nullptr ||
                     (std::strcmp(version, "TLSv1.2") != 0 &&
                      std::strcmp(version, "TLSv1.3") != 0)) {
                     st.fail_reason = Error(ErrorCode::io_error,

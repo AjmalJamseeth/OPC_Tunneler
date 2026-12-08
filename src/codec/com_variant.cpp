@@ -115,6 +115,15 @@ HRESULT to_value_at(const VARIANT& in, Value* out, const Limits& limits, std::si
         a->bounds.push_back(b);
     }
     const std::size_t n = static_cast<std::size_t>(count);
+    // The copy below relies on the element size the type implies; the array
+    // must agree (review finding R-14).
+    const std::size_t expected_size = fixed_size(element) > 0 ? fixed_size(element)
+                                      : element == VT_BSTR    ? sizeof(BSTR)
+                                      : element == VT_DECIMAL ? sizeof(DECIMAL)
+                                                              : sizeof(VARIANT);
+    if (SafeArrayGetElemsize(psa) != expected_size) {
+        return kNotSupported;
+    }
     DataAccess access(psa);
     if (n > 0 && access.data() == nullptr) {
         return kNotSupported;

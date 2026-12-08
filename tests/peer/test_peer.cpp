@@ -165,13 +165,14 @@ struct RawPeer {
             tls->send(f);
         }
     }
+    std::uint64_t hello_clock = 0;  // 0: the current time
     void hello(std::uint64_t capabilities = 0) {
         codec::Hello h;
         h.versions = {1};
         h.node_id = "peer";
         h.build = "scripted peer";
         h.capabilities = capabilities;
-        h.clock_utc = spancom::current_time_utc();
+        h.clock_utc = hello_clock != 0 ? hello_clock : spancom::current_time_utc();
         message(codec::msg::kHello, 0, codec::encode(h));
     }
     bool wait_type(std::uint16_t type, codec::Message* out, unsigned ms = 5000) {
@@ -734,4 +735,24 @@ TEST_CASE("peer.r11_channel_checks") {
             p.message(codec::msg::kDataChange, ch, "x");
         }
     });
+}
+
+TEST_CASE("peer.r14_extreme_hello_clock") {
+    // Review finding R-14: the clock offset subtracted a peer-chosen 64-bit
+    // value as a signed number, which can overflow. A clock at the far end
+    // of the range must give a large positive offset, capped at ten years.
+    Env env;
+    auto peer_id = identity("peer");
+    Server server;
+    CHECK(server.start(env, peer_id->fingerprint()));
+    RawPeer a(peer_id);
+    a.hello_clock = 0xFFFFFFFFFFFFFFFFull;
+    CHECK(a.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    CHECK(a.handshake());
+    CHECK(spancom::test::wait_for([&] { return server.ups.load() == 1; }));
+    const long long offset = static_cast<long long>(server.link->status().clock_offset_ms);
+    std::printf("    clock offset reported: %lld ms\n", offset);
+    CHECK(offset == 10LL * 36525LL * 24LL * 3600LL * 1000LL / 100LL);
+    a.close();
+    server.stop();
 }
