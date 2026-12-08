@@ -185,6 +185,35 @@ bool decode(const std::string& payload, Close* m, CodecError* e, const Limits& l
                        [m](Reader& r) { return r.u32(&m->code) && r.utf8(&m->text, kMaxTextBytes); });
 }
 
+std::string encode(const Enrol& m) {
+    Writer w;
+    w.bytes(m.token);
+    w.utf8(m.node_id);
+    return w.take();
+}
+
+std::string encode(const EnrolAck& m) {
+    Writer w;
+    w.u32(m.code);
+    w.utf8(m.text);
+    return w.take();
+}
+
+bool decode(const std::string& payload, Enrol* m, CodecError* e, const Limits& l) {
+    return decode_with(payload, e, l, [m](Reader& r) {
+        if (!r.bytes(&m->token)) return false;
+        if (m->token.size() != 32) {
+            return r.fail("format.token", "the enrolment token must be 32 bytes");
+        }
+        return r.utf8(&m->node_id, kMaxNodeIdBytes);
+    });
+}
+
+bool decode(const std::string& payload, EnrolAck* m, CodecError* e, const Limits& l) {
+    return decode_with(payload, e, l,
+                       [m](Reader& r) { return r.u32(&m->code) && r.utf8(&m->text, kMaxTextBytes); });
+}
+
 void write_request_id(Writer& w, std::uint32_t id) { w.u32(id); }
 
 bool read_request_id(Reader& r, std::uint32_t* id) { return r.u32(id); }

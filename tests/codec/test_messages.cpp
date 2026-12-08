@@ -161,3 +161,23 @@ TEST_CASE("codec.tunnel_errors") {
     CHECK(!codec::is_tunnel_error(0x80004005u));
     CHECK(!codec::is_tunnel_error(0x00A50001u));  // success code, same facility number
 }
+
+TEST_CASE("codec.messages_enrol") {
+    codec::CodecError e;
+    codec::Enrol en;
+    en.token = std::string(32, '\x5A');
+    en.node_id = "importer";
+    codec::Enrol en2;
+    CHECK(codec::decode(codec::encode(en), &en2, &e));
+    CHECK(en2.token == en.token && en2.node_id == en.node_id);
+    // The token is exactly 32 bytes.
+    codec::Enrol short_token = en;
+    short_token.token = std::string(31, 'x');
+    CHECK(!codec::decode(codec::encode(short_token), &en2, &e));
+    CHECK_STR_EQ(e.check, "format.token");
+    codec::EnrolAck ack;
+    ack.code = 0;
+    ack.text = "welcome";
+    codec::EnrolAck ack2;
+    CHECK(codec::decode(codec::encode(ack), &ack2, &e) && ack2.code == 0 && ack2.text == "welcome");
+}

@@ -6,6 +6,7 @@
 #include "codec/messages.h"
 #include "codec/tunnel_errors.h"
 #include "core/log.h"
+#include "security/crypto.h"
 
 namespace spancom {
 namespace link {
@@ -30,6 +31,8 @@ struct Link::Conn {
     bool hello_received = false;
     bool up = false;
     bool dead = false;
+    bool enrolling = false;           // server: accepted only to enrol (WP-1.6)
+    bool awaiting_enrol_ack = false;  // client: ENROL sent, no answer yet
     std::uint16_t version = 0;
     std::uint64_t capabilities = 0;
     std::string peer_node;
@@ -46,6 +49,28 @@ struct Link::Conn {
 namespace {
 
 const std::size_t kMaxPendingHandshakes = 8;
+
+std::string bytes_to_hex(const std::string& bytes) {
+    static const char digits[] = "0123456789abcdef";
+    std::string s;
+    for (unsigned char c : bytes) {
+        s += digits[c >> 4];
+        s += digits[c & 15];
+    }
+    return s;
+}
+
+std::string hex_to_bytes(const std::string& hex) {
+    auto v = [](char c) {
+        return c >= '0' && c <= '9' ? c - '0' : (c >= 'a' && c <= 'f' ? c - 'a' + 10
+                                                 : (c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0));
+    };
+    std::string out;
+    for (std::size_t i = 0; i + 1 < hex.size(); i += 2) {
+        out += static_cast<char>((v(hex[i]) << 4) | v(hex[i + 1]));
+    }
+    return out;
+}
 
 // How often the link checks keep-alives and silence: a fifth of the
 // interval, between 10 ms and 100 ms.
@@ -329,8 +354,15 @@ void Link::adopt(std::shared_ptr<transport::Connection> c, bool server) {
     };
     transport::TlsLimits tl;
     tl.max_plaintext_send = settings_.limits.max_frame_payload + 1024;  // one whole frame
-    conn->tls = transport::TlsSession::create(server ? tls_server_ : tls_client_, c,
-                                              settings_.peer_check, h, tl);
+    // Who may connect: the configured fingerprint, the authorised-peer list,
+    // or (listening side only) anybody while an enrolment is open; such a
+    // connection must then enrol before anything else (WP-1.6).
+    transport::PeerCheck check = [weak, server](const std::string& fp) {
+        auto self = weak.lock();
+        return self && self->peer_allowed(fp, server);
+    };
+    conn->tls = transport::TlsSession::create(server ? tls_server_ : tls_client_, c, check, h,
+                                              tl);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopped_ || (server && pending_.size() >= kMaxPendingHandshakes)) {
@@ -376,6 +408,31 @@ void Link::on_tls_established(const std::shared_ptr<Conn>& conn,
         conn->peer_fingerprint = info.peer_fingerprint;
         conn->last_heard_ms = TimerService::now_ms();
     }
+    const bool known = peer_known(info.peer_fingerprint);
+    std::string token;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (conn->server && !known) {
+            conn->enrolling = true;  // wait for ENROL; nothing else is accepted
+        } else if (!conn->server && !settings_.enrol_token.empty()) {
+            conn->awaiting_enrol_ack = true;
+            token = settings_.enrol_token;
+        }
+    }
+    if (conn->enrolling) {
+        return;
+    }
+    if (!token.empty()) {
+        codec::Enrol en;
+        en.token = hex_to_bytes(token);
+        en.node_id = settings_.node_id;
+        send_on(conn, codec::msg::kEnrol, 0, codec::encode(en));
+        return;  // HELLO follows ENROL_ACK
+    }
+    send_hello(conn);
+}
+
+void Link::send_hello(const std::shared_ptr<Conn>& conn) {
     codec::Hello hello;
     hello.versions = settings_.versions;
     hello.node_id = settings_.node_id;
@@ -383,6 +440,26 @@ void Link::on_tls_established(const std::shared_ptr<Conn>& conn,
     hello.capabilities = settings_.capabilities;
     hello.clock_utc = current_time_utc();
     send_on(conn, codec::msg::kHello, 0, codec::encode(hello));
+}
+
+bool Link::peer_known(const std::string& fp) {
+    if (settings_.peer_check && settings_.peer_check(fp)) {
+        return true;
+    }
+    return settings_.authority && settings_.authority->authorised(settings_.name, fp);
+}
+
+bool Link::peer_allowed(const std::string& fp, bool server) {
+    if (peer_known(fp)) {
+        return true;
+    }
+    if (settings_.authority) {
+        if (server && settings_.authority->enrolment_open(settings_.name)) {
+            return true;  // must enrol before anything else
+        }
+        settings_.authority->refused(settings_.name, fp, "not in the authorised-peer list");
+    }
+    return false;
 }
 
 void Link::on_tls_data(const std::shared_ptr<Conn>& conn, const std::uint8_t* data,
@@ -416,6 +493,84 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
     auto protocol_error = [this, &conn](const std::string& check, const std::string& text) {
         fail_conn(conn, "protocol error: " + check + ": " + text, check, true, false);
     };
+    bool enrolling = false;
+    bool awaiting_ack = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        enrolling = conn->enrolling;
+        awaiting_ack = conn->awaiting_enrol_ack;
+    }
+    // A connection accepted only to enrol must present its token first.
+    if (enrolling && !(m.channel == 0 && m.type == codec::msg::kEnrol)) {
+        fail_conn(conn,
+                  "enrol.required: an unknown peer must present its enrolment token before "
+                  "anything else",
+                  "enrol.required", true, false);
+        return;
+    }
+    if (m.channel == 0 && m.type == codec::msg::kEnrol) {
+        if (!enrolling || !settings_.authority) {
+            protocol_error("state.unexpected", "ENROL from a peer that is already authorised");
+            return;
+        }
+        codec::Enrol en;
+        if (!codec::decode(m.payload, &en, &ce, settings_.limits)) {
+            protocol_error(ce.check, ce.detail);
+            return;
+        }
+        const security::EnrolResult r = settings_.authority->enrol(
+            settings_.name, conn->peer_fingerprint, en.node_id, bytes_to_hex(en.token));
+        if (r != security::EnrolResult::ok) {
+            const std::string check = security::enrol_check(r);
+            const std::string text =
+                r == security::EnrolResult::used      ? "the enrolment token has already been used"
+                : r == security::EnrolResult::expired ? "the enrolment token has expired"
+                                                      : "the enrolment token is not valid";
+            fail_conn(conn, check + ": " + text, check, true, false);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            conn->enrolling = false;
+        }
+        codec::EnrolAck ack;
+        ack.code = 0;
+        ack.text = "enrolled";
+        send_on(conn, codec::msg::kEnrolAck, 0, codec::encode(ack));
+        send_hello(conn);
+        return;
+    }
+    if (m.channel == 0 && m.type == codec::msg::kEnrolAck) {
+        if (!awaiting_ack) {
+            protocol_error("state.unexpected", "ENROL_ACK without ENROL");
+            return;
+        }
+        codec::EnrolAck ack;
+        if (!codec::decode(m.payload, &ack, &ce, settings_.limits)) {
+            protocol_error(ce.check, ce.detail);
+            return;
+        }
+        if (ack.code != 0) {
+            fail_conn(conn, "enrolment refused: " + ack.text, std::string(), false, false);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            conn->awaiting_enrol_ack = false;
+            settings_.enrol_token.clear();  // one-time: never sent again
+        }
+        if (settings_.authority) {
+            settings_.authority->enrolled_with(settings_.name, conn->peer_fingerprint,
+                                               std::string());
+        }
+        send_hello(conn);
+        return;
+    }
+    if (awaiting_ack && !(m.channel == 0 && (m.type == codec::msg::kError ||
+                                             m.type == codec::msg::kClose))) {
+        protocol_error("state.unexpected", "a message before ENROL_ACK");
+        return;
+    }
     if (m.channel == 0) {
         switch (m.type) {
         case codec::msg::kHello: {
@@ -522,8 +677,10 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
                 protocol_error(ce.check, ce.detail);
                 return;
             }
-            fail_conn(conn, "the peer reported: " + e.check + ": " + e.text, std::string(), false,
-                      false);
+            // The text usually starts with the check already; do not repeat it.
+            const bool named = !e.check.empty() && e.text.compare(0, e.check.size(), e.check) == 0;
+            fail_conn(conn, "the peer reported: " + (named ? e.text : e.check + ": " + e.text),
+                      std::string(), false, false);
             return;
         }
         case codec::msg::kClose: {
@@ -662,7 +819,12 @@ void Link::fail_conn(const std::shared_ptr<Conn>& conn, const std::string& reaso
     // version, which both sides must report). Failed connections from
     // unauthenticated strangers change nothing here (audit: WP-3.2).
     const bool dial_mode = settings_.mode == config::LinkMode::dial;
-    if (was_current || (was_pending && (dial_mode || authenticated))) {
+    bool another_up = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        another_up = current_ && current_ != conn && current_->up;
+    }
+    if (was_current || (was_pending && (dial_mode || (authenticated && !another_up)))) {
         lost(conn, reason, auth_failure);
     }
 }
@@ -826,6 +988,31 @@ void Link::on_tls_closed(const std::shared_ptr<Conn>& conn, const Error& reason)
     // maximum delay before the next attempt (Part 2, 6.6).
     const bool auth = reason.message().find("not authorised") != std::string::npos;
     fail_conn(conn, "TLS: " + reason.to_string(), std::string(), false, auth);
+}
+
+}  // namespace link
+}  // namespace spancom
+
+namespace spancom {
+namespace link {
+
+void Link::drop_peer(const std::string& fingerprint, const std::string& reason) {
+    const std::string fp = security::normalise_fingerprint(fingerprint);
+    std::vector<std::shared_ptr<Conn>> victims;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_ && current_->peer_fingerprint == fp) {
+            victims.push_back(current_);
+        }
+        for (const auto& c : pending_) {
+            if (c->peer_fingerprint == fp) {
+                victims.push_back(c);
+            }
+        }
+    }
+    for (const auto& c : victims) {
+        fail_conn(c, reason, std::string(), false, false);
+    }
 }
 
 }  // namespace link

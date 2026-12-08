@@ -24,6 +24,7 @@
 #include "link/reconnect.h"
 #include "link/timer.h"
 #include "security/identity.h"
+#include "security/pairing.h"
 #include "transport/io_service.h"
 #include "transport/tcp.h"
 #include "transport/tls.h"
@@ -59,6 +60,11 @@ struct LinkSettings {
     std::string build;
     std::uint32_t random_seed = 0;  // 0: from the clock
     codec::Limits limits;
+    // Pairing (WP-1.6). The authority decides who is authorised and handles
+    // enrolment; without one, only peer_check applies (as in WP-1.5).
+    std::shared_ptr<security::PeerAuthority> authority;
+    // Importer: the token from the pairing file, sent once as ENROL.
+    std::string enrol_token;
 };
 
 // Settings from the configuration of one link (Part 2, Appendix C).
@@ -108,6 +114,10 @@ public:
     // The listening port actually used (tests listen on port 0).
     std::uint16_t listen_port() const;
 
+    // Closes the link if it is up with this peer (after a revoke). Later
+    // attempts by the peer are refused by the authority.
+    void drop_peer(const std::string& fingerprint, const std::string& reason);
+
     // Test hook: bytes sent as they are on the current TLS session, bypassing
     // the frame encoder (to provoke protocol errors in the peer).
     Error send_raw_for_tests(const std::string& bytes);
@@ -127,6 +137,9 @@ private:
     void on_tls_closed(const std::shared_ptr<Conn>& conn, const Error& reason);
     void handle(const std::shared_ptr<Conn>& conn, const codec::Message& m);
     void went_up(const std::shared_ptr<Conn>& conn);
+    void send_hello(const std::shared_ptr<Conn>& conn);
+    bool peer_known(const std::string& fingerprint);
+    bool peer_allowed(const std::string& fingerprint, bool server);
     void fail_conn(const std::shared_ptr<Conn>& conn, const std::string& reason,
                    const std::string& check, bool send_error, bool auth_failure);
     void lost(const std::shared_ptr<Conn>& conn, const std::string& reason, bool auth_failure);
