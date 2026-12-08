@@ -21,3 +21,12 @@
 ## Behaviour (expected results)
 
 Entries are added here by the sub-tasks that use them, each with section and page.
+
+| Place | Pages | Expected result used by | What the test expects |
+|---|---|---|---|
+| 4.4.4.1 IOPCServer::AddGroup, return codes | 31–32 | `opc.sim_groups_items_sync_io` | A server that revises the requested update rate returns OPC_S_UNSUPPORTEDRATE with the revised rate; a duplicate group name gives OPC_E_DUPLICATENAME |
+| 4.5.2.1 IOPCItemMgt::AddItems, return codes | 75–76 | same | S_FALSE when some items fail; the item not in the address space reports OPC_E_UNKNOWNITEMID; the others are added |
+| 4.5.5.1 IOPCSyncIO::Read, return codes and comments | 93–94 | same | S_FALSE when an item fails; an invalid handle fails only that item, with OPC_E_INVALIDHANDLE |
+| 4.5.5.2 IOPCSyncIO::Write, return codes | 96–97 | same | S_FALSE when an item fails; OPC_E_BADRIGHTS for an item that cannot be written |
+
+These behaviours are implemented by the test simulation server (`tests/opcsim`) and are checked on it through the real proxy. The connector tests that follow use them as the expected reactions of a conforming server.

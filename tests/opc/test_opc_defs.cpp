@@ -75,6 +75,7 @@ bool core_components_installed() {
 
 template <typename I>
 void check_interface(const wchar_t* name, const IID& iid, bool registry) {
+    CHECK(__uuidof(I) == iid);  // the declaration's identifier equals the constant
     const int declared = declared_methods<I>();
     CHECK(declared == opc::MethodCount<I>::value);
     if (!registry) {

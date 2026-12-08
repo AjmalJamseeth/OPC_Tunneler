@@ -177,7 +177,7 @@ const GUID CATID_OPCDAServer20 = {0x63d5f432, 0xcfe4, 0x11d1, {0xb2, 0xc8, 0x00,
 
 // ---------------------------------------------------------------- interfaces (Appendix B)
 
-struct IOPCServer : public IUnknown {
+struct __declspec(uuid("39c13a4d-011e-11d0-9675-0020afd8adb3")) IOPCServer : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE AddGroup(LPCWSTR szName, BOOL bActive,
                                                DWORD dwRequestedUpdateRate, OPCHANDLE hClientGroup,
                                                LONG* pTimeBias, FLOAT* pPercentDeadband,
@@ -194,13 +194,13 @@ struct IOPCServer : public IUnknown {
                                                             LPUNKNOWN* ppUnk) = 0;
 };
 
-struct IOPCServerPublicGroups : public IUnknown {
+struct __declspec(uuid("39c13a4e-011e-11d0-9675-0020afd8adb3")) IOPCServerPublicGroups : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetPublicGroupByName(LPCWSTR szName, REFIID riid,
                                                            LPUNKNOWN* ppUnk) = 0;
     virtual HRESULT STDMETHODCALLTYPE RemovePublicGroup(OPCHANDLE hServerGroup, BOOL bForce) = 0;
 };
 
-struct IOPCBrowseServerAddressSpace : public IUnknown {
+struct __declspec(uuid("39c13a4f-011e-11d0-9675-0020afd8adb3")) IOPCBrowseServerAddressSpace : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE QueryOrganization(OPCNAMESPACETYPE* pNameSpaceType) = 0;
     virtual HRESULT STDMETHODCALLTYPE ChangeBrowsePosition(OPCBROWSEDIRECTION dwBrowseDirection,
                                                            LPCWSTR szString) = 0;
@@ -214,7 +214,7 @@ struct IOPCBrowseServerAddressSpace : public IUnknown {
                                                         LPENUMSTRING* ppIEnumString) = 0;
 };
 
-struct IOPCGroupStateMgt : public IUnknown {
+struct __declspec(uuid("39c13a50-011e-11d0-9675-0020afd8adb3")) IOPCGroupStateMgt : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetState(DWORD* pUpdateRate, BOOL* pActive, LPWSTR* ppName,
                                                LONG* pTimeBias, FLOAT* pPercentDeadband,
                                                DWORD* pLCID, OPCHANDLE* phClientGroup,
@@ -228,12 +228,12 @@ struct IOPCGroupStateMgt : public IUnknown {
                                                  LPUNKNOWN* ppUnk) = 0;
 };
 
-struct IOPCPublicGroupStateMgt : public IUnknown {
+struct __declspec(uuid("39c13a51-011e-11d0-9675-0020afd8adb3")) IOPCPublicGroupStateMgt : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetState(BOOL* pPublic) = 0;
     virtual HRESULT STDMETHODCALLTYPE MoveToPublic() = 0;
 };
 
-struct IOPCSyncIO : public IUnknown {
+struct __declspec(uuid("39c13a52-011e-11d0-9675-0020afd8adb3")) IOPCSyncIO : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE Read(OPCDATASOURCE dwSource, DWORD dwCount,
                                            OPCHANDLE* phServer, OPCITEMSTATE** ppItemValues,
                                            HRESULT** ppErrors) = 0;
@@ -241,7 +241,7 @@ struct IOPCSyncIO : public IUnknown {
                                             VARIANT* pItemValues, HRESULT** ppErrors) = 0;
 };
 
-struct IOPCAsyncIO : public IUnknown {
+struct __declspec(uuid("39c13a53-011e-11d0-9675-0020afd8adb3")) IOPCAsyncIO : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE Read(DWORD dwConnection, OPCDATASOURCE dwSource,
                                            DWORD dwCount, OPCHANDLE* phServer,
                                            DWORD* pTransactionID, HRESULT** ppErrors) = 0;
@@ -253,7 +253,7 @@ struct IOPCAsyncIO : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE Cancel(DWORD dwTransactionID) = 0;
 };
 
-struct IOPCItemMgt : public IUnknown {
+struct __declspec(uuid("39c13a54-011e-11d0-9675-0020afd8adb3")) IOPCItemMgt : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE AddItems(DWORD dwCount, OPCITEMDEF* pItemArray,
                                                OPCITEMRESULT** ppAddResults,
                                                HRESULT** ppErrors) = 0;
@@ -274,7 +274,7 @@ struct IOPCItemMgt : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE CreateEnumerator(REFIID riid, LPUNKNOWN* ppUnk) = 0;
 };
 
-struct IEnumOPCItemAttributes : public IUnknown {
+struct __declspec(uuid("39c13a55-011e-11d0-9675-0020afd8adb3")) IEnumOPCItemAttributes : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE Next(ULONG celt, OPCITEMATTRIBUTES** ppItemArray,
                                            ULONG* pceltFetched) = 0;
     virtual HRESULT STDMETHODCALLTYPE Skip(ULONG celt) = 0;
@@ -282,7 +282,7 @@ struct IEnumOPCItemAttributes : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE Clone(IEnumOPCItemAttributes** ppEnumItemAttributes) = 0;
 };
 
-struct IOPCDataCallback : public IUnknown {
+struct __declspec(uuid("39c13a70-011e-11d0-9675-0020afd8adb3")) IOPCDataCallback : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE OnDataChange(DWORD dwTransid, OPCHANDLE hGroup,
                                                    HRESULT hrMasterquality,
                                                    HRESULT hrMastererror, DWORD dwCount,
@@ -302,7 +302,7 @@ struct IOPCDataCallback : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE OnCancelComplete(DWORD dwTransid, OPCHANDLE hGroup) = 0;
 };
 
-struct IOPCAsyncIO2 : public IUnknown {
+struct __declspec(uuid("39c13a71-011e-11d0-9675-0020afd8adb3")) IOPCAsyncIO2 : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE Read(DWORD dwCount, OPCHANDLE* phServer,
                                            DWORD dwTransactionID, DWORD* pdwCancelID,
                                            HRESULT** ppErrors) = 0;
@@ -316,7 +316,7 @@ struct IOPCAsyncIO2 : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetEnable(BOOL* pbEnable) = 0;
 };
 
-struct IOPCItemProperties : public IUnknown {
+struct __declspec(uuid("39c13a72-011e-11d0-9675-0020afd8adb3")) IOPCItemProperties : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE QueryAvailableProperties(LPWSTR szItemID, DWORD* pdwCount,
                                                                DWORD** ppPropertyIDs,
                                                                LPWSTR** ppDescriptions,
@@ -332,7 +332,7 @@ struct IOPCItemProperties : public IUnknown {
 
 // ---------------------------------------------------------------- OPC Common (4.4.3, 4.6.2)
 
-struct IOPCCommon : public IUnknown {
+struct __declspec(uuid("f31dfde2-07b6-11d2-b2d8-0060083ba1fb")) IOPCCommon : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE SetLocaleID(LCID dwLcid) = 0;
     virtual HRESULT STDMETHODCALLTYPE GetLocaleID(LCID* pdwLcid) = 0;
     virtual HRESULT STDMETHODCALLTYPE QueryAvailableLocaleIDs(DWORD* pdwCount,
@@ -341,7 +341,7 @@ struct IOPCCommon : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE SetClientName(LPCWSTR szName) = 0;
 };
 
-struct IOPCShutdown : public IUnknown {
+struct __declspec(uuid("f31dfde1-07b6-11d2-b2d8-0060083ba1fb")) IOPCShutdown : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE ShutdownRequest(LPWSTR szReason) = 0;
 };
 
