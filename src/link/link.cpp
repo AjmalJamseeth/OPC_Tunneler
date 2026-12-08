@@ -195,28 +195,9 @@ Error Link::start() {
     std::weak_ptr<Link> weak = shared_from_this();
     if (listen) {
         tls_server_ = ctx.take();
-        transport::ListenerConfig cfg;
-        cfg.bind_address = settings_.address;
-        cfg.port = settings_.port;
-        cfg.allow = settings_.allow;
-        transport::Listener::Handlers h;
-        h.on_accept = [weak](std::shared_ptr<transport::Connection> c) {
-            if (auto self = weak.lock()) {
-                self->adopt(c, true);
-            } else {
-                c->abort();
-            }
-        };
-        h.on_refused = [](const std::string&, const std::string&) {};  // audit: WP-3.2
-        h.on_error = [](const Error&) {};
-        Result<std::shared_ptr<transport::Listener>> l =
-            transport::Listener::create(io_, cfg, h);
-        if (!l.ok()) {
-            return l.error();
-        }
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            listener_ = l.take();
+        const Error le = open_listener();
+        if (!le.ok()) {
+            return le;
         }
         set_state(LinkState::waiting, "waiting for the peer to connect");
     } else {
@@ -243,6 +224,78 @@ Error Link::start() {
     };
     Ticker::arm(weak, timers_, tick);
     return Error::success();
+}
+
+Error Link::open_listener() {
+    std::weak_ptr<Link> weak = shared_from_this();
+    transport::ListenerConfig cfg;
+    cfg.bind_address = settings_.address;
+    cfg.port = settings_.port;
+    cfg.allow = settings_.allow;
+    cfg.test_fail_accept = settings_.test_hooks.fail_accept;
+    transport::Listener::Handlers h;
+    h.on_accept = [weak](std::shared_ptr<transport::Connection> c) {
+        if (auto self = weak.lock()) {
+            self->adopt(c, true);
+        } else {
+            c->abort();
+        }
+    };
+    h.on_refused = [](const std::string&, const std::string&) {};  // audit: WP-3.2
+    h.on_error = [weak](const Error& e) {
+        if (auto self = weak.lock()) {
+            self->listener_failed(e);
+        }
+    };
+    Result<std::shared_ptr<transport::Listener>> l = transport::Listener::create(io_, cfg, h);
+    if (!l.ok()) {
+        return l.error();
+    }
+    std::shared_ptr<transport::Listener> stale;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_) {
+            stale = l.take();
+        } else {
+            stale = std::move(listener_);
+            listener_ = l.take();
+        }
+    }
+    if (stale) {
+        stale->stop();
+    }
+    return Error::success();
+}
+
+// The listener can no longer accept (for example the process ran out of
+// sockets): record it and open a new listener after a delay, again until it
+// succeeds (review finding R-09). Established connections are not touched.
+void Link::listener_failed(const Error& e) {
+    std::weak_ptr<Link> weak = shared_from_this();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || reconnect_timer_ != 0) {
+            return;
+        }
+        status_.last_error = e.to_string();
+        reconnect_timer_ = timers_.schedule(settings_.reconnect_max_ms, [weak]() {
+            auto self = weak.lock();
+            if (!self) {
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(self->mutex_);
+                self->reconnect_timer_ = 0;
+                if (self->stopped_) {
+                    return;
+                }
+            }
+            const Error again = self->open_listener();
+            if (!again.ok()) {
+                self->listener_failed(again);
+            }
+        });
+    }
 }
 
 void Link::stop() {

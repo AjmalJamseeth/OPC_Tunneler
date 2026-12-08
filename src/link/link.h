@@ -71,6 +71,7 @@ struct LinkSettings {
     struct TestHooks {
         std::function<void(const codec::Message& m)> before_deliver;  // to the layer above
         std::function<void()> before_lost;  // before a lost connection is reported
+        std::function<bool()> fail_accept;  // true: the listener cannot start an accept
     };
     TestHooks test_hooks;
 };
@@ -151,6 +152,8 @@ private:
     void dial();
     void on_dialed(std::uint64_t generation, Result<std::shared_ptr<transport::Connection>> r);
     void adopt(std::shared_ptr<transport::Connection> c, bool server);
+    Error open_listener();
+    void listener_failed(const Error& e);
     void on_tls_established(const std::shared_ptr<Conn>& conn, const transport::TlsInfo& info);
     void on_tls_data(const std::shared_ptr<Conn>& conn, const std::uint8_t* data, std::size_t n);
     void on_tls_closed(const std::shared_ptr<Conn>& conn, const Error& reason);

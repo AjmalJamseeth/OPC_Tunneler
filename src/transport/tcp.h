@@ -158,6 +158,9 @@ struct ListenerConfig {
                                // port before this point
     net::AllowList allow;
     ConnectionLimits limits;
+    // Tests only; empty in the product. Returning true makes the start of an
+    // accept fail, as when the process is out of sockets (WP-1.9, R-09).
+    std::function<bool()> test_fail_accept;
 };
 
 class Listener : public std::enable_shared_from_this<Listener> {
@@ -168,7 +171,8 @@ public:
         // A connection refused by the allow-list, closed before any byte was
         // exchanged. remote is "address:port"; for the audit log (SEC-008).
         std::function<void(const std::string& remote, const std::string& reason)> on_refused;
-        // Accepting stopped because of an error (not after stop()).
+        // Accepting stopped: no accept could be started (not after stop()).
+        // Reported once; the listener is then of no further use.
         std::function<void(const Error& error)> on_error;
     };
 
@@ -185,7 +189,8 @@ private:
     friend struct AcceptOp;
     Listener(IoService& io, const ListenerConfig& config, Handlers handlers);
     Error open();
-    void post_accept();
+    bool post_accept();
+    void refill();
     void on_accept(AcceptOp* op, std::uint32_t error);
 
     IoService& io_;
@@ -196,6 +201,8 @@ private:
     int family_ = 0;
     std::uint16_t port_ = 0;
     std::atomic<bool> stopped_;
+    int accepts_ = 0;             // accepts outstanding; guarded by mutex_
+    bool error_reported_ = false;  // guarded by mutex_
     void* accept_ex_ = nullptr;        // AcceptEx function (not owned)
     void* get_addresses_ = nullptr;    // GetAcceptExSockaddrs function (not owned)
 };

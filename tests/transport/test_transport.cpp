@@ -507,3 +507,44 @@ TEST_CASE("transport.r04_send_never_calls_back") {
     CHECK(closed_on.load() != GetCurrentThreadId());
     closesocket(l);
 }
+
+TEST_CASE("transport.r09_listener_reports_when_it_cannot_accept") {
+    // Review finding R-09: each accept whose start failed was lost for good,
+    // and after four the listener accepted nothing, silently.
+    Net n;
+    std::atomic<bool> failing(false);
+    std::atomic<int> errors(0);
+    transport::ListenerConfig cfg;
+    cfg.bind_address = "127.0.0.1";
+    cfg.test_fail_accept = [&] { return failing.load(); };
+    transport::Listener::Handlers h;
+    h.on_accept = [](std::shared_ptr<transport::Connection> c) { c->abort(); };
+    h.on_error = [&](const Error&) { ++errors; };
+    auto l = transport::Listener::create(n.io, cfg, h);
+    CHECK(l.ok());
+    if (!l.ok()) {
+        return;
+    }
+    auto listener = l.take();
+    // A failed start is retried at the next completion: with starts failing
+    // only for a moment, the listener keeps accepting.
+    failing = true;
+    auto c1 = spancom::test::dial(n.io, "127.0.0.1", listener->port());
+    Sleep(100);
+    failing = false;
+    auto c2 = spancom::test::dial(n.io, "127.0.0.1", listener->port());
+    CHECK(c2 != nullptr);
+    auto c3 = spancom::test::dial(n.io, "127.0.0.1", listener->port());
+    CHECK(c3 != nullptr);
+    CHECK(errors.load() == 0);
+    // With every start failing, the listener runs dry and says so, once.
+    failing = true;
+    for (int i = 0; i < 6; ++i) {
+        auto c = spancom::test::dial(n.io, "127.0.0.1", listener->port());
+        (void)c;
+    }
+    CHECK(wait_for([&] { return errors.load() == 1; }));
+    Sleep(100);
+    CHECK(errors.load() == 1);
+    listener->stop();
+}
