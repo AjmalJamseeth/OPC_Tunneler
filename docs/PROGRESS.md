@@ -4,7 +4,10 @@
 
 **8 December 2026: continuous run in Phase 1 (owner exception ADR-0009). WP-1.7 merged.**
 
-- **Next:** WP-1.8: protocol fuzzing and a scripted peer (TC-114 asks for 24 hours of fuzzing). Brief to be written: `docs/wp/WP-1.8.md`. Branch: `wp/1.8-fuzzing`.
+- **Working on:** WP-1.8 protocol fuzzing and scripted peer. Brief: `docs/wp/WP-1.8.md`. **Branch:** `wp/1.8-fuzzing`.
+  - [x] 1. Brief and progress entry
+  - [ ] 2. Fuzzer and targets; scripted-peer tests; first runs (and fixes)
+  - [ ] 3. 24-hour run script; full run, merge, progress
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
   - WP-1.1 to WP-1.6.
