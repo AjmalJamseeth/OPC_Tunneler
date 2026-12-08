@@ -28,5 +28,11 @@ Entries are added here by the sub-tasks that use them, each with section and pag
 | 4.5.2.1 IOPCItemMgt::AddItems, return codes | 75–76 | same | S_FALSE when some items fail; the item not in the address space reports OPC_E_UNKNOWNITEMID; the others are added |
 | 4.5.5.1 IOPCSyncIO::Read, return codes and comments | 93–94 | same | S_FALSE when an item fails; an invalid handle fails only that item, with OPC_E_INVALIDHANDLE |
 | 4.5.5.2 IOPCSyncIO::Write, return codes | 96–97 | same | S_FALSE when an item fails; OPC_E_BADRIGHTS for an item that cannot be written |
+| 4.3.3 Subscription via IOPCDataCallback | 26 | `opc.sim_subscription_async_shutdown` | Active items of an active group, with callbacks enabled, are reported through OnDataChange when value or quality changed; the first callback after connecting carries every active item |
+| 4.6.1.1 IOPCDataCallback::OnDataChange, dwTransid | 133 | same | 0 for changes; for a Refresh2, the client's transaction ID |
+| 4.5.6.1 IOPCAsyncIO2::Read, return codes | 100–101 | same | CONNECT_E_NOCONNECTION when no callback is connected; otherwise the result arrives through OnReadComplete with the client's transaction ID |
+| 4.5.6.2 IOPCAsyncIO2::Write | 102–103 | same | The result arrives through OnWriteComplete with the client's transaction ID |
+| 4.5.6.3 IOPCAsyncIO2::Refresh2 | 103–104 | same | OnDataChange for every active item with the client's transaction ID; E_FAIL for an inactive group or a group without active items |
+| 4.4.5 IConnectionPointContainer on OPCServer; 4.6.2 IOPCShutdown | 40; 140 | same | The client connects IOPCShutdown through the server's connection point and receives ShutdownRequest with a reason |
 
 These behaviours are implemented by the test simulation server (`tests/opcsim`) and are checked on it through the real proxy. The connector tests that follow use them as the expected reactions of a conforming server.

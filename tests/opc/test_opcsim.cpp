@@ -3,7 +3,16 @@
 // order of src/opc/opc_da.h: the proxy dispatches by method position.
 // Expected results: tests/citations/da-2.05a.md, "Behaviour".
 #include <windows.h>
+#include <ocidl.h>
+#include <olectl.h>
 #include <wrl/client.h>
+
+#include <atomic>
+#include <functional>
+#include <mutex>
+#include <thread>
+#include <utility>
+#include <vector>
 
 #include <cstdio>
 #include <string>
@@ -197,4 +206,341 @@ TEST_CASE("opc.sim_groups_items_sync_io") {
     sync.Reset();
     items.Reset();
     CHECK(server->RemoveGroup(hgroup, FALSE) == S_OK);
+}
+
+namespace {
+
+// The client's callback object: records what the server sends.
+class Sink : public opc::IOPCDataCallback, public opc::IOPCShutdown {
+public:
+    struct Change {
+        DWORD transid = 0;
+        std::vector<opc::OPCHANDLE> clients;
+        std::vector<LONG> values;  // VT_I4 values, 0 for others
+    };
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == opc::IID_IOPCDataCallback) {
+            *ppv = static_cast<opc::IOPCDataCallback*>(this);
+        } else if (riid == opc::IID_IOPCShutdown) {
+            *ppv = static_cast<opc::IOPCShutdown*>(this);
+        } else {
+            *ppv = nullptr;
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP OnDataChange(DWORD transid, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n,
+                              opc::OPCHANDLE* clients, VARIANT* values, WORD*, FILETIME*,
+                              HRESULT*) override {
+        record(&changes_, transid, n, clients, values);
+        return S_OK;
+    }
+    STDMETHODIMP OnReadComplete(DWORD transid, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n,
+                                opc::OPCHANDLE* clients, VARIANT* values, WORD*, FILETIME*,
+                                HRESULT*) override {
+        record(&reads_, transid, n, clients, values);
+        return S_OK;
+    }
+    STDMETHODIMP OnWriteComplete(DWORD transid, opc::OPCHANDLE, HRESULT master, DWORD n,
+                                 opc::OPCHANDLE* clients, HRESULT*) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        writes_.push_back(std::make_pair(transid, master));
+        (void)n;
+        (void)clients;
+        return S_OK;
+    }
+    STDMETHODIMP OnCancelComplete(DWORD, opc::OPCHANDLE) override { return S_OK; }
+    STDMETHODIMP ShutdownRequest(LPWSTR reason) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        shutdown_ = reason != nullptr ? reason : L"";
+        return S_OK;
+    }
+
+    std::vector<Change> changes() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return changes_;
+    }
+    std::vector<Change> reads() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return reads_;
+    }
+    std::vector<std::pair<DWORD, HRESULT>> writes() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return writes_;
+    }
+    std::wstring shutdown() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return shutdown_;
+    }
+
+private:
+    void record(std::vector<Change>* to, DWORD transid, DWORD n, opc::OPCHANDLE* clients,
+                VARIANT* values) {
+        Change c;
+        c.transid = transid;
+        for (DWORD i = 0; i < n; ++i) {
+            c.clients.push_back(clients[i]);
+            c.values.push_back(values[i].vt == VT_I4 ? values[i].lVal : 0);
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        to->push_back(c);
+    }
+    std::atomic<ULONG> refs_{0};
+    std::mutex mutex_;
+    std::vector<Change> changes_;
+    std::vector<Change> reads_;
+    std::vector<std::pair<DWORD, HRESULT>> writes_;
+    std::wstring shutdown_;
+};
+
+bool wait_until(const std::function<bool()>& pred, unsigned ms) {
+    const ULONGLONG end = GetTickCount64() + ms;
+    while (GetTickCount64() < end) {
+        if (pred()) return true;
+        Sleep(20);
+    }
+    return pred();
+}
+
+struct Group {
+    opc::OPCHANDLE handle = 0;
+    ComPtr<opc::IOPCItemMgt> items;
+    std::vector<opc::OPCHANDLE> server_handles;
+};
+
+// A group with the given items (client handles 1, 2, 3, ...).
+bool add_group(opc::IOPCServer* server, const wchar_t* name, DWORD rate,
+               const std::vector<std::wstring>& ids, Group* g) {
+    DWORD revised = 0;
+    if (FAILED(server->AddGroup(name, TRUE, rate, 50, nullptr, nullptr, 0, &g->handle, &revised,
+                                opc::IID_IOPCItemMgt,
+                                reinterpret_cast<LPUNKNOWN*>(g->items.GetAddressOf())))) {
+        return false;
+    }
+    std::vector<opc::OPCITEMDEF> defs(ids.size());
+    std::vector<std::wstring> copies = ids;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        defs[i] = opc::OPCITEMDEF();
+        defs[i].szItemID = &copies[i][0];
+        defs[i].bActive = TRUE;
+        defs[i].hClient = static_cast<opc::OPCHANDLE>(i + 1);
+    }
+    opc::OPCITEMRESULT* results = nullptr;
+    HRESULT* errors = nullptr;
+    const HRESULT hr = g->items->AddItems(static_cast<DWORD>(ids.size()), defs.data(), &results,
+                                          &errors);
+    bool ok = hr == S_OK;
+    for (std::size_t i = 0; ok && i < ids.size(); ++i) {
+        g->server_handles.push_back(results[i].hServer);
+    }
+    CoTaskMemFree(results);
+    CoTaskMemFree(errors);
+    return ok;
+}
+
+ComPtr<opc::IOPCServer> connect_sim() {
+    ComPtr<opc::IOPCServer> server;
+    CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                     opc::IID_IOPCServer, reinterpret_cast<void**>(server.GetAddressOf()));
+    return server;
+}
+
+}  // namespace
+
+TEST_CASE("opc.sim_subscription_async_shutdown") {
+    ComScope com;
+    SimRegistration reg;
+    CHECK(reg.ok);
+    ComPtr<opc::IOPCServer> server = connect_sim();
+    CHECK(server);
+    if (!server) return;
+    Group g;
+    CHECK(add_group(server.Get(), L"sub", 100, {L"Ramp.Int4", L"Static.Int4", L"Writable.Int4"}, &g));
+    if (!g.items) return;
+    ComPtr<Sink> sink(new Sink);
+
+    // Without a callback connection, asynchronous reads are refused
+    // (4.5.6.1, pages 100-101).
+    ComPtr<opc::IOPCAsyncIO2> async;
+    CHECK(SUCCEEDED(g.items.As(&async)));
+    DWORD cancel = 0;
+    HRESULT* errors = nullptr;
+    HRESULT hr = async->Read(1, &g.server_handles[1], 41, &cancel, &errors);
+    std::printf("    async read without a connection: 0x%08lX\n", static_cast<unsigned long>(hr));
+    CHECK(hr == CONNECT_E_NOCONNECTION);
+    CoTaskMemFree(errors);
+
+    // Subscription (4.3.3, page 26): the first callback has every active
+    // item; later ones only what changed. Transaction 0 (4.6.1.1, page 133).
+    ComPtr<IConnectionPointContainer> cpc;
+    CHECK(SUCCEEDED(g.items.As(&cpc)));
+    ComPtr<IConnectionPoint> cp;
+    CHECK(SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+    DWORD cookie = 0;
+    CHECK(SUCCEEDED(cp->Advise(static_cast<opc::IOPCDataCallback*>(sink.Get()), &cookie)));
+    CHECK(wait_until([&] { return sink->changes().size() >= 3; }, 5000));
+    const std::vector<Sink::Change> ch = sink->changes();
+    if (ch.size() >= 3) {
+        std::printf("    first change: transaction %lu, %u items; later: %u item(s), client %lu\n",
+                    ch[0].transid, static_cast<unsigned>(ch[0].clients.size()),
+                    static_cast<unsigned>(ch[2].clients.size()),
+                    ch[2].clients.empty() ? 0ul : ch[2].clients[0]);
+        CHECK(ch[0].transid == 0 && ch[0].clients.size() == 3);
+        CHECK(ch[2].transid == 0 && ch[2].clients.size() == 1 && ch[2].clients[0] == 1);
+    }
+
+    // Asynchronous read and write (4.5.6.1, 4.5.6.2): results through the
+    // callback with the client's transaction ID.
+    hr = async->Read(1, &g.server_handles[1], 42, &cancel, &errors);
+    CHECK(hr == S_OK);
+    CoTaskMemFree(errors);
+    CHECK(wait_until([&] { return !sink->reads().empty(); }, 5000));
+    if (!sink->reads().empty()) {
+        const Sink::Change r = sink->reads()[0];
+        std::printf("    read complete: transaction %lu, value %ld\n", r.transid,
+                    r.values.empty() ? 0L : r.values[0]);
+        CHECK(r.transid == 42 && r.values.size() == 1 && r.values[0] == 1234);
+    }
+    VARIANT v;
+    VariantInit(&v);
+    v.vt = VT_I4;
+    v.lVal = 9;
+    hr = async->Write(1, &g.server_handles[2], &v, 43, &cancel, &errors);
+    CHECK(hr == S_OK);
+    CoTaskMemFree(errors);
+    CHECK(wait_until([&] { return !sink->writes().empty(); }, 5000));
+    if (!sink->writes().empty()) {
+        CHECK(sink->writes()[0].first == 43 && sink->writes()[0].second == S_OK);
+    }
+    // The written value arrives as a change (client handle 3, value 9).
+    CHECK(wait_until([&] {
+        for (const Sink::Change& c : sink->changes()) {
+            for (std::size_t i = 0; i < c.clients.size(); ++i) {
+                if (c.clients[i] == 3 && c.values[i] == 9) return true;
+            }
+        }
+        return false;
+    }, 5000));
+
+    // Refresh2 (4.5.6.3, pages 103-104): every active item, with the
+    // client's transaction ID.
+    hr = async->Refresh2(opc::OPC_DS_DEVICE, 44, &cancel);
+    CHECK(hr == S_OK);
+    CHECK(wait_until([&] {
+        for (const Sink::Change& c : sink->changes()) {
+            if (c.transid == 44 && c.clients.size() == 3) return true;
+        }
+        return false;
+    }, 5000));
+
+    // Shutdown request (4.6.2, page 140) through the server's connection point.
+    ComPtr<IConnectionPointContainer> scpc;
+    CHECK(SUCCEEDED(server.As(&scpc)));
+    ComPtr<IConnectionPoint> scp;
+    CHECK(SUCCEEDED(scpc->FindConnectionPoint(opc::IID_IOPCShutdown, &scp)));
+    DWORD scookie = 0;
+    CHECK(SUCCEEDED(scp->Advise(static_cast<opc::IOPCShutdown*>(sink.Get()), &scookie)));
+    Group control;
+    CHECK(add_group(server.Get(), L"control", 1000, {L"Control.Shutdown"}, &control));
+    ComPtr<opc::IOPCSyncIO> csync;
+    if (control.items && SUCCEEDED(control.items.As(&csync))) {
+        VARIANT t;
+        VariantInit(&t);
+        t.vt = VT_BOOL;
+        t.boolVal = VARIANT_TRUE;
+        HRESULT* werr = nullptr;
+        csync->Write(1, &control.server_handles[0], &t, &werr);
+        CoTaskMemFree(werr);
+    }
+    CHECK(wait_until([&] { return !sink->shutdown().empty(); }, 5000));
+    std::printf("    shutdown request: \"%ls\"\n", sink->shutdown().c_str());
+
+    scp->Unadvise(scookie);
+    cp->Unadvise(cookie);
+    csync.Reset();
+    async.Reset();
+    cpc.Reset();
+    scpc.Reset();
+    control.items.Reset();
+    g.items.Reset();
+    server->RemoveGroup(control.handle, FALSE);
+    server->RemoveGroup(g.handle, FALSE);
+}
+
+TEST_CASE("opc.sim_hang_on_command") {
+    // The test plan's "simulation server that can hang on command" (Part 3,
+    // 4.1): a read of Hang.Read blocks; another client's calls go on.
+    ComScope com;
+    SimRegistration reg;
+    CHECK(reg.ok);
+    ComPtr<opc::IOPCServer> a = connect_sim();
+    ComPtr<opc::IOPCServer> b = connect_sim();
+    CHECK(a && b);
+    if (!a || !b) return;
+    Group ga;
+    Group gb;
+    CHECK(add_group(a.Get(), L"hang", 1000, {L"Hang.Read"}, &ga));
+    CHECK(add_group(b.Get(), L"other", 1000, {L"Static.Int4", L"Control.ReleaseHang"}, &gb));
+    ComPtr<opc::IOPCSyncIO> sa;
+    ComPtr<opc::IOPCSyncIO> sb;
+    CHECK(ga.items && SUCCEEDED(ga.items.As(&sa)));
+    CHECK(gb.items && SUCCEEDED(gb.items.As(&sb)));
+    if (!sa || !sb) return;
+    std::atomic<bool> returned(false);
+    std::atomic<ULONGLONG> took(0);
+    opc::IOPCSyncIO* raw_a = sa.Get();
+    opc::OPCHANDLE h_hang = ga.server_handles[0];
+    std::thread reader([raw_a, h_hang, &returned, &took] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const ULONGLONG t0 = GetTickCount64();
+        opc::OPCITEMSTATE* st = nullptr;
+        HRESULT* err = nullptr;
+        opc::OPCHANDLE h = h_hang;
+        raw_a->Read(opc::OPC_DS_DEVICE, 1, &h, &st, &err);
+        took = GetTickCount64() - t0;
+        if (st != nullptr) VariantClear(&st[0].vDataValue);
+        CoTaskMemFree(st);
+        CoTaskMemFree(err);
+        returned = true;
+        CoUninitialize();
+    });
+    Sleep(500);
+    CHECK(!returned.load());  // hung
+    // The other client is not affected.
+    opc::OPCITEMSTATE* st = nullptr;
+    HRESULT* err = nullptr;
+    const ULONGLONG t0 = GetTickCount64();
+    CHECK(sb->Read(opc::OPC_DS_DEVICE, 1, &gb.server_handles[0], &st, &err) == S_OK);
+    const ULONGLONG other_ms = GetTickCount64() - t0;
+    if (st != nullptr) VariantClear(&st[0].vDataValue);
+    CoTaskMemFree(st);
+    CoTaskMemFree(err);
+    // Release the hang.
+    VARIANT t;
+    VariantInit(&t);
+    t.vt = VT_BOOL;
+    t.boolVal = VARIANT_TRUE;
+    HRESULT* werr = nullptr;
+    CHECK(sb->Write(1, &gb.server_handles[1], &t, &werr) == S_OK);
+    CoTaskMemFree(werr);
+    CHECK(wait_until([&] { return returned.load(); }, 5000));
+    reader.join();
+    std::printf("    other client's read took %llu ms while the hang lasted; the hung read "
+                "returned after %llu ms\n", other_ms, took.load());
+    CHECK(other_ms < 1000);
+    CHECK(took.load() >= 500);
+    sa.Reset();
+    sb.Reset();
+    ga.items.Reset();
+    gb.items.Reset();
+    a->RemoveGroup(ga.handle, FALSE);
+    b->RemoveGroup(gb.handle, FALSE);
 }

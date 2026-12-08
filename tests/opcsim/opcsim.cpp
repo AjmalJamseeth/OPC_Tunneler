@@ -12,11 +12,21 @@
 //   Static.Int4, Static.R8, Static.String, Static.Bool    read-only constants
 //   Writable.Int4, Writable.R8, Writable.String           read and write
 //   Ramp.Int4                                             +1 every 100 ms
+//   Hang.Read             a read of it blocks until Control.ReleaseHang is
+//                         written (from any client), or for 60 s at most
+//   Control.ReleaseHang   write anything: releases one blocked read
+//   Control.Shutdown      write anything: the server sends IOPCShutdown
 #include <windows.h>
+#include <ocidl.h>
+#include <olectl.h>
 #include <wrl/client.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
+#include <functional>
+#include <thread>
 #include <cwchar>
 #include <map>
 #include <memory>
@@ -33,7 +43,8 @@ using namespace spancom::opc;
 
 namespace {
 
-HANDLE g_done = nullptr;  // set when the last object is gone
+HANDLE g_done = nullptr;     // set when the last object is gone
+HANDLE g_release = nullptr;  // releases one read of Hang.Read
 
 // Every object holds the server process: the process ends with the last one.
 struct ProcessRef {
@@ -91,6 +102,9 @@ public:
         SimItem* w = add(L"Writable.String", VT_BSTR, true);
         w->value.bstrVal = SysAllocString(L"");
         add(L"Ramp.Int4", VT_I4, false)->value.lVal = 0;
+        add(L"Hang.Read", VT_I4, false)->value.lVal = 0;
+        add(L"Control.ReleaseHang", VT_BOOL, true)->value.boolVal = VARIANT_FALSE;
+        add(L"Control.Shutdown", VT_BOOL, true)->value.boolVal = VARIANT_FALSE;
         start_ = GetTickCount64();
     }
     ~AddressSpace() {
@@ -102,8 +116,17 @@ public:
     VARTYPE canonical(const std::wstring& id) const { return items_.at(id)->canonical; }
     DWORD rights(const std::wstring& id) const { return items_.at(id)->rights; }
 
+    // Called (without a lock) when Control.Shutdown is written.
+    void set_shutdown_hook(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        shutdown_hook_ = std::move(hook);
+    }
+
     // The current value, converted to vt (VT_EMPTY: canonical).
     HRESULT read(const std::wstring& id, VARTYPE vt, VARIANT* out, FILETIME* stamp) {
+        if (id == L"Hang.Read") {
+            WaitForSingleObject(g_release, 60000);  // the hang on command
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         SimItem& it = *items_.at(id);
         if (id == L"Ramp.Int4") {
@@ -116,6 +139,19 @@ public:
     }
 
     HRESULT write(const std::wstring& id, const VARIANT& v) {
+        if (id == L"Control.ReleaseHang") {
+            SetEvent(g_release);
+            return S_OK;
+        }
+        if (id == L"Control.Shutdown") {
+            std::function<void()> hook;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                hook = shutdown_hook_;
+            }
+            if (hook) hook();
+            return S_OK;
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         SimItem& it = *items_.at(id);
         if ((it.rights & OPC_WRITEABLE) == 0) {
@@ -146,16 +182,108 @@ private:
     std::mutex mutex_;
     std::map<std::wstring, std::unique_ptr<SimItem>> items_;
     ULONGLONG start_ = 0;
+    std::function<void()> shutdown_hook_;
+};
+
+// ------------------------------------------------------------ connection point
+
+// One connection point with at most one sink, part of its owner object: its
+// reference count is the owner's.
+template <typename Sink>
+class SinkPoint : public IConnectionPoint {
+public:
+    SinkPoint(IUnknown* owner, IConnectionPointContainer* container)
+        : owner_(owner), container_(container) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IConnectionPoint) {
+            *ppv = static_cast<IConnectionPoint*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return owner_->AddRef(); }
+    STDMETHODIMP_(ULONG) Release() override { return owner_->Release(); }
+    STDMETHODIMP GetConnectionInterface(IID* iid) override {
+        if (iid == nullptr) return E_POINTER;
+        *iid = __uuidof(Sink);
+        return S_OK;
+    }
+    STDMETHODIMP GetConnectionPointContainer(IConnectionPointContainer** c) override {
+        if (c == nullptr) return E_POINTER;
+        *c = container_;
+        container_->AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP Advise(IUnknown* unk, DWORD* cookie) override {
+        if (unk == nullptr || cookie == nullptr) return E_POINTER;
+        ComPtr<Sink> sink;
+        if (FAILED(unk->QueryInterface(__uuidof(Sink), reinterpret_cast<void**>(sink.GetAddressOf())))) {
+            return CONNECT_E_CANNOTCONNECT;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (sink_) return CONNECT_E_ADVISELIMIT;
+        sink_ = sink;
+        *cookie = 1;
+        return S_OK;
+    }
+    STDMETHODIMP Unadvise(DWORD cookie) override {
+        ComPtr<Sink> old;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (cookie != 1 || !sink_) return CONNECT_E_NOCONNECTION;
+            old.Swap(sink_);
+        }
+        return S_OK;  // the sink is released here, outside the lock
+    }
+    STDMETHODIMP EnumConnections(IEnumConnections**) override { return E_NOTIMPL; }
+
+    ComPtr<Sink> sink() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return sink_;
+    }
+    void drop() {
+        ComPtr<Sink> old;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            old.Swap(sink_);
+        }
+    }
+
+private:
+    IUnknown* owner_;                         // not owned: the point is part of it
+    IConnectionPointContainer* container_;    // not owned: the same object
+    std::mutex mutex_;
+    ComPtr<Sink> sink_;
 };
 
 // ------------------------------------------------------------ group
 
-class SimGroup : public IOPCItemMgt, public IOPCGroupStateMgt, public IOPCSyncIO {
+class SimGroup : public IOPCItemMgt,
+                 public IOPCGroupStateMgt,
+                 public IOPCSyncIO,
+                 public IOPCAsyncIO2,
+                 public IConnectionPointContainer {
 public:
     SimGroup(std::shared_ptr<AddressSpace> space, const std::wstring& name, OPCHANDLE server,
              OPCHANDLE client, DWORD rate, BOOL active, DWORD lcid)
         : space_(std::move(space)), name_(name), server_handle_(server), client_handle_(client),
-          rate_(rate), active_(active), lcid_(lcid) {}
+          rate_(rate), active_(active), lcid_(lcid),
+          point_(static_cast<IOPCItemMgt*>(this), static_cast<IConnectionPointContainer*>(this)) {
+        worker_ = std::thread([this] { work(); });
+    }
+    ~SimGroup() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        worker_.join();
+        for (auto& kv : last_sent_) VariantClear(&kv.second);
+        point_.drop();
+    }
 
     // IUnknown
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
@@ -167,6 +295,10 @@ public:
             *ppv = static_cast<IOPCGroupStateMgt*>(this);
         } else if (riid == IID_IOPCSyncIO) {
             *ppv = static_cast<IOPCSyncIO*>(this);
+        } else if (riid == IID_IOPCAsyncIO2) {
+            *ppv = static_cast<IOPCAsyncIO2*>(this);
+        } else if (riid == IID_IConnectionPointContainer) {
+            *ppv = static_cast<IConnectionPointContainer*>(this);
         } else {
             return E_NOINTERFACE;
         }
@@ -218,6 +350,7 @@ public:
             it.active = defs[i].bActive;
             it.requested = defs[i].vtRequestedDataType;
             const OPCHANDLE h = next_item_++;
+            it.server = h;
             items_[h] = it;
             (*results)[i].hServer = h;
             (*results)[i].vtCanonicalDataType = space_->canonical(id);
@@ -338,10 +471,106 @@ public:
         return all_ok ? S_OK : S_FALSE;
     }
 
+    // IConnectionPointContainer (4.5.7): IOPCDataCallback only.
+    STDMETHODIMP EnumConnectionPoints(IEnumConnectionPoints**) override { return E_NOTIMPL; }
+    STDMETHODIMP FindConnectionPoint(REFIID riid, IConnectionPoint** cp) override {
+        if (cp == nullptr) return E_POINTER;
+        *cp = nullptr;
+        if (riid != IID_IOPCDataCallback) return CONNECT_E_NOCONNECTION;
+        *cp = &point_;
+        point_.AddRef();
+        return S_OK;
+    }
+
+    // IOPCAsyncIO2 (4.5.6). Results arrive through the callback, from the
+    // group's worker thread.
+    STDMETHODIMP Read(DWORD n, OPCHANDLE* h, DWORD transid, DWORD* cancel,
+                      HRESULT** errors) override {
+        if (n == 0 || h == nullptr || cancel == nullptr || errors == nullptr) return E_INVALIDARG;
+        if (!point_.sink()) return CONNECT_E_NOCONNECTION;
+        std::vector<Item> found;
+        const HRESULT hr = collect(n, h, errors, &found);
+        if (FAILED(hr)) return hr;
+        if (found.empty()) return S_FALSE;
+        *cancel = ++next_cancel_;
+        post([this, transid, found](IOPCDataCallback* cb) { send_values(cb, transid, found, true); });
+        return hr;
+    }
+    STDMETHODIMP Write(DWORD n, OPCHANDLE* h, VARIANT* v, DWORD transid, DWORD* cancel,
+                       HRESULT** errors) override {
+        if (n == 0 || h == nullptr || v == nullptr || cancel == nullptr || errors == nullptr) {
+            return E_INVALIDARG;
+        }
+        if (!point_.sink()) return CONNECT_E_NOCONNECTION;
+        std::vector<Item> found;
+        const HRESULT hr = collect(n, h, errors, &found);
+        if (FAILED(hr)) return hr;
+        std::vector<VARIANT> values;
+        for (DWORD i = 0; i < n; ++i) {
+            if (SUCCEEDED((*errors)[i])) {
+                VARIANT c;
+                VariantInit(&c);
+                VariantCopy(&c, &v[i]);
+                values.push_back(c);
+            }
+        }
+        if (found.empty()) return S_FALSE;
+        *cancel = ++next_cancel_;
+        const OPCHANDLE group = client_handle_;
+        std::shared_ptr<AddressSpace> space = space_;
+        post([transid, found, values, group, space](IOPCDataCallback* cb) mutable {
+            std::vector<OPCHANDLE> clients;
+            std::vector<HRESULT> results;
+            bool all_ok = true;
+            for (std::size_t i = 0; i < found.size(); ++i) {
+                clients.push_back(found[i].client);
+                results.push_back(space->write(found[i].id, values[i]));
+                if (FAILED(results.back())) all_ok = false;
+                VariantClear(&values[i]);
+            }
+            if (cb != nullptr) {
+                cb->OnWriteComplete(transid, group, all_ok ? S_OK : S_FALSE,
+                                    static_cast<DWORD>(clients.size()), clients.data(),
+                                    results.data());
+            }
+        });
+        return hr;
+    }
+    STDMETHODIMP Refresh2(OPCDATASOURCE source, DWORD transid, DWORD* cancel) override {
+        if (cancel == nullptr) return E_INVALIDARG;
+        if (source != OPC_DS_CACHE && source != OPC_DS_DEVICE) return E_INVALIDARG;
+        if (!point_.sink()) return CONNECT_E_NOCONNECTION;
+        std::vector<Item> active;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!active_) return E_FAIL;  // 4.5.6.3: an inactive group
+            for (const auto& kv : items_) {
+                if (kv.second.active && kv.second.id != L"Hang.Read") active.push_back(kv.second);
+            }
+        }
+        if (active.empty()) return E_FAIL;  // 4.5.6.3: no active item
+        *cancel = ++next_cancel_;
+        post([this, transid, active](IOPCDataCallback* cb) { send_values(cb, transid, active, false); });
+        return S_OK;
+    }
+    STDMETHODIMP Cancel2(DWORD) override { return E_FAIL; }  // always too late here
+    STDMETHODIMP SetEnable(BOOL enable) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        enabled_ = enable;
+        return S_OK;
+    }
+    STDMETHODIMP GetEnable(BOOL* enable) override {
+        if (enable == nullptr) return E_INVALIDARG;
+        std::lock_guard<std::mutex> lock(mutex_);
+        *enable = enabled_;
+        return S_OK;
+    }
+
 private:
     static const DWORD kMinRateMs = 100;
     struct Item {
         std::wstring id;
+        OPCHANDLE server = 0;
         OPCHANDLE client = 0;
         BOOL active = TRUE;
         VARTYPE requested = VT_EMPTY;
@@ -365,10 +594,134 @@ private:
         return all_ok ? S_OK : S_FALSE;
     }
 
+    // Valid handles into items; per-item errors as for the other methods.
+    HRESULT collect(DWORD n, OPCHANDLE* h, HRESULT** errors, std::vector<Item>* found) {
+        *errors = co_array<HRESULT>(n);
+        if (*errors == nullptr) return E_OUTOFMEMORY;
+        bool all_ok = true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (DWORD i = 0; i < n; ++i) {
+            auto it = items_.find(h[i]);
+            if (it == items_.end()) {
+                (*errors)[i] = OPC_E_INVALIDHANDLE;
+                all_ok = false;
+            } else {
+                found->push_back(it->second);
+            }
+        }
+        return all_ok ? S_OK : S_FALSE;
+    }
+
+    // OnReadComplete (read) or OnDataChange (refresh, subscription) with
+    // the current values of items.
+    void send_values(IOPCDataCallback* cb, DWORD transid, const std::vector<Item>& list,
+                     bool read) {
+        if (cb == nullptr || list.empty()) return;
+        const DWORD n = static_cast<DWORD>(list.size());
+        std::vector<OPCHANDLE> clients(n);
+        std::vector<VARIANT> values(n);
+        std::vector<WORD> qualities(n);
+        std::vector<FILETIME> stamps(n);
+        std::vector<HRESULT> errors(n);
+        bool all_ok = true;
+        for (DWORD i = 0; i < n; ++i) {
+            clients[i] = list[i].client;
+            errors[i] = space_->read(list[i].id, list[i].requested, &values[i], &stamps[i]);
+            qualities[i] = SUCCEEDED(errors[i]) ? OPC_QUALITY_GOOD : OPC_QUALITY_BAD;
+            if (FAILED(errors[i])) all_ok = false;
+        }
+        const HRESULT master = all_ok ? S_OK : S_FALSE;
+        if (read) {
+            cb->OnReadComplete(transid, client_handle_, master, master, n, clients.data(),
+                               values.data(), qualities.data(), stamps.data(), errors.data());
+        } else {
+            cb->OnDataChange(transid, client_handle_, master, master, n, clients.data(),
+                             values.data(), qualities.data(), stamps.data(), errors.data());
+        }
+        for (VARIANT& v : values) VariantClear(&v);
+    }
+
+    void post(std::function<void(IOPCDataCallback*)> job) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            jobs_.push_back(std::move(job));
+        }
+        cv_.notify_all();
+    }
+
+    // The group's worker: queued callbacks, and the subscription at the
+    // update rate (4.3.3): active items of an active group whose value or
+    // quality changed since the last callback. Callbacks are made without
+    // the group lock.
+    void work() {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        ULONGLONG next_update = GetTickCount64();
+        for (;;) {
+            std::deque<std::function<void(IOPCDataCallback*)>> jobs;
+            std::vector<Item> active;
+            bool update = false;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                const ULONGLONG now = GetTickCount64();
+                const DWORD wait = next_update > now ? static_cast<DWORD>(next_update - now) : 0;
+                cv_.wait_for(lock, std::chrono::milliseconds(wait),
+                             [this] { return stop_ || !jobs_.empty(); });
+                if (stop_) break;
+                jobs.swap(jobs_);
+                if (GetTickCount64() >= next_update) {
+                    next_update = GetTickCount64() + rate_;
+                    update = active_ && enabled_;
+                    if (update) {
+                        for (const auto& kv : items_) {
+                            if (kv.second.active && kv.second.id != L"Hang.Read") {
+                                Item it = kv.second;
+                                it.server = kv.first;
+                                active.push_back(it);
+                            }
+                        }
+                    }
+                }
+            }
+            ComPtr<IOPCDataCallback> cb = point_.sink();
+            for (auto& job : jobs) job(cb.Get());
+            if (update && cb) {
+                subscription_cycle(cb.Get(), active);
+            }
+        }
+        CoUninitialize();
+    }
+
+    void subscription_cycle(IOPCDataCallback* cb, const std::vector<Item>& active) {
+        std::vector<Item> changed;
+        for (const Item& it : active) {
+            VARIANT v;
+            FILETIME ft;
+            if (FAILED(space_->read(it.id, it.requested, &v, &ft))) continue;
+            auto last = last_sent_.find(it.server);
+            bool differs = last == last_sent_.end();
+            if (!differs) {
+                differs = VarCmp(&v, &last->second, LOCALE_USER_DEFAULT, 0) != VARCMP_EQ;
+                VariantClear(&last->second);
+                last->second = v;
+            } else {
+                last_sent_[it.server] = v;
+            }
+            if (differs) changed.push_back(it);
+        }
+        send_values(cb, 0, changed, false);  // transaction 0: a change (4.6.1.1)
+    }
+
     ProcessRef process_;
     std::atomic<ULONG> refs_{0};
     std::shared_ptr<AddressSpace> space_;
     std::mutex mutex_;
+    std::condition_variable cv_;
+    bool stop_ = false;
+    BOOL enabled_ = TRUE;
+    std::deque<std::function<void(IOPCDataCallback*)>> jobs_;
+    std::map<OPCHANDLE, VARIANT> last_sent_;  // worker thread only
+    std::atomic<DWORD> next_cancel_{0};
+    std::thread worker_;
     std::wstring name_;
     OPCHANDLE server_handle_;
     OPCHANDLE client_handle_;
@@ -378,13 +731,49 @@ private:
     FLOAT deadband_ = 0.0f;
     std::map<OPCHANDLE, Item> items_;
     OPCHANDLE next_item_ = 1;
+    SinkPoint<IOPCDataCallback> point_;
 };
 
 // ------------------------------------------------------------ server
 
-class SimServer : public IOPCServer, public IOPCCommon {
+class SimServer : public IOPCServer, public IOPCCommon, public IConnectionPointContainer {
 public:
-    SimServer() : space_(std::make_shared<AddressSpace>()), start_(now_ft()) {}
+    SimServer()
+        : space_(std::make_shared<AddressSpace>()),
+          start_(now_ft()),
+          point_(static_cast<IOPCServer*>(this), static_cast<IConnectionPointContainer*>(this)) {
+        // Control.Shutdown: tell the client through IOPCShutdown (4.6.2),
+        // from a thread of its own, as a server shutting down would.
+        SinkPoint<IOPCShutdown>* point = &point_;
+        space_->set_shutdown_hook([point] {
+            ComPtr<IOPCShutdown> sink = point->sink();
+            if (!sink) return;
+            CoAddRefServerProcess();
+            std::thread([sink]() mutable {
+                CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                wchar_t reason[] = L"test shutdown requested";
+                sink->ShutdownRequest(reason);
+                sink.Reset();
+                CoUninitialize();
+                if (CoReleaseServerProcess() == 0) SetEvent(g_done);
+            }).detach();
+        });
+    }
+    ~SimServer() {
+        space_->set_shutdown_hook(std::function<void()>());  // groups may outlive the server
+        point_.drop();
+    }
+
+    // IConnectionPointContainer (4.4.5): IOPCShutdown only.
+    STDMETHODIMP EnumConnectionPoints(IEnumConnectionPoints**) override { return E_NOTIMPL; }
+    STDMETHODIMP FindConnectionPoint(REFIID riid, IConnectionPoint** cp) override {
+        if (cp == nullptr) return E_POINTER;
+        *cp = nullptr;
+        if (riid != IID_IOPCShutdown) return CONNECT_E_NOCONNECTION;
+        *cp = &point_;
+        point_.AddRef();
+        return S_OK;
+    }
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (ppv == nullptr) return E_POINTER;
@@ -393,6 +782,8 @@ public:
             *ppv = static_cast<IOPCServer*>(this);
         } else if (riid == IID_IOPCCommon) {
             *ppv = static_cast<IOPCCommon*>(this);
+        } else if (riid == IID_IConnectionPointContainer) {
+            *ppv = static_cast<IConnectionPointContainer*>(this);
         } else {
             return E_NOINTERFACE;
         }
@@ -505,6 +896,7 @@ private:
     OPCHANDLE next_group_ = 1;
     FILETIME start_;
     LCID lcid_ = LOCALE_SYSTEM_DEFAULT;
+    SinkPoint<IOPCShutdown> point_;
 };
 
 // ------------------------------------------------------------ factory and main
@@ -591,7 +983,8 @@ int wmain(int argc, wchar_t** argv) {
     CoInitializeSecurity(nullptr, -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_DEFAULT,
                          RPC_C_IMP_LEVEL_IDENTIFY, nullptr, EOAC_NONE, nullptr);
     g_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (g_done == nullptr) {
+    g_release = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // auto-reset: one read each
+    if (g_done == nullptr || g_release == nullptr) {
         CoUninitialize();
         return 1;
     }
