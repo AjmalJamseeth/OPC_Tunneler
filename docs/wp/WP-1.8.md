@@ -53,6 +53,23 @@ No OPC behaviour. The checks named are those of the protocol description (`docs/
 | `peer.conformance_*` (10 tests) | The link's reaction to each misbehaviour above: ERROR with the named check, connection closed |
 | `peer.fuzz_frames_over_tls` | Link-level fuzz for 20 s |
 
+## Findings and checks (8 December 2026)
+
+1. **The fuzzer was proven able to find a real defect.**
+   - The decompressor's offset check was removed on purpose, and the fuzzer run against it for 20 s.
+   - Release build: `FINDING: crash in target decompress`, input saved (36 bytes).
+   - AddressSanitizer build: `FINDING: Debug-library check failed in target decompress`, input saved.
+   - The check was restored; nothing of it was committed.
+   - On the way, the fuzzer was made to report Debug-library checks and "invalid parameter" stops, which otherwise end the program silently or wait on a dialog.
+2. **Finding: the JSON writer lost the type of whole-valued doubles (WP-1.1 code).**
+   - In the legacy build the input `-0e2` read as the double −0.0, was written as `-0`, and read back as the integer 0, so the sign and the type were lost.
+   - Fix: a double that would print like an integer keeps a fraction part (`-0.0`, `2.0`).
+   - New unit test `core.json_writer_double_keeps_type`: it failed before the fix and passes after it.
+   - The configuration file has only integers, so no configuration was affected.
+3. **Memory growth limits.**
+   - The AddressSanitizer build keeps freed memory in a quarantine. The fuzz tests run there with `ASAN_OPTIONS=quarantine_size_mb=4`.
+   - The growth limit is 16 MiB in that build and 4 MiB in the others. A real leak over the 24-hour run would exceed both by far.
+
 ## Files allowed to change
 
 `tests/fuzz/**`, `tests/peer/**`, `tests/CMakeLists.txt`, `tests/link/**` (shared helpers), `docs/wp/WP-1.8.md`, `docs/PROGRESS.md`. Product source only to fix a finding, each recorded here.

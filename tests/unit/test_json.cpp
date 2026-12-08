@@ -2,6 +2,7 @@
 // 2017): section 2 (grammar, whitespace), 4 (objects; duplicate names are
 // refused here, which the RFC permits), 5 (arrays), 6 (numbers), 7 (strings
 // and escapes), 8.1 (UTF-8).
+#include <cmath>
 #include <string>
 
 #include "core/json.h"
@@ -276,4 +277,17 @@ TEST_CASE("core.json_writer_round_trip") {
     o.set("two", json::Value::make_array());
     o.set("one", json::Value::make_bool(false));  // replaces, keeps position
     CHECK_STR_EQ(json::write(o), "{\n  \"one\": false,\n  \"two\": []\n}\n");
+}
+
+TEST_CASE("core.json_writer_double_keeps_type") {
+    // Found by the fuzzer (WP-1.8): "-0e2" read as the double -0.0 was
+    // written as "-0", which reads back as the integer 0. A double that
+    // would print like an integer keeps a fraction part.
+    CHECK_STR_EQ(json::write(json::Value::make_number(-0.0)), "-0.0\n");
+    CHECK_STR_EQ(json::write(json::Value::make_number(2.0)), "2.0\n");
+    CHECK_STR_EQ(json::write(json::Value::make_number(1e15)), "1e+15\n");
+    json::Value v;
+    CHECK(parses("-0e2", &v) && !v.is_integer());
+    json::Value back;
+    CHECK(parses(json::write(v), &back) && !back.is_integer() && std::signbit(back.as_double()));
 }

@@ -6,7 +6,7 @@
 
 - **Working on:** WP-1.8 protocol fuzzing and scripted peer. Brief: `docs/wp/WP-1.8.md`. **Branch:** `wp/1.8-fuzzing`.
   - [x] 1. Brief and progress entry
-  - [ ] 2. Fuzzer and targets; scripted-peer tests; first runs (and fixes)
+  - [ ] 2. Fuzzer and targets; scripted-peer tests; first runs (and fixes). *In progress: the fuzzer is done; it was shown able to find a planted bug, and it found one real defect, now fixed (JSON writer, see the brief). The scripted peer is next.*
   - [ ] 3. 24-hour run script; full run, merge, progress
 - **Finished:**
   - Phase 0, desk work: WP-0.1, WP-0.3; the desk parts of WP-0.2 and WP-0.5; the WP-0.6 note.
