@@ -21,6 +21,8 @@
 #include "core/net_address.h"
 #include "transport/io_service.h"
 
+struct addrinfo;  // Winsock
+
 namespace spancom {
 namespace transport {
 
@@ -57,7 +59,9 @@ public:
     struct Handlers {
         // Received bytes, in order. The pointer is valid during the call only.
         std::function<void(const std::uint8_t* data, std::size_t size)> on_data;
-        // Exactly once: peer closed (code ok), error, or close()/abort().
+        // Exactly once: peer closed (code ok), error, or close()/abort(). It can
+        // arrive after abort() has returned (a pending receive is cancelled
+        // first), so whatever the handlers refer to must stay alive until then.
         std::function<void(const Error& reason)> on_closed;
     };
 
@@ -74,8 +78,9 @@ public:
     // exceed its limit, and with io_error after the connection has closed.
     Error send(std::string bytes);
 
-    // Bytes queued but not yet handed to Windows.
+    // Bytes queued but not yet confirmed sent by Windows, and the limit.
     std::size_t queued_bytes() const;
+    std::size_t send_queue_limit() const { return limits_.send_queue_bytes; }
 
     // Pauses or resumes receiving (back-pressure). Data already received is
     // still delivered.
@@ -104,6 +109,7 @@ private:
     void on_write(WriteOp* op, std::uint32_t bytes, std::uint32_t error);
     void finish(const Error& reason);
     void release_socket_if_idle();
+    void cancel_if_finished();
     void deliver_closed_if_due();
     void shutdown_send_if_due_locked();
 
@@ -215,6 +221,7 @@ private:
     Dialer(IoService& io, const DialConfig& config, ResultHandler on_result);
     void run();
     Result<std::shared_ptr<Connection>> attempt();
+    Result<UniqueSocket> connect_one(const addrinfo* ai, const std::string& target);
 
     IoService& io_;
     DialConfig config_;

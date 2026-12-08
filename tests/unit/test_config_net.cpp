@@ -70,3 +70,31 @@ TEST_CASE("core.config_default_port") {
     l.port = 50123;
     CHECK(cfg::effective_port(l) == 50123);
 }
+
+TEST_CASE("core.config_tc201_no_plaintext_option") {
+    // SEC-001: there is no way to switch encryption off; such keys are named.
+    const char* attempts[] = {
+        "{ \"name\": \"a\", \"mode\": \"listen\", \"encryption\": false }",
+        "{ \"name\": \"a\", \"mode\": \"listen\", \"tls\": false }",
+        "{ \"name\": \"a\", \"mode\": \"listen\", \"plaintext\": true }",
+        "{ \"name\": \"a\", \"mode\": \"listen\", \"insecure\": true }",
+        "{ \"name\": \"a\", \"mode\": \"listen\", \"cipher_suites\": [\"NULL\"] }",
+    };
+    for (const char* link : attempts) {
+        cfg::Config c;
+        cfg::ConfigError e;
+        const bool accepted = cfg::parse(doc_with_link(link), &c, &e);
+        if (accepted || e.reason.find("encryption cannot be switched off (SEC-001)") ==
+                            std::string::npos) {
+            std::printf("    %s -> %s\n", link, accepted ? "accepted" : e.to_string().c_str());
+            CHECK(false);
+        }
+    }
+    // The same at the top level of the file.
+    cfg::Config c;
+    cfg::ConfigError e;
+    CHECK(!cfg::parse("{\"schema\": 1, \"node\": {\"name\": \"n\", \"role\": \"both\"},"
+                      " \"tls\": {\"enabled\": false}}",
+                      &c, &e));
+    CHECK(e.reason.find("encryption cannot be switched off (SEC-001)") != std::string::npos);
+}

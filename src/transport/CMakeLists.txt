@@ -5,8 +5,10 @@ add_library(spancom_transport STATIC
   io_service.h
   tcp.cpp
   tcp.h
+  tls.cpp
+  tls.h
 )
 target_include_directories(spancom_transport PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(spancom_transport
-  PUBLIC spancom_core ws2_32 mswsock
+  PUBLIC spancom_core spancom_security ws2_32 mswsock
   PRIVATE spancom_build_flags)

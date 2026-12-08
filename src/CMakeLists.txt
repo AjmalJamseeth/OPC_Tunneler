@@ -1,4 +1,5 @@
 add_subdirectory(core)
+add_subdirectory(security)
 add_subdirectory(transport)
 add_subdirectory(service)
 add_subdirectory(transport/tls_trial)
