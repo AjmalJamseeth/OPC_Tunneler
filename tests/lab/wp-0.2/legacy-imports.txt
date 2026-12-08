@@ -15,7 +15,7 @@ WS2_32.dll
   inet_pton
 
 KERNEL32.dll
-  DeleteTimerQueueTimer
+  GetThreadPriority
   SetEndOfFile
   WriteConsoleW
   DecodePointer
@@ -50,6 +50,13 @@ KERNEL32.dll
   MultiByteToWideChar
   WideCharToMultiByte
   Sleep
+  InitializeSRWLock
+  ReleaseSRWLockExclusive
+  AcquireSRWLockExclusive
+  InitializeConditionVariable
+  WakeConditionVariable
+  WakeAllConditionVariable
+  SleepConditionVariableSRW
   GetSystemTimeAsFileTime
   MoveFileExA
   CloseHandle
@@ -87,10 +94,10 @@ KERNEL32.dll
   SignalObjectAndWait
   CreateThread
   SetThreadPriority
-  GetThreadPriority
   GetLogicalProcessorInformation
   CreateTimerQueueTimer
   ChangeTimerQueueTimer
+  DeleteTimerQueueTimer
   GetNumaHighestNodeNumber
   GetProcessAffinityMask
   SetThreadAffinityMask

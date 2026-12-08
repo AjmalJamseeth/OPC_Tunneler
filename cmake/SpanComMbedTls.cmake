@@ -13,7 +13,12 @@ file(GLOB _mbedtls_sources CONFIGURE_DEPENDS
   "${_psa}/utilities/*.c"
   "${_psa}/drivers/builtin/src/*.c")
 
-add_library(spancom_mbedtls STATIC ${_mbedtls_sources})
+# Our implementation of the locks the library needs (MBEDTLS_THREADING_ALT).
+# It is our code: our warning level, warnings as errors.
+set(_spancom_threading "${PROJECT_SOURCE_DIR}/src/transport/tls_config/spancom_tls_threading.c")
+set_source_files_properties(${_spancom_threading} PROPERTIES COMPILE_OPTIONS "/W4;/WX")
+
+add_library(spancom_mbedtls STATIC ${_mbedtls_sources} ${_spancom_threading})
 
 target_include_directories(spancom_mbedtls SYSTEM
   PUBLIC

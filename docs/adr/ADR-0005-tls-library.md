@@ -35,3 +35,14 @@ Policy built on it (Part 2, 5.9):
 
 - Lab results on each legacy system (owner).
 - Licence confirmation (WP-0.6, owner).
+
+## Addendum, 8 December 2026: thread safety switched on
+
+- **Found:** during the WP-1.1 full run, `tls.selftest` failed once (`client: handshake failed -0x0087`, `server: handshake failed -0x6E00`). Repeated runs gave about one failure in a thousand handshakes (5 of 5 000); one side reported `PSA_ERROR_CORRUPTION_DETECTED` (-0x0097).
+- **Cause:** the library was built without `MBEDTLS_THREADING_C`. Without it, TF-PSA-Crypto is not thread-safe, and the self-test runs client and server on two threads of one process. The product will use the library from several threads too (one protocol thread per link, Part 2, 6.4), so this was a real defect, not a test problem.
+- **Fix:** `MBEDTLS_THREADING_C` with `MBEDTLS_THREADING_ALT` (`src/transport/tls_config/spancom_crypto_user_config.h`), using our own lock functions in `spancom_tls_threading.c` (Windows slim reader/writer locks and condition variables, present since Vista / Server 2008). Every program calls `spancom_tls_threading_init()` before `psa_crypto_init()`.
+- **Proof:** a new stress mode runs 4 pairs of threads × 50 handshakes at the same time.
+  - Before the fix it failed on every run: 1 to 4 of 200 handshakes failed, and one run crashed.
+  - After the fix: 5 runs of 200 handshakes passed, and so did one run of 8 pairs × 500 (`handshakes: 4000, failed: 0`).
+  - The new test `tls.stress_parallel` stays in the suite, and `tls.info` must report `threading: on`.
+- **Legacy imports:** seven functions added (`InitializeSRWLock`, `AcquireSRWLockExclusive`, `ReleaseSRWLockExclusive`, `InitializeConditionVariable`, `SleepConditionVariableSRW`, `WakeConditionVariable`, `WakeAllConditionVariable`), all present on Vista / Server 2008. `tests/lab/wp-0.2/legacy-imports.txt` was regenerated, and the lab run covers them. They do not exist on XP / Server 2003, which ADR-0009 already leaves out of R1.
