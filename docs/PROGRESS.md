@@ -4,7 +4,13 @@
 
 **9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5, WP-2.7, WP-2.9 and WP-2.8 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
-- **Next:** WP-2.12, conformance and the equality run (item enumerator, CloneGroup, the remaining E_NOTIMPL methods). Then the WP-2.13 independent review, then WP-2.10 (32-bit helper) with Phase 3 (Part 3, 5.4).
+- **Now:** WP-2.12, conformance and equality, branch `wp/2.12-conformance`.
+  - [x] 1. Brief, ADR-0023 (public groups: interfaces absent, provisional), progress
+  - [ ] 2. Test simulation server: group enumerator, item enumerator, CloneGroup; citations; tests
+  - [ ] 3. Facade: enumerators, ITEM_ATTRIBUTES, CloneGroup, connection point enumerators; TC-313; equality tests
+  - [ ] 4. TC-315 equality run (short in the suite, one hour manual)
+  - [ ] 5. Full run; merge
+- **Then:** the WP-2.13 independent review, then WP-2.10 (32-bit helper) with Phase 3 (Part 3, 5.4).
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; the allow-list fix.
 - **Last full run (`build.cmd full`, WP-2.8 merge):** `100% tests passed, 0 tests failed out of 262` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
@@ -64,6 +70,7 @@
   - `docs/adr/ADR-0019-default-service-account.md`: confirm LocalSystem as the default service account (recommended), or name another.
   - `docs/adr/ADR-0021-quality-on-server-failure.md`: confirm "bad, communication failure" (0x18) as the quality shown while a real OPC server is hung or down (recommended), or name the sub-status your systems expect.
   - `docs/adr/ADR-0022-server-state-on-link-loss.md`: confirm "suspended" as the server state the facade reports while the link is down (recommended), or name the state your clients handle best.
+  - `docs/adr/ADR-0023-public-groups-absent.md`: confirm that public groups are simply absent (the interfaces are not offered; recommended), or ask for interfaces that answer "not implemented" to every call.
   - `docs/adr/ADR-0016-shared-io-and-timer-threads.md`: for information only. The links share threads instead of one thread per link; nothing visible changes.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.
