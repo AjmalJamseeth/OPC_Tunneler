@@ -52,3 +52,55 @@ A third-party server is used only after the owner has confirmed it by name. "Nat
 5. Session messages: protocol description, codec, limits; fuzz target.
 6. Connector: activation, groups, items, read, write, subscriptions; tests against the test simulation server.
 7. Connector behind a link, driven by a scripted peer (acceptance); full run; merge.
+
+## Result (9 December 2026)
+
+`build.cmd full`, after the last change:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 244
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 244
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 244
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+**Evidence printed by the tests (modern build):**
+
+- **Definitions:** all 14 interfaces match the OPC Core Components registration (name, identifier, method count).
+- **Test simulation server, through the real proxies:**
+  - `AddGroup(rate 10): OPC_S_UNSUPPORTEDRATE, revised 100`;
+  - `AddItems: S_FALSE; items S_OK / S_OK / OPC_E_UNKNOWNITEMID`;
+  - `Write: S_FALSE; items OPC_E_BADRIGHTS / S_OK`;
+  - a read with a bad handle fails that item alone (`OPC_E_INVALIDHANDLE`);
+  - the first change carries 3 items and later ones 1;
+  - read complete with transaction 42; a shutdown request is received;
+  - another client's read took 0 ms while a hung read lasted 515 ms.
+- **Connector:**
+  - an exposure that is not configured gets `TUNNEL_E_NOT_EXPOSED`;
+  - a read-only exposure gets `TUNNEL_E_READ_ONLY` and leaves the value unchanged;
+  - DATA_CHANGE carries the facade's client handles;
+  - REFRESH covers every active item;
+  - the shutdown request arrives as SHUTDOWN_NOTICE;
+  - during session A's hang, session B's read took 0 ms.
+- **Acceptance over a real link** (`connector.acceptance_over_link`):
+  - `OPEN_ACK: result 0x00000000, server state 1, vendor "SpanCOM test simulation server"`;
+  - `READ over the link: Writable.Int4 = 4711, Static.String = "hello"`;
+  - `DATA_CHANGE over the link: first 3 item(s); ramp 1 -> 4`.
+
+**Found and fixed during the package:** the new session fuzz target found at once that a null string was accepted, which gave one message two encodings. It is now refused (`format.null`).
+
+**Disclosed test corrections** (all in tests new in this package, before they had ever passed):
+- one test reused a handle variable for a refused call, whose outputs the proxy clears;
+- one recorder matched responses by request number without the channel;
+- one refresh expectation left out an active item that section 4.5.6.3 includes.
+
+**Notes:**
+- An earlier full run passed every test but stopped in static analysis on unchecked COM start-up results. They are now checked; in the connector a failure is reported through OPEN.
+- One analyser warning is suppressed at a single line, with the reason: the server-filled AddItems results.
+
+**Acceptance status:** met against the project's own test simulation server. To repeat with third-party servers once the owner has confirmed which (safety rule).
