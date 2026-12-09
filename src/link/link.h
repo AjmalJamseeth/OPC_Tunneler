@@ -55,6 +55,9 @@ struct LinkSettings {
     std::uint32_t reconnect_max_ms = 30000;
     std::uint32_t dial_timeout_ms = 10000;
     std::uint32_t handshake_timeout_ms = 15000;  // TLS and HELLO together
+    // Tests only (TC-406): added to the clock this node announces in HELLO,
+    // to simulate nodes whose clocks differ. Never set by the configuration.
+    std::int64_t test_clock_skew_ms = 0;
     std::vector<std::uint16_t> versions = std::vector<std::uint16_t>(1, kProtocolVersion);
     std::uint64_t capabilities = 0;
     std::string node_id;
@@ -151,6 +154,7 @@ public:
     struct Conn;
 
 private:
+    std::uint64_t announced_clock() const;
     Link(transport::IoService& io, TimerService& timers,
          std::shared_ptr<const security::NodeIdentity> identity, LinkSettings settings,
          Handlers handlers);

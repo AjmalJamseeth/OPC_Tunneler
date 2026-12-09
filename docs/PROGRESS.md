@@ -8,7 +8,7 @@
   - [x] 1. Brief, ADR-0022 (server state during a link break, provisional), progress
   - [x] 2. Facade link-loss reporting, outstanding transactions, GetStatus during the break; TC-401, TC-402, TC-403 pass in all three builds
   - [x] 3. Replay; TC-404, TC-405 pass in all three builds
-  - [ ] 4. Clock difference in status; TC-406
+  - [x] 4. Clock difference in status; TC-406 passes in all three builds
   - [ ] 5. Full run; merge
 - **Then:** Then WP-2.12 (conformance and equality run) and the WP-2.13 review; WP-2.10 (32-bit helper) comes after the review, with Phase 3 (Part 3, 5.4).
 - **Finished:**

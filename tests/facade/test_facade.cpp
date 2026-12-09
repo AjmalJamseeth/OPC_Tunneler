@@ -79,6 +79,7 @@ struct Bench {
     // WP-2.8: the client dials through a relay that can cut the cable.
     bool use_relay = false;
     std::unique_ptr<spancom::test::FaultRelay> relay;
+    std::int64_t server_clock_skew_ms = 0;  // TC-406
 
     static link::LinkSettings settings(const char* name, spancom::config::LinkMode mode) {
         link::LinkSettings s;
@@ -124,6 +125,7 @@ struct Bench {
         *holder = connector;
         link::LinkSettings ls = settings("server", spancom::config::LinkMode::listen);
         ls.peer_check = transport::pin_fingerprint(client_id->fingerprint());
+        ls.test_clock_skew_ms = server_clock_skew_ms;
         server_link = link::Link::create(io, timers, server_id, ls, server_mux->link_handlers());
         server_mux->attach(server_link, false);
         if (!server_link->start().ok()) return false;
@@ -1672,6 +1674,97 @@ TEST_CASE("facade.tc405_replay_50000_items") {
             points[i].Reset();
             s[i] = Session();
         }
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// Static.Int4's timestamp read through a server object (synchronous read).
+bool static_stamp(opc::IOPCServer* server, FILETIME* out) {
+    opc::OPCHANDLE hg = 0;
+    DWORD revised = 0;
+    ComPtr<opc::IOPCItemMgt> items;
+    if (FAILED(server->AddGroup(L"clock", TRUE, 1000, 1, nullptr, nullptr, 0, &hg, &revised, opc::IID_IOPCItemMgt,
+                                reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf())))) {
+        return false;
+    }
+    wchar_t id[] = L"Static.Int4";
+    opc::OPCITEMDEF def = opc::OPCITEMDEF();
+    def.szItemID = id;
+    def.bActive = TRUE;
+    opc::OPCITEMRESULT* res = nullptr;
+    HRESULT* err = nullptr;
+    const HRESULT hr = items->AddItems(1, &def, &res, &err);
+    opc::OPCHANDLE h = res != nullptr ? res[0].hServer : 0;
+    CoTaskMemFree(res);
+    CoTaskMemFree(err);
+    if (hr != S_OK) return false;
+    ComPtr<opc::IOPCSyncIO> sync;
+    items.As(&sync);
+    opc::OPCITEMSTATE* st = nullptr;
+    HRESULT* e = nullptr;
+    const HRESULT rr = sync ? sync->Read(opc::OPC_DS_DEVICE, 1, &h, &st, &e) : E_NOINTERFACE;
+    if (st != nullptr) {
+        *out = st[0].ftTimeStamp;
+        VariantClear(&st[0].vDataValue);
+    }
+    CoTaskMemFree(st);
+    CoTaskMemFree(e);
+    items.Reset();
+    server->RemoveGroup(hg, TRUE);
+    return rr == S_OK;
+}
+
+}  // namespace
+
+TEST_CASE("facade.tc406_clock_difference") {
+    // TC-406 (REL-010): the server-side node's clock is 10 minutes ahead (a
+    // test setting shifts the clock it announces). The difference is measured
+    // and shown; timestamps reach the client unchanged.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        bench.server_clock_skew_ms = 600000;
+        CHECK(bench.start());
+        const std::int64_t offset = bench.client_link->status().clock_offset_ms;
+        std::printf("    TC-406: clock difference measured by the client node: %lld ms (server announced +600000)\n",
+                    static_cast<long long>(offset));
+        CHECK(offset > 598000 && offset < 602000);
+        ComPtr<opc::IOPCServer> direct;
+        CHECK(SUCCEEDED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                         opc::IID_IOPCServer, reinterpret_cast<void**>(direct.GetAddressOf()))));
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> tunnel;
+        CHECK(factory && SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                           reinterpret_cast<void**>(tunnel.GetAddressOf()))));
+        FILETIME a = {};
+        FILETIME b = {};
+        CHECK(direct && static_stamp(direct.Get(), &a));
+        CHECK(tunnel && static_stamp(tunnel.Get(), &b));
+        std::printf("    timestamp direct %08lX%08lX, through the tunnel %08lX%08lX\n",
+                    static_cast<unsigned long>(a.dwHighDateTime), static_cast<unsigned long>(a.dwLowDateTime),
+                    static_cast<unsigned long>(b.dwHighDateTime), static_cast<unsigned long>(b.dwLowDateTime));
+        // The direct client and the tunnel each start a copy of the test
+        // server, which stamps its static items when it starts: the stamps
+        // differ by milliseconds. Shifted by the clock difference, they would
+        // differ by 600 s.
+        auto u64 = [](const FILETIME& f) {
+            return static_cast<std::int64_t>((static_cast<std::uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime);
+        };
+        FILETIME nf;
+        GetSystemTimeAsFileTime(&nf);
+        const std::int64_t apart_ms = (u64(b) - u64(a)) / 10000;
+        const std::int64_t age_ms = (u64(nf) - u64(b)) / 10000;
+        std::printf("    the stamps differ by %lld ms; the tunnel's is %lld ms old\n",
+                    static_cast<long long>(apart_ms), static_cast<long long>(age_ms));
+        CHECK(apart_ms > -5000 && apart_ms < 5000);
+        CHECK(age_ms >= 0 && age_ms < 60000);
+        tunnel.Reset();
+        direct.Reset();
         bench.stop();
     }
     run_sim(L"-unregserver");

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include <wrl/client.h>
@@ -77,6 +78,11 @@ TEST_CASE("service.host_two_nodes_link_up") {
     CHECK_STR_EQ(status_field(b, "role"), "client-side");
     CHECK_STR_EQ(status_field(a, "fingerprint"), fa);
     CHECK_STR_EQ(status_field(a, "links.0.peer_fingerprint"), fb);
+    // REL-010: the clock difference is shown per link (same machine: near 0).
+    const std::string offset = status_field(b, "links.0.clock_offset_ms");
+    std::printf("    node-b: clock_offset_ms %s\n", offset.c_str());
+    CHECK(!offset.empty());
+    CHECK(std::labs(std::atol(offset.c_str())) < 2000);
     hb.stop();
     ha.stop();
     CHECK_STR_EQ(status_field(a, "state"), "stopped");
