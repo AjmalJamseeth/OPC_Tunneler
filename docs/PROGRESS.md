@@ -4,7 +4,12 @@
 
 **9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5 and WP-2.7 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
-- **Next:** WP-2.9, supervision of real servers (hang guard, shutdown notice, automatic reconnect; TC-407, TC-408). Then WP-2.10, WP-2.8 and WP-2.12 (Part 3, 5.4).
+- **Working on:** WP-2.9, supervision of real servers. Brief: `docs/wp/WP-2.9.md`. **Branch:** `wp/2.9-server-supervision`.
+  - [x] 1. Brief, ADR-0021, progress
+  - [ ] 2. Stable handles and session record (no change in behaviour)
+  - [ ] 3. Suspect state, status poll, down detection, bad quality, reconnect; TC-407, TC-408
+  - [ ] 4. Full run; merge
+- **After WP-2.9:** WP-2.10, WP-2.8, WP-2.12 (Part 3, 5.4).
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; the allow-list fix.
 - **Last full run (`build.cmd full`, WP-2.7 merge):** `100% tests passed, 0 tests failed out of 257` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
@@ -62,6 +67,7 @@
   - `docs/adr/ADR-0015-enrolment-grace-after-expiry.md`: after a pairing token expires, unknown certificates can still reach the enrolment step for 24 hours, so that a late importer is told "expired". Choose (a) keep 24 hours, (b) 1 hour (recommended), or (c) close at expiry.
   - `docs/adr/ADR-0017-merge-rule-reading.md`: confirm that a newer value may replace a waiting one at once (recommended), rather than only after the group's update period.
   - `docs/adr/ADR-0019-default-service-account.md`: confirm LocalSystem as the default service account (recommended), or name another.
+  - `docs/adr/ADR-0021-quality-on-server-failure.md`: confirm "bad, communication failure" (0x18) as the quality shown while a real OPC server is hung or down (recommended), or name the sub-status your systems expect.
   - `docs/adr/ADR-0016-shared-io-and-timer-threads.md`: for information only. The links share threads instead of one thread per link; nothing visible changes.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.
