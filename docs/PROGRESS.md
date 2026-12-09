@@ -5,7 +5,11 @@
 **9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1, WP-2.2, WP-2.3 and WP-2.4 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
 - **Milestone M3 reached in loop-back:** an OPC client reads, writes and subscribes through the tunnel. Gate G-2 asks for this on the oldest and newest systems, which is a lab run.
-- **Next:** WP-2.5, browse and item properties (TC-310). Then WP-2.7, WP-2.9 and WP-2.10, then WP-2.8 and WP-2.12 (Part 3, 5.4).
+- **Working on:** WP-2.5, browse and item properties. Brief: `docs/wp/WP-2.5.md`. **Branch:** `wp/2.5-browse-properties`.
+  - [x] 1. Brief and progress
+  - [ ] 2. Protocol and codec; test simulation server browse and properties
+  - [ ] 3. Connector and facade; TC-310; full run; merge
+- **After WP-2.5:** WP-2.7, WP-2.9 and WP-2.10, then WP-2.8 and WP-2.12 (Part 3, 5.4).
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.4; the allow-list fix.
 - **Last full run (`build.cmd full`, WP-2.4 merge):** `100% tests passed, 0 tests failed out of 254` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
