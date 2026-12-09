@@ -4,7 +4,10 @@
 
 **9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11 and WP-2.1 to WP-2.5 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
-- **Next:** WP-2.7, discovery of installed OPC servers. Then WP-2.9 and WP-2.10, then WP-2.8 and WP-2.12 (Part 3, 5.4).
+- **Working on:** WP-2.7, discovery of installed OPC servers. Brief: `docs/wp/WP-2.7.md`. **Branch:** `wp/2.7-discovery`.
+  - [x] 1. Brief and progress
+  - [ ] 2. Discovery, LIST_SERVERS, `spancom servers`; tests; full run; merge
+- **After WP-2.7:** WP-2.9 and WP-2.10, then WP-2.8 and WP-2.12 (Part 3, 5.4).
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; the allow-list fix;
   - the facade now carries groups, items, synchronous and asynchronous I/O, callbacks, browsing and properties, equal to a direct connection in every comparison so far.
