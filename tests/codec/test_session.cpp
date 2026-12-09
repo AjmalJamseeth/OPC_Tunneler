@@ -290,3 +290,47 @@ TEST_CASE("codec.session_limits") {
                           }),
                  "format.trailing");
 }
+
+TEST_CASE("codec.session_browse_properties_round_trip") {
+    codec::Browse b;
+    b.op = codec::kBrowseItemIds;
+    b.kind = 2;
+    b.text = L"Static*";
+    b.data_type = 3;
+    b.access_rights = 1;
+    CHECK(round_trip(b, "BROWSE"));
+    codec::BrowseResult br;
+    br.result = 1;
+    br.value = 1;
+    br.item_id = L"Static.Int4";
+    br.strings = {L"Int4", L"R8", L""};
+    CHECK(round_trip(br, "BROWSE_RESULT"));
+    codec::GetProperties gp;
+    gp.op = codec::kPropertiesGet;
+    gp.item_id = L"Static.Int4";
+    gp.ids = {1, 2, 5001};
+    CHECK(round_trip(gp, "GET_PROPERTIES"));
+    codec::Properties pr;
+    codec::PropertyEntry e1;
+    e1.id = 1;
+    e1.description = L"Item Canonical DataType";
+    e1.data_type = 2;
+    e1.value = int_value(3);
+    pr.items.push_back(e1);
+    codec::PropertyEntry e2;
+    e2.id = 2;
+    e2.error = 0xC0040203u;
+    e2.item_id = L"x";
+    pr.items.push_back(e2);
+    CHECK(round_trip(pr, "PROPERTIES"));
+    codec::OpenAck oa;
+    oa.interfaces = codec::kInterfaceBrowse;
+    CHECK(round_trip(oa, "OPEN_ACK with interfaces"));
+    // An unknown operation is refused with a named check.
+    codec::Browse bad;
+    bad.op = 9;
+    codec::Browse back;
+    codec::CodecError e;
+    CHECK(!codec::decode(codec::encode(bad), &back, &e));
+    CHECK_STR_EQ(e.check, "format.value");
+}

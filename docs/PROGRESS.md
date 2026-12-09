@@ -7,7 +7,7 @@
 - **Milestone M3 reached in loop-back:** an OPC client reads, writes and subscribes through the tunnel. Gate G-2 asks for this on the oldest and newest systems, which is a lab run.
 - **Working on:** WP-2.5, browse and item properties. Brief: `docs/wp/WP-2.5.md`. **Branch:** `wp/2.5-browse-properties`.
   - [x] 1. Brief and progress
-  - [ ] 2. Protocol and codec; test simulation server browse and properties
+  - [x] 2. Protocol and codec (BROWSE, GET_PROPERTIES, OPEN_ACK interfaces; round trip and fuzz); test simulation server browse and properties
   - [ ] 3. Connector and facade; TC-310; full run; merge
 - **After WP-2.5:** WP-2.7, WP-2.9 and WP-2.10, then WP-2.8 and WP-2.12 (Part 3, 5.4).
 - **Finished:**

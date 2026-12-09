@@ -52,10 +52,15 @@ struct Open {
     std::wstring client_name;
     std::uint32_t lcid = 0;
 };
-// OPEN_ACK (response): the result, and the real server's status on success.
+// Optional interfaces of the real server (DA 2.05a 4.2.1), in OPEN_ACK.
+const std::uint32_t kInterfaceBrowse = 0x1;  // IOPCBrowseServerAddressSpace
+
+// OPEN_ACK (response): the result, the real server's status on success, and
+// which of its optional interfaces it has.
 struct OpenAck {
     std::uint32_t result = 0;
     ServerStatus status;
+    std::uint32_t interfaces = 0;
 };
 // CLOSE_SESSION (message): the facade ends the session; the connector
 // releases the real server's objects.
@@ -236,6 +241,49 @@ struct WriteComplete {
     std::vector<std::uint32_t> clients;
     std::vector<std::uint32_t> errors;  // same length as clients
 };
+// BROWSE (request): one IOPCBrowseServerAddressSpace call (DA 4.4.8).
+const std::uint8_t kBrowseOrganization = 1;   // QueryOrganization
+const std::uint8_t kBrowseChangePosition = 2; // kind: direction; text: name
+const std::uint8_t kBrowseItemIds = 3;        // kind: browse type; text: filter; type, rights
+const std::uint8_t kBrowseGetItemId = 4;      // text: item data ID
+const std::uint8_t kBrowseAccessPaths = 5;    // text: item ID
+struct Browse {
+    std::uint8_t op = 0;
+    std::uint32_t kind = 0;
+    std::wstring text;
+    std::uint16_t data_type = 0;
+    std::uint32_t access_rights = 0;
+};
+// BROWSE_RESULT (response).
+struct BrowseResult {
+    std::uint32_t result = 0;
+    std::uint32_t value = 0;            // the name-space type (organization)
+    std::wstring item_id;               // GetItemID
+    std::vector<std::wstring> strings;  // BrowseOPCItemIDs, BrowseAccessPaths
+};
+// GET_PROPERTIES (request): one IOPCItemProperties call (DA 4.4.6).
+const std::uint8_t kPropertiesQuery = 1;   // QueryAvailableProperties
+const std::uint8_t kPropertiesGet = 2;     // GetItemProperties
+const std::uint8_t kPropertiesLookup = 3;  // LookupItemIDs
+struct GetProperties {
+    std::uint8_t op = 0;
+    std::wstring item_id;
+    std::vector<std::uint32_t> ids;  // Get and Lookup
+};
+struct PropertyEntry {
+    std::uint32_t id = 0;
+    std::wstring description;  // Query
+    std::uint16_t data_type = 0;
+    Value value;               // Get
+    std::wstring item_id;      // Lookup
+    std::uint32_t error = 0;   // Get and Lookup
+};
+// PROPERTIES (response).
+struct Properties {
+    std::uint32_t result = 0;
+    std::vector<PropertyEntry> items;
+};
+
 // CANCEL_COMPLETE (message).
 struct CancelComplete {
     std::uint32_t client_group = 0;
@@ -272,6 +320,10 @@ SPANCOM_SESSION_CODEC(Cancel)
 SPANCOM_SESSION_CODEC(ItemValues)
 SPANCOM_SESSION_CODEC(WriteComplete)
 SPANCOM_SESSION_CODEC(CancelComplete)
+SPANCOM_SESSION_CODEC(Browse)
+SPANCOM_SESSION_CODEC(BrowseResult)
+SPANCOM_SESSION_CODEC(GetProperties)
+SPANCOM_SESSION_CODEC(Properties)
 #undef SPANCOM_SESSION_CODEC
 
 }  // namespace codec

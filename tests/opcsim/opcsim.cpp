@@ -118,6 +118,11 @@ public:
         }
     }
     bool exists(const std::wstring& id) const { return items_.count(id) != 0; }
+    std::vector<std::wstring> ids() const {
+        std::vector<std::wstring> out;
+        for (const auto& kv : items_) out.push_back(kv.first);
+        return out;
+    }
     VARTYPE canonical(const std::wstring& id) const { return items_.at(id)->canonical; }
     DWORD rights(const std::wstring& id) const { return items_.at(id)->rights; }
 
@@ -809,9 +814,81 @@ private:
     SinkPoint<IOPCDataCallback> point_;
 };
 
+// ------------------------------------------------------------ string enumerator
+
+class StringEnum : public IEnumString {
+public:
+    explicit StringEnum(std::vector<std::wstring> items) : items_(std::move(items)) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IEnumString) {
+            *ppv = static_cast<IEnumString*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP Next(ULONG celt, LPOLESTR* out, ULONG* fetched) override {
+        if (out == nullptr) return E_POINTER;
+        ULONG n = 0;
+        while (n < celt && pos_ < items_.size()) out[n++] = co_string(items_[pos_++]);
+        if (fetched != nullptr) *fetched = n;
+        return n == celt ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP Skip(ULONG celt) override {
+        pos_ += celt;
+        if (pos_ > items_.size()) {
+            pos_ = items_.size();
+            return S_FALSE;
+        }
+        return S_OK;
+    }
+    STDMETHODIMP Reset() override {
+        pos_ = 0;
+        return S_OK;
+    }
+    STDMETHODIMP Clone(IEnumString** out) override {
+        if (out == nullptr) return E_POINTER;
+        ComPtr<StringEnum> c(new StringEnum(items_));
+        c->pos_ = pos_;
+        *out = c.Detach();
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> refs_{0};
+    std::vector<std::wstring> items_;
+    std::size_t pos_ = 0;
+};
+
+// '*' any run, '?' any one character; empty: everything.
+bool matches(const wchar_t* filter, const wchar_t* s) {
+    if (filter == nullptr || *filter == 0) return true;
+    if (*filter == L'*') {
+        for (const wchar_t* p = s;; ++p) {
+            if (matches(filter + 1, p)) return true;
+            if (*p == 0) return false;
+        }
+    }
+    if (*s == 0) return false;
+    if (*filter == L'?' || *filter == *s) return matches(filter + 1, s + 1);
+    return false;
+}
+
 // ------------------------------------------------------------ server
 
-class SimServer : public IOPCServer, public IOPCCommon, public IConnectionPointContainer {
+class SimServer : public IOPCServer,
+                  public IOPCCommon,
+                  public IConnectionPointContainer,
+                  public IOPCBrowseServerAddressSpace,
+                  public IOPCItemProperties {
 public:
     SimServer()
         : space_(std::make_shared<AddressSpace>()),
@@ -859,6 +936,10 @@ public:
             *ppv = static_cast<IOPCCommon*>(this);
         } else if (riid == IID_IConnectionPointContainer) {
             *ppv = static_cast<IConnectionPointContainer*>(this);
+        } else if (riid == IID_IOPCBrowseServerAddressSpace) {
+            *ppv = static_cast<IOPCBrowseServerAddressSpace*>(this);
+        } else if (riid == IID_IOPCItemProperties) {
+            *ppv = static_cast<IOPCItemProperties*>(this);
         } else {
             return E_NOINTERFACE;
         }
@@ -870,6 +951,132 @@ public:
         const ULONG r = --refs_;
         if (r == 0) delete this;
         return r;
+    }
+
+    // IOPCBrowseServerAddressSpace (4.4.8): branches are the part before the
+    // dot, leaves the part after it.
+    STDMETHODIMP QueryOrganization(OPCNAMESPACETYPE* type) override {
+        if (type == nullptr) return E_INVALIDARG;
+        *type = OPC_NS_HIERARCHIAL;
+        return S_OK;
+    }
+    STDMETHODIMP ChangeBrowsePosition(OPCBROWSEDIRECTION dir, LPCWSTR name) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::wstring n = name != nullptr ? name : L"";
+        switch (dir) {
+        case OPC_BROWSE_UP:
+            if (position_.empty()) return E_FAIL;
+            position_.clear();
+            return S_OK;
+        case OPC_BROWSE_DOWN:
+            if (!position_.empty() || !is_branch(n)) return E_INVALIDARG;
+            position_ = n;
+            return S_OK;
+        case OPC_BROWSE_TO:
+            if (n.empty()) {
+                position_.clear();
+                return S_OK;
+            }
+            if (!is_branch(n)) return E_INVALIDARG;
+            position_ = n;
+            return S_OK;
+        default:
+            return E_INVALIDARG;
+        }
+    }
+    STDMETHODIMP BrowseOPCItemIDs(OPCBROWSETYPE type, LPCWSTR filter, VARTYPE vt, DWORD rights,
+                                  LPENUMSTRING* out) override {
+        if (out == nullptr) return E_INVALIDARG;
+        if (type != OPC_BRANCH && type != OPC_LEAF && type != OPC_FLAT) return E_INVALIDARG;
+        std::vector<std::wstring> found;
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const std::wstring& id : space_->ids()) {
+            const std::size_t dot = id.find(L'.');
+            const std::wstring branch = id.substr(0, dot);
+            const std::wstring leaf = id.substr(dot + 1);
+            std::wstring name;
+            if (type == OPC_BRANCH) {
+                if (!position_.empty()) continue;
+                name = branch;
+                bool seen = false;
+                for (const std::wstring& f : found) seen = seen || f == name;
+                if (seen) continue;
+            } else {
+                if (type == OPC_LEAF && branch != position_) continue;
+                if (vt != VT_EMPTY && space_->canonical(id) != vt) continue;
+                if (rights != 0 && (space_->rights(id) & rights) != rights) continue;
+                name = type == OPC_LEAF ? leaf : id;
+            }
+            if (matches(filter, name.c_str())) found.push_back(name);
+        }
+        const bool empty = found.empty();
+        ComPtr<StringEnum> e(new StringEnum(std::move(found)));
+        *out = e.Detach();
+        return empty ? S_FALSE : S_OK;  // 4.4.8.3: S_FALSE with an empty enumerator
+    }
+    STDMETHODIMP GetItemID(LPWSTR leaf, LPWSTR* id) override {
+        if (leaf == nullptr || id == nullptr) return E_INVALIDARG;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::wstring full = position_.empty() ? std::wstring(leaf) : position_ + L"." + leaf;
+        if (!space_->exists(full)) return E_INVALIDARG;
+        *id = co_string(full);
+        return S_OK;
+    }
+    STDMETHODIMP BrowseAccessPaths(LPCWSTR, LPENUMSTRING*) override { return E_NOTIMPL; }
+
+    // IOPCItemProperties (4.4.6; property IDs from Appendix D).
+    STDMETHODIMP QueryAvailableProperties(LPWSTR id, DWORD* count, DWORD** ids, LPWSTR** desc,
+                                          VARTYPE** vts) override {
+        if (id == nullptr || count == nullptr || ids == nullptr || desc == nullptr || vts == nullptr) {
+            return E_INVALIDARG;
+        }
+        const HRESULT known = item_known(id);
+        if (FAILED(known)) return known;
+        const DWORD n = static_cast<DWORD>(kProps.size());
+        *ids = co_array<DWORD>(n);
+        *desc = co_array<LPWSTR>(n);
+        *vts = co_array<VARTYPE>(n);
+        if (*ids == nullptr || *desc == nullptr || *vts == nullptr) return E_OUTOFMEMORY;
+        for (DWORD i = 0; i < n; ++i) {
+            (*ids)[i] = kProps[i].id;
+            (*desc)[i] = co_string(kProps[i].description);
+            (*vts)[i] = kProps[i].vt;
+        }
+        *count = n;
+        return S_OK;
+    }
+    STDMETHODIMP GetItemProperties(LPWSTR id, DWORD n, DWORD* pids, VARIANT** values,
+                                   HRESULT** errors) override {
+        if (id == nullptr || n == 0 || pids == nullptr || values == nullptr || errors == nullptr) {
+            return E_INVALIDARG;
+        }
+        const HRESULT known = item_known(id);
+        if (FAILED(known)) return known;
+        *values = co_array<VARIANT>(n);
+        *errors = co_array<HRESULT>(n);
+        if (*values == nullptr || *errors == nullptr) return E_OUTOFMEMORY;
+        bool all_ok = true;
+        for (DWORD i = 0; i < n; ++i) {
+            VariantInit(&(*values)[i]);
+            (*errors)[i] = property_value(id, pids[i], &(*values)[i]);
+            if (FAILED((*errors)[i])) all_ok = false;
+        }
+        return all_ok ? S_OK : S_FALSE;
+    }
+    // No property of this server is an item of its own: properties 1 to 6
+    // never are (4.4.6), and the others are not either.
+    STDMETHODIMP LookupItemIDs(LPWSTR id, DWORD n, DWORD* pids, LPWSTR** out,
+                               HRESULT** errors) override {
+        if (id == nullptr || n == 0 || pids == nullptr || out == nullptr || errors == nullptr) {
+            return E_INVALIDARG;
+        }
+        const HRESULT known = item_known(id);
+        if (FAILED(known)) return known;
+        *out = co_array<LPWSTR>(n);
+        *errors = co_array<HRESULT>(n);
+        if (*out == nullptr || *errors == nullptr) return E_OUTOFMEMORY;
+        for (DWORD i = 0; i < n; ++i) (*errors)[i] = OPC_E_INVALID_PID;
+        return S_FALSE;
     }
 
     // IOPCServer
@@ -963,15 +1170,90 @@ public:
     STDMETHODIMP SetClientName(LPCWSTR) override { return S_OK; }
 
 private:
+    struct Prop {
+        DWORD id;
+        const wchar_t* description;
+        VARTYPE vt;
+    };
+    static const std::vector<Prop> kProps;
+
+    bool is_branch(const std::wstring& b) const {
+        for (const std::wstring& id : space_->ids()) {
+            if (id.substr(0, id.find(L'.')) == b) return true;
+        }
+        return false;
+    }
+    HRESULT item_known(LPCWSTR id) const {
+        if (id[0] == 0) return OPC_E_INVALIDITEMID;
+        return space_->exists(id) ? S_OK : OPC_E_UNKNOWNITEMID;
+    }
+    HRESULT property_value(const std::wstring& id, DWORD pid, VARIANT* v) {
+        switch (pid) {
+        case 1:
+            v->vt = VT_I2;
+            v->iVal = static_cast<SHORT>(space_->canonical(id));
+            return S_OK;
+        case 2: {
+            if (id == L"Hang.Read") {  // never hang here
+                v->vt = VT_I4;
+                v->lVal = 0;
+                return S_OK;
+            }
+            FILETIME ft;
+            return space_->read(id, VT_EMPTY, v, &ft);
+        }
+        case 3:
+            v->vt = VT_I2;
+            v->iVal = OPC_QUALITY_GOOD;
+            return S_OK;
+        case 4: {
+            SYSTEMTIME st;
+            FileTimeToSystemTime(&start_, &st);
+            v->vt = VT_DATE;
+            return SystemTimeToVariantTime(&st, &v->date) ? S_OK : E_FAIL;
+        }
+        case 5:
+            v->vt = VT_I4;
+            v->lVal = static_cast<LONG>(space_->rights(id));
+            return S_OK;
+        case 6:
+            v->vt = VT_R4;
+            v->fltVal = 100.0f;
+            return S_OK;
+        case 101:
+            v->vt = VT_BSTR;
+            v->bstrVal = SysAllocString((L"Simulated " + id).c_str());
+            return S_OK;
+        case 5001:
+            v->vt = VT_BSTR;
+            v->bstrVal = SysAllocString(L"SpanCOM test simulation (vendor property)");
+            return S_OK;
+        default:
+            return OPC_E_INVALID_PID;
+        }
+    }
+
     ProcessRef process_;
     std::atomic<ULONG> refs_{0};
     std::shared_ptr<AddressSpace> space_;
     std::mutex mutex_;
+    std::wstring position_;  // browse position: "" (root) or a branch
     std::map<OPCHANDLE, ComPtr<SimGroup>> groups_;
     OPCHANDLE next_group_ = 1;
     FILETIME start_;
     LCID lcid_ = LOCALE_SYSTEM_DEFAULT;
     SinkPoint<IOPCShutdown> point_;
+};
+
+const std::vector<SimServer::Prop> SimServer::kProps = {
+    {1, L"Item Canonical DataType", VT_I2},
+    {2, L"Item Value", VT_VARIANT},
+    {3, L"Item Quality", VT_I2},
+    {4, L"Item Timestamp", VT_DATE},
+    {5, L"Item Access Rights", VT_I4},
+    {6, L"Server Scan Rate", VT_R4},
+    {101, L"Item Description", VT_BSTR},
+    {5001, L"Simulation Note", VT_BSTR},
 };
 
 // ------------------------------------------------------------ factory and main

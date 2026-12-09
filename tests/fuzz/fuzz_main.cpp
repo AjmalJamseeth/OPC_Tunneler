@@ -317,6 +317,24 @@ std::vector<std::string> seeds_session() {
     wc.errors = {0};
     add_seed(&s, 24, wc);
     add_seed(&s, 25, codec::CancelComplete());
+    codec::Browse b;
+    b.op = codec::kBrowseItemIds;
+    b.text = L"*";
+    add_seed(&s, 26, b);
+    codec::BrowseResult br;
+    br.strings = {L"a", L"b"};
+    add_seed(&s, 27, br);
+    codec::GetProperties gp;
+    gp.op = codec::kPropertiesGet;
+    gp.ids = {1, 2};
+    add_seed(&s, 28, gp);
+    codec::Properties pr;
+    pr.items.resize(2);
+    pr.items[0].value = sample_value(2);
+    add_seed(&s, 29, pr);
+    codec::ValidateItems vi;
+    vi.items.items.resize(1);
+    add_seed(&s, 30, vi);
     return s;
 }
 
@@ -339,7 +357,7 @@ void run_session(const std::string& in) {
         return;
     }
     const std::string p = in.substr(1);
-    switch (static_cast<unsigned char>(in[0]) % 26) {
+    switch (static_cast<unsigned char>(in[0]) % 31) {
     case 0: decode_as<codec::Open>(p); break;
     case 1: decode_as<codec::OpenAck>(p); break;
     case 2: decode_as<codec::CloseSession>(p); break;
@@ -365,7 +383,12 @@ void run_session(const std::string& in) {
     case 22: decode_as<codec::Cancel>(p); break;
     case 23: decode_as<codec::ItemValues>(p); break;
     case 24: decode_as<codec::WriteComplete>(p); break;
-    default: decode_as<codec::CancelComplete>(p); break;
+    case 25: decode_as<codec::CancelComplete>(p); break;
+    case 26: decode_as<codec::Browse>(p); break;
+    case 27: decode_as<codec::BrowseResult>(p); break;
+    case 28: decode_as<codec::GetProperties>(p); break;
+    case 29: decode_as<codec::Properties>(p); break;
+    default: decode_as<codec::ValidateItems>(p); break;
     }
 }
 
