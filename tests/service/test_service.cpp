@@ -492,6 +492,14 @@ TEST_CASE("manual.facade_tc301_tc302") {
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     SC_HANDLE s = scm ? OpenServiceW(scm, kName, SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS)
                       : nullptr;
+    CHECK(s != nullptr);
+    if (s == nullptr) {
+        if (scm != nullptr) CloseServiceHandle(scm);
+        svc::uninstall_service(kName);
+        server_node.ctrl_break();
+        run_opcsim(L"-unregserver");
+        return;
+    }
     auto state = [&] {
         SERVICE_STATUS st = {};
         return (s != nullptr && QueryServiceStatus(s, &st)) ? st.dwCurrentState : 0ul;
