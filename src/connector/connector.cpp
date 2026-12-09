@@ -275,6 +275,11 @@ private:
             shutdown_point_->Unadvise(shutdown_cookie_);
         }
         shutdown_point_.Reset();
+        // Every interface of the real server is released here, on the COM
+        // thread, before COM ends on it (a released-too-late browse interface
+        // crashed the test program in WP-2.5).
+        browse_.Reset();
+        properties_.Reset();
         server_.Reset();
         sink_.Reset();
     }
@@ -290,6 +295,8 @@ private:
     void do_set_datatypes(std::uint32_t id, const codec::SetDatatypes& m);
     void do_read(std::uint32_t id, const codec::Read& m);
     void do_write(std::uint32_t id, const codec::Write& m);
+    void do_browse(std::uint32_t id, const codec::Browse& m);
+    void do_properties(std::uint32_t id, const codec::GetProperties& m);
     void do_async_read(const codec::AsyncRead& m);
     void do_async_write(const codec::AsyncWrite& m);
     void do_refresh(const codec::Refresh& m);
@@ -307,6 +314,8 @@ private:
     // COM thread only:
     HRESULT com_init_ = E_FAIL;
     ComPtr<opc::IOPCServer> server_;
+    ComPtr<opc::IOPCBrowseServerAddressSpace> browse_;
+    ComPtr<opc::IOPCItemProperties> properties_;
     ComPtr<Sink> sink_;
     ComPtr<IConnectionPoint> shutdown_point_;
     DWORD shutdown_cookie_ = 0;
@@ -437,9 +446,29 @@ void Connector::Session::handle_request(std::uint16_t type, std::uint32_t id,
         }
         self->do_write(id, m); return;
     }
+    case msg::kBrowse: {
+        codec::Browse m;
+        if (!codec::decode(body, &m, &e)) {
+            codec::BrowseResult r;
+            r.result = codec::TUNNEL_E_PROTOCOL;
+            return refuse(msg::kBrowseResult, codec::encode(r));
+        }
+        self->do_browse(id, m);
+        return;
+    }
+    case msg::kGetProperties: {
+        codec::GetProperties m;
+        if (!codec::decode(body, &m, &e)) {
+            codec::Properties r;
+            r.result = codec::TUNNEL_E_PROTOCOL;
+            return refuse(msg::kProperties, codec::encode(r));
+        }
+        self->do_properties(id, m);
+        return;
+    }
     default: {
-        // A request this connector does not serve yet (browse: WP-2.5;
-        // DA 3.0: WP-2.6): answered with E_NOTIMPL in a result-only body.
+        // A request this connector does not serve (DA 3.0: WP-2.6, parked):
+        // answered with E_NOTIMPL in a result-only body.
         codec::ResultOnly r;
         r.result = static_cast<std::uint32_t>(E_NOTIMPL);
         respond(static_cast<std::uint16_t>(type + 1), id, codec::encode(r));
@@ -519,6 +548,10 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
                 ack.status = status_of(*st.p);
                 CoTaskMemFree(st.p->szVendorInfo);
             }
+            // Optional interfaces (DA 4.2.1): the facade offers browsing only
+            // when the real server does.
+            if (SUCCEEDED(server_.As(&browse_))) ack.interfaces |= codec::kInterfaceBrowse;
+            server_.As(&properties_);
         }
     }
     respond(msg::kOpenAck, id, codec::encode(ack));
@@ -780,6 +813,145 @@ void Connector::Session::do_write(std::uint32_t id, const codec::Write& m) {
         for (VARIANT& v : values) VariantClear(&v);
     }
     respond(msg::kWriteResult, id, codec::encode(r));
+}
+
+namespace {
+
+// All strings of an enumerator, at most the list limit of the protocol.
+HRESULT read_all(IEnumString* e, std::vector<std::wstring>* out) {
+    const std::size_t kMax = codec::Limits().max_list_count;
+    for (;;) {
+        LPOLESTR batch[64] = {};
+        ULONG got = 0;
+        const HRESULT hr = e->Next(64, batch, &got);
+        for (ULONG i = 0; i < got; ++i) {
+            if (out->size() < kMax) out->push_back(batch[i] != nullptr ? batch[i] : L"");
+            CoTaskMemFree(batch[i]);
+        }
+        if (out->size() >= kMax && got > 0) return static_cast<HRESULT>(codec::TUNNEL_E_TOO_LARGE);
+        if (hr != S_OK || got == 0) return FAILED(hr) ? hr : S_OK;
+    }
+}
+
+}  // namespace
+
+// BROWSE: one IOPCBrowseServerAddressSpace call (DA 4.4.8). The browse
+// position stays in the real server, per session.
+void Connector::Session::do_browse(std::uint32_t id, const codec::Browse& m) {
+    codec::BrowseResult r;
+    if (!browse_) {
+        r.result = static_cast<std::uint32_t>(E_NOINTERFACE);
+        respond(msg::kBrowseResult, id, codec::encode(r));
+        return;
+    }
+    HRESULT hr = E_INVALIDARG;
+    std::wstring text = m.text;
+    switch (m.op) {
+    case codec::kBrowseOrganization: {
+        opc::OPCNAMESPACETYPE t = opc::OPC_NS_FLAT;
+        hr = browse_->QueryOrganization(&t);
+        r.value = static_cast<std::uint32_t>(t);
+        break;
+    }
+    case codec::kBrowseChangePosition:
+        hr = browse_->ChangeBrowsePosition(static_cast<opc::OPCBROWSEDIRECTION>(m.kind), text.c_str());
+        break;
+    case codec::kBrowseItemIds:
+    case codec::kBrowseAccessPaths: {
+        ComPtr<IEnumString> e;
+        hr = m.op == codec::kBrowseItemIds
+                 ? browse_->BrowseOPCItemIDs(static_cast<opc::OPCBROWSETYPE>(m.kind), text.c_str(),
+                                             m.data_type, m.access_rights, e.GetAddressOf())
+                 : browse_->BrowseAccessPaths(text.c_str(), e.GetAddressOf());
+        if (SUCCEEDED(hr) && e) {
+            const HRESULT all = read_all(e.Get(), &r.strings);
+            if (FAILED(all)) hr = all;
+        }
+        break;
+    }
+    case codec::kBrowseGetItemId: {
+        LPWSTR out = nullptr;
+        hr = browse_->GetItemID(&text[0], &out);
+        if (SUCCEEDED(hr) && out != nullptr) r.item_id = out;
+        CoTaskMemFree(out);
+        break;
+    }
+    default:
+        break;
+    }
+    r.result = static_cast<std::uint32_t>(hr);
+    respond(msg::kBrowseResult, id, codec::encode(r));
+}
+
+// GET_PROPERTIES: one IOPCItemProperties call (DA 4.4.6).
+void Connector::Session::do_properties(std::uint32_t id, const codec::GetProperties& m) {
+    codec::Properties r;
+    if (!properties_) {
+        r.result = static_cast<std::uint32_t>(E_NOINTERFACE);
+        respond(msg::kProperties, id, codec::encode(r));
+        return;
+    }
+    std::wstring item = m.item_id;
+    HRESULT hr = E_INVALIDARG;
+    if (m.op == codec::kPropertiesQuery) {
+        DWORD n = 0;
+        CoArray<DWORD> ids;
+        CoArray<LPWSTR> desc;
+        CoArray<VARTYPE> vts;
+        hr = properties_->QueryAvailableProperties(&item[0], &n, ids.out(), desc.out(), vts.out());
+        if (SUCCEEDED(hr) && ids.p != nullptr && desc.p != nullptr && vts.p != nullptr) {
+            for (DWORD i = 0; i < n; ++i) {
+                codec::PropertyEntry x;
+                x.id = ids.p[i];
+                // The server fills n entries (DA 2.05a 4.4.6.1); the analyser
+                // cannot see that through the COM call.
+#pragma warning(suppress : 6001)
+                LPWSTR const text = desc.p[i];
+                x.description = text != nullptr ? text : L"";
+                x.data_type = vts.p[i];
+                CoTaskMemFree(text);
+                r.items.push_back(x);
+            }
+        }
+    } else if (!m.ids.empty()) {
+        std::vector<DWORD> pids(m.ids.begin(), m.ids.end());
+        const DWORD n = static_cast<DWORD>(pids.size());
+        CoArray<HRESULT> errors;
+        if (m.op == codec::kPropertiesGet) {
+            CoArray<VARIANT> values;
+            hr = properties_->GetItemProperties(&item[0], n, pids.data(), values.out(), errors.out());
+            if (SUCCEEDED(hr) && values.p != nullptr && errors.p != nullptr) {
+                for (DWORD i = 0; i < n; ++i) {
+                    codec::PropertyEntry x;
+                    x.id = pids[i];
+                    x.error = static_cast<std::uint32_t>(errors.p[i]);
+                    if (SUCCEEDED(errors.p[i]) && FAILED(codec::to_value(values.p[i], &x.value))) {
+                        x.error = codec::TUNNEL_E_TYPE_NOT_SUPPORTED;
+                    }
+                    VariantClear(&values.p[i]);
+                    r.items.push_back(x);
+                }
+            }
+        } else if (m.op == codec::kPropertiesLookup) {
+            CoArray<LPWSTR> ids;
+            hr = properties_->LookupItemIDs(&item[0], n, pids.data(), ids.out(), errors.out());
+            if (SUCCEEDED(hr) && ids.p != nullptr && errors.p != nullptr) {
+                for (DWORD i = 0; i < n; ++i) {
+                    codec::PropertyEntry x;
+                    x.id = pids[i];
+                    x.error = static_cast<std::uint32_t>(errors.p[i]);
+                    // Filled by the server (4.4.6.3), as above.
+#pragma warning(suppress : 6001)
+                    LPWSTR const found = ids.p[i];
+                    if (found != nullptr) x.item_id = found;
+                    CoTaskMemFree(found);
+                    r.items.push_back(x);
+                }
+            }
+        }
+    }
+    r.result = static_cast<std::uint32_t>(hr);
+    respond(msg::kProperties, id, codec::encode(r));
 }
 
 // Asynchronous calls: their results arrive through the sink. When the call

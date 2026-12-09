@@ -1048,11 +1048,68 @@ private:
     DataPoint point_;
 };
 
+// ------------------------------------------------------------ string enumerator
+
+// The strings of a browse result, handed to the client (IEnumString).
+class StringEnum : public IEnumString {
+public:
+    explicit StringEnum(std::vector<std::wstring> items) : items_(std::move(items)) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IEnumString) {
+            *ppv = static_cast<IEnumString*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP Next(ULONG celt, LPOLESTR* out, ULONG* fetched) override {
+        if (out == nullptr) return E_POINTER;
+        ULONG n = 0;
+        while (n < celt && pos_ < items_.size()) out[n++] = co_string(items_[pos_++]);
+        if (fetched != nullptr) *fetched = n;
+        return n == celt ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP Skip(ULONG celt) override {
+        pos_ += celt;
+        if (pos_ > items_.size()) {
+            pos_ = items_.size();
+            return S_FALSE;
+        }
+        return S_OK;
+    }
+    STDMETHODIMP Reset() override {
+        pos_ = 0;
+        return S_OK;
+    }
+    STDMETHODIMP Clone(IEnumString** out) override {
+        if (out == nullptr) return E_POINTER;
+        ComPtr<StringEnum> c(new StringEnum(items_));
+        c->pos_ = pos_;
+        *out = c.Detach();
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> refs_{0};
+    std::vector<std::wstring> items_;
+    std::size_t pos_ = 0;
+};
+
+
 // ------------------------------------------------------------ server object
 
 class FacadeServer : public opc::IOPCServer,
                      public opc::IOPCCommon,
                      public opc::IOPCItemProperties,
+                     public opc::IOPCBrowseServerAddressSpace,
                      public IConnectionPointContainer {
 public:
     FacadeServer(std::shared_ptr<Facade> facade, const std::wstring& remote)
@@ -1094,6 +1151,7 @@ public:
         if (SUCCEEDED(hr)) {
             hr = codec::decode(body, &ack, &e) ? static_cast<HRESULT>(ack.result)
                                                : static_cast<HRESULT>(codec::TUNNEL_E_PROTOCOL);
+            interfaces_ = ack.interfaces;
         }
         if (FAILED(hr)) {
             // The remote side ends a failed session itself; CLOSE_SESSION
@@ -1122,6 +1180,10 @@ public:
             *ppv = static_cast<opc::IOPCCommon*>(this);
         } else if (riid == opc::IID_IOPCItemProperties) {
             *ppv = static_cast<opc::IOPCItemProperties*>(this);
+        } else if (riid == opc::IID_IOPCBrowseServerAddressSpace &&
+                   (interfaces_ & codec::kInterfaceBrowse) != 0) {
+            // Optional (4.2.1): offered when the real server has it.
+            *ppv = static_cast<opc::IOPCBrowseServerAddressSpace*>(this);
         } else if (riid == IID_IConnectionPointContainer) {
             *ppv = static_cast<IConnectionPointContainer*>(this);
         } else {
@@ -1308,15 +1370,128 @@ public:
         return S_OK;
     }
 
-    // IOPCItemProperties: WP-2.5.
-    STDMETHODIMP QueryAvailableProperties(LPWSTR, DWORD*, DWORD**, LPWSTR**, VARTYPE**) override {
-        return E_NOTIMPL;
+    // IOPCItemProperties (4.4.6): relayed; results and values unchanged.
+    STDMETHODIMP QueryAvailableProperties(LPWSTR id, DWORD* count, DWORD** ids, LPWSTR** desc,
+                                          VARTYPE** vts) override {
+        if (id == nullptr || count == nullptr || ids == nullptr || desc == nullptr || vts == nullptr) {
+            return E_INVALIDARG;
+        }
+        codec::GetProperties m;
+        m.op = codec::kPropertiesQuery;
+        m.item_id = id;
+        codec::Properties r;
+        const HRESULT hr = relay(msg::kGetProperties, codec::encode(m), &r);
+        if (FAILED(hr)) return hr;
+        const DWORD n = static_cast<DWORD>(r.items.size());
+        *ids = co_alloc<DWORD>(n);
+        *desc = co_alloc<LPWSTR>(n);
+        *vts = co_alloc<VARTYPE>(n);
+        if (*ids == nullptr || *desc == nullptr || *vts == nullptr) return E_OUTOFMEMORY;
+        for (DWORD i = 0; i < n; ++i) {
+            (*ids)[i] = r.items[i].id;
+            (*desc)[i] = co_string(r.items[i].description);
+            (*vts)[i] = r.items[i].data_type;
+        }
+        *count = n;
+        return hr;
     }
-    STDMETHODIMP GetItemProperties(LPWSTR, DWORD, DWORD*, VARIANT**, HRESULT**) override {
-        return E_NOTIMPL;
+    STDMETHODIMP GetItemProperties(LPWSTR id, DWORD n, DWORD* pids, VARIANT** values,
+                                   HRESULT** errors) override {
+        if (id == nullptr || n == 0 || pids == nullptr || values == nullptr || errors == nullptr) {
+            return E_INVALIDARG;
+        }
+        codec::GetProperties m;
+        m.op = codec::kPropertiesGet;
+        m.item_id = id;
+        m.ids.assign(pids, pids + n);
+        codec::Properties r;
+        const HRESULT hr = relay(msg::kGetProperties, codec::encode(m), &r);
+        if (FAILED(hr)) return hr;
+        if (r.items.size() != n) return static_cast<HRESULT>(codec::TUNNEL_E_PROTOCOL);
+        *values = co_alloc<VARIANT>(n);
+        *errors = co_alloc<HRESULT>(n);
+        if (*values == nullptr || *errors == nullptr) return E_OUTOFMEMORY;
+        for (DWORD i = 0; i < n; ++i) {
+            VariantInit(&(*values)[i]);
+            HRESULT e = static_cast<HRESULT>(r.items[i].error);
+            if (SUCCEEDED(e) && FAILED(codec::to_variant(r.items[i].value, &(*values)[i]))) {
+                e = static_cast<HRESULT>(codec::TUNNEL_E_TYPE_NOT_SUPPORTED);
+            }
+            (*errors)[i] = e;
+        }
+        return hr;
     }
-    STDMETHODIMP LookupItemIDs(LPWSTR, DWORD, DWORD*, LPWSTR**, HRESULT**) override {
-        return E_NOTIMPL;
+    STDMETHODIMP LookupItemIDs(LPWSTR id, DWORD n, DWORD* pids, LPWSTR** out,
+                               HRESULT** errors) override {
+        if (id == nullptr || n == 0 || pids == nullptr || out == nullptr || errors == nullptr) {
+            return E_INVALIDARG;
+        }
+        codec::GetProperties m;
+        m.op = codec::kPropertiesLookup;
+        m.item_id = id;
+        m.ids.assign(pids, pids + n);
+        codec::Properties r;
+        const HRESULT hr = relay(msg::kGetProperties, codec::encode(m), &r);
+        if (FAILED(hr)) return hr;
+        if (r.items.size() != n) return static_cast<HRESULT>(codec::TUNNEL_E_PROTOCOL);
+        *out = co_alloc<LPWSTR>(n);
+        *errors = co_alloc<HRESULT>(n);
+        if (*out == nullptr || *errors == nullptr) return E_OUTOFMEMORY;
+        for (DWORD i = 0; i < n; ++i) {
+            (*errors)[i] = static_cast<HRESULT>(r.items[i].error);
+            (*out)[i] = r.items[i].item_id.empty() ? nullptr : co_string(r.items[i].item_id);
+        }
+        return hr;
+    }
+
+    // IOPCBrowseServerAddressSpace (4.4.8): relayed to the same session, so
+    // the real server keeps the client's browse position.
+    STDMETHODIMP QueryOrganization(opc::OPCNAMESPACETYPE* type) override {
+        if (type == nullptr) return E_INVALIDARG;
+        codec::Browse m;
+        m.op = codec::kBrowseOrganization;
+        codec::BrowseResult r;
+        const HRESULT hr = relay(msg::kBrowse, codec::encode(m), &r);
+        if (SUCCEEDED(hr)) *type = static_cast<opc::OPCNAMESPACETYPE>(r.value);
+        return hr;
+    }
+    STDMETHODIMP ChangeBrowsePosition(opc::OPCBROWSEDIRECTION dir, LPCWSTR name) override {
+        codec::Browse m;
+        m.op = codec::kBrowseChangePosition;
+        m.kind = static_cast<std::uint32_t>(dir);
+        m.text = name != nullptr ? name : L"";
+        codec::BrowseResult r;
+        return relay(msg::kBrowse, codec::encode(m), &r);
+    }
+    STDMETHODIMP BrowseOPCItemIDs(opc::OPCBROWSETYPE type, LPCWSTR filter, VARTYPE vt,
+                                  DWORD rights, LPENUMSTRING* out) override {
+        if (out == nullptr) return E_INVALIDARG;
+        *out = nullptr;
+        codec::Browse m;
+        m.op = codec::kBrowseItemIds;
+        m.kind = static_cast<std::uint32_t>(type);
+        m.text = filter != nullptr ? filter : L"";
+        m.data_type = vt;
+        m.access_rights = rights;
+        return browse_strings(m, out);
+    }
+    STDMETHODIMP GetItemID(LPWSTR leaf, LPWSTR* id) override {
+        if (leaf == nullptr || id == nullptr) return E_INVALIDARG;
+        codec::Browse m;
+        m.op = codec::kBrowseGetItemId;
+        m.text = leaf;
+        codec::BrowseResult r;
+        const HRESULT hr = relay(msg::kBrowse, codec::encode(m), &r);
+        if (SUCCEEDED(hr)) *id = co_string(r.item_id);
+        return hr;
+    }
+    STDMETHODIMP BrowseAccessPaths(LPCWSTR item, LPENUMSTRING* out) override {
+        if (out == nullptr) return E_INVALIDARG;
+        *out = nullptr;
+        codec::Browse m;
+        m.op = codec::kBrowseAccessPaths;
+        m.text = item != nullptr ? item : L"";
+        return browse_strings(m, out);
     }
 
     // IConnectionPointContainer: IOPCShutdown (4.4.5).
@@ -1331,6 +1506,31 @@ public:
     }
 
 private:
+    // One request on the session; the remote call's result, or a tunnel
+    // failure. Sets *out from the response when the call succeeded.
+    template <typename Resp>
+    HRESULT relay(std::uint16_t type, const std::string& body, Resp* out) {
+        std::shared_ptr<link::Mux> mux = facade_->mux();
+        if (!core_ || !mux || !facade_->link_up()) return static_cast<HRESULT>(codec::TUNNEL_E_LINK_DOWN);
+        std::string resp;
+        const HRESULT hr = call(*mux, core_->channel(), type, body, facade_->call_timeout_ms(), &resp);
+        if (FAILED(hr)) return hr;
+        codec::CodecError e;
+        if (!codec::decode(resp, out, &e)) return static_cast<HRESULT>(codec::TUNNEL_E_PROTOCOL);
+        return static_cast<HRESULT>(out->result);
+    }
+
+    // BrowseOPCItemIDs and BrowseAccessPaths: an enumerator whenever the call
+    // succeeded, empty with S_FALSE (4.4.8.3).
+    HRESULT browse_strings(const codec::Browse& m, LPENUMSTRING* out) {
+        codec::BrowseResult r;
+        const HRESULT hr = relay(msg::kBrowse, codec::encode(m), &r);
+        if (FAILED(hr)) return hr;
+        ComPtr<StringEnum> e(new StringEnum(std::move(r.strings)));
+        *out = e.Detach();
+        return hr;
+    }
+
     HRESULT remove_remote(std::uint32_t remote_group, BOOL force = TRUE) {
         std::shared_ptr<link::Mux> mux = facade_->mux();
         if (!core_ || !mux || !facade_->link_up()) return static_cast<HRESULT>(codec::TUNNEL_E_LINK_DOWN);
@@ -1356,6 +1556,7 @@ private:
     std::wstring client_name_;
     LCID lcid_ = LOCALE_SYSTEM_DEFAULT;
     std::shared_ptr<SessionCore> core_;
+    std::uint32_t interfaces_ = 0;  // the real server's optional interfaces (OPEN_ACK)
     ShutdownPoint point_;
 };
 

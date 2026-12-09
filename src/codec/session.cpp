@@ -153,11 +153,12 @@ std::string encode(const OpenAck& m) {
     Writer w;
     w.u32(m.result);
     put_status(w, m.status);
+    w.u32(m.interfaces);
     return w.take();
 }
 bool decode(const std::string& p, OpenAck* m, CodecError* e, const Limits& l) {
     return decode_with(p, m, e, l, [](Reader& r, OpenAck* x) {
-        return r.u32(&x->result) && get_status(r, &x->status);
+        return r.u32(&x->result) && get_status(r, &x->status) && r.u32(&x->interfaces);
     });
 }
 
@@ -572,6 +573,106 @@ std::string encode(const CancelComplete& m) {
 bool decode(const std::string& p, CancelComplete* m, CodecError* e, const Limits& l) {
     return decode_with(p, m, e, l, [](Reader& r, CancelComplete* x) {
         return r.u32(&x->client_group) && r.u32(&x->transaction);
+    });
+}
+
+// ---------------------------------------------------------------- browse, properties
+
+namespace {
+const std::size_t kStringMinBytes = 4;
+const std::size_t kPropertyMinBytes = 4 + 4 + 2 + 2 + 4 + 4;
+}  // namespace
+
+std::string encode(const Browse& m) {
+    Writer w;
+    w.u8(m.op);
+    w.u32(m.kind);
+    w.string(m.text);
+    w.u16(m.data_type);
+    w.u32(m.access_rights);
+    return w.take();
+}
+bool decode(const std::string& p, Browse* m, CodecError* e, const Limits& l) {
+    return decode_with(p, m, e, l, [](Reader& r, Browse* x) {
+        if (!r.u8(&x->op)) return false;
+        if (x->op < kBrowseOrganization || x->op > kBrowseAccessPaths) {
+            return r.fail("format.value", "unknown browse operation " + std::to_string(x->op));
+        }
+        return r.u32(&x->kind) && get_text(r, &x->text, kMaxItemIdChars, "browse text") &&
+               r.u16(&x->data_type) && r.u32(&x->access_rights);
+    });
+}
+
+std::string encode(const BrowseResult& m) {
+    Writer w;
+    w.u32(m.result);
+    w.u32(m.value);
+    w.string(m.item_id);
+    w.u32(static_cast<std::uint32_t>(m.strings.size()));
+    for (const std::wstring& x : m.strings) w.string(x);
+    return w.take();
+}
+bool decode(const std::string& p, BrowseResult* m, CodecError* e, const Limits& l) {
+    return decode_with(p, m, e, l, [](Reader& r, BrowseResult* x) {
+        std::uint32_t n = 0;
+        if (!r.u32(&x->result) || !r.u32(&x->value) ||
+            !get_text(r, &x->item_id, kMaxItemIdChars, "item ID") ||
+            !r.count(&n, kStringMinBytes, "browse strings")) {
+            return false;
+        }
+        x->strings.resize(n);
+        for (std::wstring& str : x->strings) {
+            if (!get_text(r, &str, kMaxItemIdChars, "browse string")) return false;
+        }
+        return true;
+    });
+}
+
+std::string encode(const GetProperties& m) {
+    Writer w;
+    w.u8(m.op);
+    w.string(m.item_id);
+    put_handles(w, m.ids);
+    return w.take();
+}
+bool decode(const std::string& p, GetProperties* m, CodecError* e, const Limits& l) {
+    return decode_with(p, m, e, l, [](Reader& r, GetProperties* x) {
+        if (!r.u8(&x->op)) return false;
+        if (x->op < kPropertiesQuery || x->op > kPropertiesLookup) {
+            return r.fail("format.value", "unknown properties operation " + std::to_string(x->op));
+        }
+        return get_text(r, &x->item_id, kMaxItemIdChars, "item ID") &&
+               get_handles(r, &x->ids, "property IDs");
+    });
+}
+
+std::string encode(const Properties& m) {
+    Writer w;
+    w.u32(m.result);
+    w.u32(static_cast<std::uint32_t>(m.items.size()));
+    for (const PropertyEntry& x : m.items) {
+        w.u32(x.id);
+        w.string(x.description);
+        w.u16(x.data_type);
+        encode_value(w, x.value);
+        w.string(x.item_id);
+        w.u32(x.error);
+    }
+    return w.take();
+}
+bool decode(const std::string& p, Properties* m, CodecError* e, const Limits& l) {
+    return decode_with(p, m, e, l, [](Reader& r, Properties* x) {
+        std::uint32_t n = 0;
+        if (!r.u32(&x->result) || !r.count(&n, kPropertyMinBytes, "properties")) return false;
+        x->items.resize(n);
+        for (PropertyEntry& y : x->items) {
+            if (!r.u32(&y.id) || !get_text(r, &y.description, kMaxItemIdChars, "description") ||
+                !r.u16(&y.data_type) || !decode_value(r, &y.value) ||
+                !get_text(r, &y.item_id, kMaxItemIdChars, "item ID") || !r.u32(&y.error)) {
+                return false;
+            }
+        }
+        return true;
     });
 }
 
