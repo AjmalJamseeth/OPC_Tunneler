@@ -58,3 +58,58 @@
 3. Facade server object, class factory, session over the link; tests in loop-back.
 4. Roles in the host; end-to-end test with two console processes.
 5. Administrator script (TC-301, TC-302); full run; merge.
+
+## Result (9 December 2026)
+
+`build.cmd full`, after the last change:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 250
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 250
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 250
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+**Evidence printed by the tests (modern build):**
+
+- **Registration:**
+  - entries per DA 5.2;
+  - `CLSIDFromProgID` finds the class, and the Component Categories Manager lists it under OPC DA 2.0;
+  - launch permission `D:(A;;CCDCSW;;;AU)(A;;CCDCSW;;;SY)(A;;CCDCSW;;;BA)`: rights 0xB, local only (SEC-009);
+  - removal takes it out of both.
+- **Loop-back (facade → link → connector → test simulation server):**
+  - `GetStatus through the tunnel: state 1, vendor "SpanCOM test simulation server"`;
+  - the tunnel's own error text: "The link to the paired node is down; the call was not sent.";
+  - ShutdownRequest delivered on the client's callback thread;
+  - an exposure that is not served is refused at creation with TUNNEL_E_NOT_EXPOSED;
+  - with the link down, creation fails with TUNNEL_E_LINK_DOWN.
+- **End to end with two `spancom console` processes (TUN-001, TUN-004):**
+  - `CLSIDFromProgID(alias): 0x00000000`, `CoCreateInstance(alias): 0x00000000`;
+  - `status through node B and node A: vendor "SpanCOM test simulation server"`;
+  - when node B stops, the alias is gone.
+
+**Found and fixed:** a session whose OPEN failed stayed open in the connector, with its thread, until the link went down. The connector now ends it itself, the facade sends CLOSE_SESSION after a failed OPEN, and the protocol description says so (AJTP 6c).
+
+**Disclosed test corrections** (in tests new in this package): the permission check first looked for "0xb" in the descriptor's text, but Windows writes those rights as "CCDCSW". The entries' rights are now compared numerically.
+
+**Intermittent TC-108 (`link.tc108_reconnect_timing`), recorded, not hidden:**
+
+- Two of the four full runs of this package failed this one test, once in the legacy build and once in the modern build; both runs passed every other test.
+  - First failure: one reconnect gap of 2 127 ms against a band ending at 2 020 ms.
+  - Second failure: gaps of 615 ms (nominal 200 ms) and 2 081 ms.
+- Nothing in this package touches the link or its timers, and the test passed in every full run before this package.
+- **First cause found:** the new OPC and facade tests start processes and links, but were not under the `link_timing` lock that keeps timing tests apart. They now are.
+- **Second failure:** it happened after that change. Nothing else of the project was running then; the laptop was carrying other applications during the working day.
+- **Checks:** run alone, the test passed 3 of 3 times in the legacy build and 5 of 5 in the modern build, and the final full run passed.
+- **Not changed:** the test and its tolerance. TC-108 is a specified test case, and widening its band would need the owner.
+- **Owner's choice:** keep it, and watch it on the lab machines, which do nothing else.
+
+**Open:**
+- the administrator run `tests\facade\run-as-admin.cmd` (TC-301 machine-wide, TC-302 COM starts the service);
+- TC-301's "reference client's server list": the owner checks it with his reference client;
+- removing machine-wide registrations when the service is uninstalled belongs to the installer (WP-5.x). Until then, removing the remotes from the configuration and restarting the service removes them.
