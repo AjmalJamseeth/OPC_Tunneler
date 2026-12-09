@@ -518,18 +518,18 @@ public:
         return all_ok ? S_OK : S_FALSE;
     }
     STDMETHODIMP SetActiveState(DWORD n, OPCHANDLE* h, BOOL active, HRESULT** errors) override {
-        return for_each(n, h, errors, [active](Item& it) { it.active = active; });
+        return for_each(n, h, errors, [active](Item& it, DWORD) { it.active = active; });
     }
     STDMETHODIMP SetClientHandles(DWORD n, OPCHANDLE* h, OPCHANDLE* client,
                                   HRESULT** errors) override {
         if (client == nullptr) return E_INVALIDARG;
-        DWORD i = 0;
-        return for_each(n, h, errors, [&i, client](Item& it) { it.client = client[i++]; });
+        // By position in the request: an invalid handle before it must not
+        // shift the others (found by the TC-315 equality run, WP-2.12).
+        return for_each(n, h, errors, [client](Item& it, DWORD i) { it.client = client[i]; });
     }
     STDMETHODIMP SetDatatypes(DWORD n, OPCHANDLE* h, VARTYPE* types, HRESULT** errors) override {
         if (types == nullptr) return E_INVALIDARG;
-        DWORD i = 0;
-        return for_each(n, h, errors, [&i, types](Item& it) { it.requested = types[i++]; });
+        return for_each(n, h, errors, [types](Item& it, DWORD i) { it.requested = types[i]; });
     }
     // 4.5.2.7: IEnumOPCItemAttributes only; S_FALSE (and no enumerator)
     // when the group has no items.
@@ -813,7 +813,7 @@ private:
                 (*errors)[i] = OPC_E_INVALIDHANDLE;
                 all_ok = false;
             } else {
-                f(it->second);
+                f(it->second, i);
             }
         }
         return all_ok ? S_OK : S_FALSE;

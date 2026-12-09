@@ -15,12 +15,15 @@ foreach(_src IN LISTS _sources)
     REGEX "^TEST_CASE\\(\"[^\"]+\"\\)")
   foreach(_line IN LISTS _lines)
     string(REGEX REPLACE "^TEST_CASE\\(\"([^\"]+)\"\\).*" "\\1" _name "${_line}")
-    add_test(NAME ${_name} COMMAND spancom_facade_tests ${_name})
-    # Tests register COM classes for the current user: one at a time.
-    # Also under link_timing: these start processes and links, and must not
-    # compete for the processor with the timing tests (found when TC-108 ran
-    # beside them in the WP-2.2 full run).
-    set_tests_properties(${_name} PROPERTIES RESOURCE_LOCK "link_timing;opcsim")
+    # manual.*: long runs started by hand (tests/facade/run-equality-hour.cmd).
+    if(NOT _name MATCHES "^manual[.]")
+      add_test(NAME ${_name} COMMAND spancom_facade_tests ${_name})
+      # Tests register COM classes for the current user: one at a time.
+      # Also under link_timing: these start processes and links, and must not
+      # compete for the processor with the timing tests (found when TC-108 ran
+      # beside them in the WP-2.2 full run).
+      set_tests_properties(${_name} PROPERTIES RESOURCE_LOCK "link_timing;opcsim")
+    endif()
   endforeach()
 endforeach()
 

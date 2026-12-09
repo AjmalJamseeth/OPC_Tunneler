@@ -8,7 +8,7 @@
   - [x] 1. Brief, ADR-0023 (public groups: interfaces absent, provisional), progress
   - [x] 2. Test simulation server: group enumerator, item enumerator, CloneGroup, SetName; citations; tests pass in all three builds
   - [x] 3. Facade: enumerators, ITEM_ATTRIBUTES (ADR-0024), CloneGroup, connection point enumerators; TC-313; equality tests pass in all three builds
-  - [ ] 4. TC-315 equality run (short in the suite, one hour manual)
+  - [x] 4. TC-315 equality run: short version in every run (0 differences in all three builds); one-hour run `tests/facade/run-equality-hour.cmd`
   - [ ] 5. Full run; merge
 - **Then:** the WP-2.13 independent review, then WP-2.10 (32-bit helper) with Phase 3 (Part 3, 5.4).
 - **Finished:**

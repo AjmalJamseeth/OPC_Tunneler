@@ -44,7 +44,7 @@ All four are required for a 2.0 server object (4.2.1). The test simulation serve
 - **Equality:** group enumerator, item enumerator and CloneGroup through the tunnel equal to a direct connection, server handles excepted.
 - **TC-315:**
   - a scripted client with mixed operations (groups, items, active states, reads, writes, asynchronous calls, refreshes, enumerators), logged as text, run directly and through the tunnel, and compared line by line;
-  - the normal test run uses a short version (2 minutes);
+  - the normal test run uses a short version: five scripts of 1 000 operations;
   - the one-hour run is a manual test, listed for the owner.
 - **TC-314:** the OPC Foundation compliance tool is not on this laptop (membership and licence: owner). Listed as an owner action.
 
