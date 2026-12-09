@@ -522,6 +522,9 @@ void Host::write_status() {
         l.set("port", json::Value::make_integer(lp.link->listen_port()));
         l.set("peer_node", str(st.peer_node_id));
         l.set("peer_fingerprint", str(st.peer_fingerprint));
+        // The peer's clock minus ours at connection (REL-010): shown, never
+        // applied to data.
+        l.set("clock_offset_ms", json::Value::make_integer(st.clock_offset_ms));
         l.set("last_error", str(lp.start_error.empty() ? st.last_error : lp.start_error));
         links.push_back(std::move(l));
     }

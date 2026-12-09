@@ -32,6 +32,7 @@
 #include "testrunner.h"
 #include "transport/io_service.h"
 #include "transport/tls.h"
+#include "../link/fault_relay.h"
 
 using Microsoft::WRL::ComPtr;
 namespace codec = spancom::codec;
@@ -75,6 +76,10 @@ struct Bench {
     std::shared_ptr<fac::Facade> facade;
     conn::ConnectorSettings connector_settings;  // supervision (WP-2.9)
     std::uint32_t facade_timeout_ms = 30000;      // the product default (Part 2, 5.6)
+    // WP-2.8: the client dials through a relay that can cut the cable.
+    bool use_relay = false;
+    std::unique_ptr<spancom::test::FaultRelay> relay;
+    std::int64_t server_clock_skew_ms = 0;  // TC-406
 
     static link::LinkSettings settings(const char* name, spancom::config::LinkMode mode) {
         link::LinkSettings s;
@@ -120,6 +125,7 @@ struct Bench {
         *holder = connector;
         link::LinkSettings ls = settings("server", spancom::config::LinkMode::listen);
         ls.peer_check = transport::pin_fingerprint(client_id->fingerprint());
+        ls.test_clock_skew_ms = server_clock_skew_ms;
         server_link = link::Link::create(io, timers, server_id, ls, server_mux->link_handlers());
         server_mux->attach(server_link, false);
         if (!server_link->start().ok()) return false;
@@ -130,6 +136,16 @@ struct Bench {
         link::LinkSettings ds = settings("client", spancom::config::LinkMode::dial);
         ds.address = "127.0.0.1";
         ds.port = server_link->listen_port();
+        if (use_relay) {
+            relay.reset(new spancom::test::FaultRelay(ds.port));
+            ds.port = relay->port();
+            ds.reconnect_first_ms = 100;
+            ds.reconnect_max_ms = 500;
+            // A dial made while the cable is cut reaches the relay and then
+            // waits for the handshake: give up on it sooner than the product
+            // default of 15 s, so that the tests measure the rebuild.
+            ds.handshake_timeout_ms = 2000;
+        }
         ds.peer_check = transport::pin_fingerprint(server_id->fingerprint());
         client_link = link::Link::create(io, timers, client_id, ds, client_mux->link_handlers());
         client_mux->attach(client_link, true);
@@ -141,6 +157,7 @@ struct Bench {
     void stop() {
         if (client_link) client_link->stop();
         if (server_link) server_link->stop();
+        if (relay) relay->stop();
         if (client_mux) client_mux->detach();
         if (server_mux) server_mux->detach();
         if (connector) connector->close_all();
@@ -1190,14 +1207,24 @@ public:
         if (r == 0) delete this;
         return r;
     }
-    STDMETHODIMP OnDataChange(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n, opc::OPCHANDLE* c,
+    STDMETHODIMP OnDataChange(DWORD transid, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n, opc::OPCHANDLE* c,
                               VARIANT*, WORD* q, FILETIME*, HRESULT*) override {
         std::lock_guard<std::mutex> lock(m_);
+        if (transid != 0) refreshes_.push_back(transid);
         for (DWORD i = 0; i < n; ++i) seen_.push_back(std::make_pair(c[i], q[i]));
         return S_OK;
     }
-    STDMETHODIMP OnReadComplete(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD, opc::OPCHANDLE*,
-                                VARIANT*, WORD*, FILETIME*, HRESULT*) override { return S_OK; }
+    STDMETHODIMP OnReadComplete(DWORD transid, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n, opc::OPCHANDLE*,
+                                VARIANT*, WORD*, FILETIME*, HRESULT* e) override {
+        std::lock_guard<std::mutex> lock(m_);
+        reads_.push_back(std::make_pair(transid, n > 0 && e != nullptr ? e[0] : S_OK));
+        return S_OK;
+    }
+    // The completions of asynchronous reads: transaction, first item's error.
+    std::vector<std::pair<DWORD, HRESULT>> reads() {
+        std::lock_guard<std::mutex> lock(m_);
+        return reads_;
+    }
     STDMETHODIMP OnWriteComplete(DWORD, opc::OPCHANDLE, HRESULT, DWORD, opc::OPCHANDLE*,
                                  HRESULT*) override { return S_OK; }
     STDMETHODIMP OnCancelComplete(DWORD, opc::OPCHANDLE) override { return S_OK; }
@@ -1219,6 +1246,18 @@ private:
     std::atomic<ULONG> refs_{0};
     std::mutex m_;
     std::vector<std::pair<opc::OPCHANDLE, WORD>> seen_;
+    std::vector<std::pair<DWORD, HRESULT>> reads_;
+    std::vector<DWORD> refreshes_;
+
+public:
+    // A refresh with this transaction has completed.
+    bool refreshed(DWORD transid) {
+        std::lock_guard<std::mutex> lock(m_);
+        for (DWORD t : refreshes_) {
+            if (t == transid) return true;
+        }
+        return false;
+    }
 };
 
 bool contains(const std::vector<WORD>& v, WORD q) {
@@ -1339,6 +1378,393 @@ TEST_CASE("facade.tc408_server_restart") {
         cp.Reset();
         cpc.Reset();
         a = Session();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// After advising: current values for every item, since the first data
+// change may have come before the callback was connected.
+void refresh_now(Session& s) {
+    ComPtr<opc::IOPCAsyncIO2> async;
+    s.items.As(&async);
+    DWORD cancel = 0;
+    if (async) async->Refresh2(opc::OPC_DS_CACHE, 1, &cancel);
+}
+
+std::size_t count_of(const std::vector<WORD>& v, WORD q) {
+    std::size_t n = 0;
+    for (WORD x : v) {
+        if (x == q) ++n;
+    }
+    return n;
+}
+
+// Every client handle from first to first + n - 1 has quality q at least once
+// from position "from" on.
+bool all_have(QualitySink& sink, opc::OPCHANDLE first, std::size_t n, WORD q, std::size_t from) {
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!contains(sink.qualities(static_cast<opc::OPCHANDLE>(first + i), from), q)) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("facade.tc401_to_tc404_link_cut_and_replay") {
+    // TC-401 (REL-002): with 1 000 subscribed items the cable is cut. Every
+    // item is reported once as bad, communication failure (0x18).
+    // TC-402: the client's objects stay valid during the cut.
+    // TC-403 (REL-004): a write during the cut fails at once with the tunnel
+    // code, and nothing reaches the server after the reconnection. An
+    // asynchronous read outstanding at the cut completes with a failure
+    // (Part 2, 5.4).
+    // TC-404 (TUN-006): the cable is restored; the session is rebuilt and
+    // values return to good without any call by the client.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        bench.use_relay = true;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        const std::size_t kItems = 1000;
+        std::vector<std::wstring> ids(kItems, L"Static.Int4");
+        ids.push_back(L"Writable.Int4");  // client handle 700 + 1000
+        Session a;
+        CHECK(open_session(factory.Get(), ids, 81, 100, &a));
+        ComPtr<IConnectionPointContainer> cpc;
+        a.items.As(&cpc);
+        ComPtr<IConnectionPoint> cp;
+        CHECK(cpc && SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<QualitySink> sink(new QualitySink);
+        DWORD cookie = 0;
+        CHECK(cp && SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+        refresh_now(a);
+        CHECK(wait_until([&] { return all_have(*sink.Get(), 700, kItems + 1, opc::OPC_QUALITY_GOOD, 0); }, 10000));
+        // No refresh may be outstanding at the cut: it would be completed
+        // with a failure too, as Part 2, 5.4 requires, and counted here.
+        const ULONGLONG r0 = GetTickCount64();
+        CHECK(wait_until([&] { return sink->refreshed(1); }, 30000));
+        std::printf("    refresh before the cut completed after %llu ms%c", GetTickCount64() - r0, 10);
+        LONG before = 0;
+        CHECK(read_one(a, kItems, &before) == S_OK);
+
+        const std::size_t mark = sink->size();
+        const ULONGLONG t0 = GetTickCount64();
+        bench.relay->cut();
+        // Sent into the cut cable: no answer can come.
+        ComPtr<opc::IOPCAsyncIO2> async;
+        a.items.As(&async);
+        DWORD cancel = 0;
+        HRESULT* ae = nullptr;
+        opc::OPCHANDLE h0 = a.h[0];
+        CHECK(async && async->Read(1, &h0, 555, &cancel, &ae) == S_OK);
+        CoTaskMemFree(ae);
+        CHECK(wait_until([&] { return !bench.facade->link_up(); }, 10000));
+        const ULONGLONG detect_ms = GetTickCount64() - t0;
+        CHECK(wait_until([&] { return all_have(*sink.Get(), 700, kItems + 1, opc::OPC_QUALITY_COMM_FAILURE, mark); },
+                         5000));
+        const ULONGLONG bad_ms = GetTickCount64() - t0;
+        Sleep(500);  // nothing more may follow
+        std::size_t once = 0;
+        for (std::size_t i = 0; i <= kItems; ++i) {
+            if (count_of(sink->qualities(static_cast<opc::OPCHANDLE>(700 + i), mark), opc::OPC_QUALITY_COMM_FAILURE) == 1) {
+                ++once;
+            }
+        }
+        std::printf("    TC-401: link loss detected after %llu ms; %zu of %zu items reported bad (0x18) exactly once, "
+                    "all within %llu ms of the cut\n",
+                    detect_ms, once, kItems + 1, bad_ms);
+        CHECK(once == kItems + 1);
+        bool interrupted = false;
+        for (const auto& r : sink->reads()) {
+            if (r.first == 555 && r.second == static_cast<HRESULT>(spancom::codec::TUNNEL_E_INTERRUPTED)) interrupted = true;
+        }
+        std::printf("    outstanding asynchronous read completed with TUNNEL_E_INTERRUPTED: %s\n",
+                    interrupted ? "yes" : "no");
+        CHECK(interrupted);
+
+        // TC-402: the objects stay valid.
+        opc::OPCSERVERSTATUS* st = nullptr;
+        CHECK(a.server->GetStatus(&st) == S_OK);
+        if (st != nullptr) {
+            std::printf("    TC-402: GetStatus during the cut: state %d (suspended = 4), groups %lu\n",
+                        static_cast<int>(st->dwServerState), static_cast<unsigned long>(st->dwGroupCount));
+            CHECK(st->dwServerState == opc::OPC_STATUS_SUSPENDED);
+            CHECK(st->dwGroupCount == 1);
+            CoTaskMemFree(st->szVendorInfo);
+            CoTaskMemFree(st);
+        }
+        ComPtr<opc::IOPCGroupStateMgt> state;
+        a.items.As(&state);
+        DWORD rate = 0;
+        CHECK(state && state->GetState(&rate, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) == S_OK);
+        CHECK(rate == 100);
+
+        // TC-403: a write fails at once.
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_I4;
+        v.lVal = before + 4242;
+        HRESULT* we = nullptr;
+        opc::OPCHANDLE hw = a.h[kItems];
+        const ULONGLONG w0 = GetTickCount64();
+        const HRESULT wr = a.sync->Write(1, &hw, &v, &we);
+        const ULONGLONG w_ms = GetTickCount64() - w0;
+        CoTaskMemFree(we);
+        std::printf("    TC-403: write during the cut: 0x%08lX after %llu ms\n", static_cast<unsigned long>(wr), w_ms);
+        CHECK(wr == static_cast<HRESULT>(spancom::codec::TUNNEL_E_LINK_DOWN));
+        CHECK(w_ms < 100);
+
+        // TC-404: restored. The test makes no call until good values are back.
+        const std::size_t mark2 = sink->size();
+        const ULONGLONG t1 = GetTickCount64();
+        bench.relay->restore();
+        CHECK(wait_until([&] { return all_have(*sink.Get(), 700, kItems + 1, opc::OPC_QUALITY_GOOD, mark2); }, 20000));
+        const ULONGLONG back_ms = GetTickCount64() - t1;
+        std::printf("    TC-404: cable restored; all %zu items good again after %llu ms, with no call by the client\n",
+                    kItems + 1, back_ms);
+        LONG v0 = 0;
+        CHECK(read_one(a, 0, &v0) == S_OK);
+        CHECK(v0 == 1234);  // the client's handles work unchanged
+        LONG after = 0;
+        CHECK(read_one(a, kItems, &after) == S_OK);
+        std::printf("    TC-403: Writable.Int4 before the cut %ld, after the reconnection %ld (the refused write never arrived)\n",
+                    static_cast<long>(before), static_cast<long>(after));
+        CHECK(after == before);
+        // A write works again.
+        v.lVal = before + 1;
+        we = nullptr;
+        CHECK(a.sync->Write(1, &hw, &v, &we) == S_OK);
+        CoTaskMemFree(we);
+        CHECK(read_one(a, kItems, &after) == S_OK && after == before + 1);
+        v.lVal = before;  // put it back
+        we = nullptr;
+        a.sync->Write(1, &hw, &v, &we);
+        CoTaskMemFree(we);
+        cp->Unadvise(cookie);
+        cp.Reset();
+        cpc.Reset();
+        state.Reset();
+        async.Reset();
+        a = Session();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// The last quality per client handle 700 + i, and how many are good.
+class CountingSink : public opc::IOPCDataCallback {
+public:
+    explicit CountingSink(std::size_t n) : last_(n, 0) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == opc::IID_IOPCDataCallback) {
+            *ppv = static_cast<opc::IOPCDataCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP OnDataChange(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n, opc::OPCHANDLE* c,
+                              VARIANT*, WORD* q, FILETIME*, HRESULT*) override {
+        std::lock_guard<std::mutex> lock(m_);
+        for (DWORD i = 0; i < n; ++i) {
+            const std::size_t k = c[i] - 700;
+            if (k >= last_.size()) continue;
+            if (last_[k] == opc::OPC_QUALITY_GOOD) --good_;
+            if (last_[k] == opc::OPC_QUALITY_COMM_FAILURE) --bad_;
+            last_[k] = q[i];
+            if (q[i] == opc::OPC_QUALITY_GOOD) ++good_;
+            if (q[i] == opc::OPC_QUALITY_COMM_FAILURE) ++bad_;
+        }
+        return S_OK;
+    }
+    STDMETHODIMP OnReadComplete(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD, opc::OPCHANDLE*,
+                                VARIANT*, WORD*, FILETIME*, HRESULT*) override { return S_OK; }
+    STDMETHODIMP OnWriteComplete(DWORD, opc::OPCHANDLE, HRESULT, DWORD, opc::OPCHANDLE*,
+                                 HRESULT*) override { return S_OK; }
+    STDMETHODIMP OnCancelComplete(DWORD, opc::OPCHANDLE) override { return S_OK; }
+    std::size_t good() {
+        std::lock_guard<std::mutex> lock(m_);
+        return good_;
+    }
+    std::size_t bad() {
+        std::lock_guard<std::mutex> lock(m_);
+        return bad_;
+    }
+
+private:
+    std::atomic<ULONG> refs_{0};
+    std::mutex m_;
+    std::vector<WORD> last_;
+    std::size_t good_ = 0;
+    std::size_t bad_ = 0;
+};
+
+}  // namespace
+
+TEST_CASE("facade.tc405_replay_50000_items") {
+    // TC-405 (Part 2, 6.7): the time to rebuild 50 000 items after a
+    // reconnection, measured from the restored cable to all values good.
+    // The target of 30 s is for the lab LAN; this is the bench figure.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        bench.use_relay = true;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+#if defined(__SANITIZE_ADDRESS__)
+        // The AddressSanitizer build runs many times slower: there the test
+        // checks the function with 10 000 items, and the time is not judged.
+        const std::size_t kPer = 5000;
+#else
+        const std::size_t kPer = 25000;
+#endif
+        std::vector<std::wstring> ids(kPer, L"Static.Int4");
+        Session s[2];
+        ComPtr<CountingSink> sinks[2];
+        ComPtr<IConnectionPoint> points[2];
+        DWORD cookies[2] = {0, 0};
+        for (int i = 0; i < 2; ++i) {
+            CHECK(open_session(factory.Get(), ids, 90 + i, 1000, &s[i]));
+            ComPtr<IConnectionPointContainer> cpc;
+            s[i].items.As(&cpc);
+            CHECK(cpc && SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &points[i])));
+            sinks[i] = ComPtr<CountingSink>(new CountingSink(kPer));
+            CHECK(points[i] && SUCCEEDED(points[i]->Advise(sinks[i].Get(), &cookies[i])));
+            refresh_now(s[i]);
+        }
+        auto all = [&](bool good) {
+            for (int i = 0; i < 2; ++i) {
+                if ((good ? sinks[i]->good() : sinks[i]->bad()) != kPer) return false;
+            }
+            return true;
+        };
+        CHECK(wait_until([&] { return all(true); }, 30000));
+        bench.relay->cut();
+        CHECK(wait_until([&] { return all(false); }, 10000));
+        const ULONGLONG t0 = GetTickCount64();
+        bench.relay->restore();
+        CHECK(wait_until([&] { return all(true); }, 60000));
+        const ULONGLONG ms = GetTickCount64() - t0;
+        std::printf("    TC-405: %zu items in two sessions rebuilt, all good again %llu ms after the cable was restored "
+                    "(includes the reconnection)\n",
+                    2 * kPer, ms);
+#if !defined(__SANITIZE_ADDRESS__)
+        CHECK(ms < 30000);
+#endif
+        for (int i = 0; i < 2; ++i) {
+            points[i]->Unadvise(cookies[i]);
+            points[i].Reset();
+            s[i] = Session();
+        }
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// Static.Int4's timestamp read through a server object (synchronous read).
+bool static_stamp(opc::IOPCServer* server, FILETIME* out) {
+    opc::OPCHANDLE hg = 0;
+    DWORD revised = 0;
+    ComPtr<opc::IOPCItemMgt> items;
+    if (FAILED(server->AddGroup(L"clock", TRUE, 1000, 1, nullptr, nullptr, 0, &hg, &revised, opc::IID_IOPCItemMgt,
+                                reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf())))) {
+        return false;
+    }
+    wchar_t id[] = L"Static.Int4";
+    opc::OPCITEMDEF def = opc::OPCITEMDEF();
+    def.szItemID = id;
+    def.bActive = TRUE;
+    opc::OPCITEMRESULT* res = nullptr;
+    HRESULT* err = nullptr;
+    const HRESULT hr = items->AddItems(1, &def, &res, &err);
+    opc::OPCHANDLE h = res != nullptr ? res[0].hServer : 0;
+    CoTaskMemFree(res);
+    CoTaskMemFree(err);
+    if (hr != S_OK) return false;
+    ComPtr<opc::IOPCSyncIO> sync;
+    items.As(&sync);
+    opc::OPCITEMSTATE* st = nullptr;
+    HRESULT* e = nullptr;
+    const HRESULT rr = sync ? sync->Read(opc::OPC_DS_DEVICE, 1, &h, &st, &e) : E_NOINTERFACE;
+    if (st != nullptr) {
+        *out = st[0].ftTimeStamp;
+        VariantClear(&st[0].vDataValue);
+    }
+    CoTaskMemFree(st);
+    CoTaskMemFree(e);
+    items.Reset();
+    server->RemoveGroup(hg, TRUE);
+    return rr == S_OK;
+}
+
+}  // namespace
+
+TEST_CASE("facade.tc406_clock_difference") {
+    // TC-406 (REL-010): the server-side node's clock is 10 minutes ahead (a
+    // test setting shifts the clock it announces). The difference is measured
+    // and shown; timestamps reach the client unchanged.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        bench.server_clock_skew_ms = 600000;
+        CHECK(bench.start());
+        const std::int64_t offset = bench.client_link->status().clock_offset_ms;
+        std::printf("    TC-406: clock difference measured by the client node: %lld ms (server announced +600000)\n",
+                    static_cast<long long>(offset));
+        CHECK(offset > 598000 && offset < 602000);
+        ComPtr<opc::IOPCServer> direct;
+        CHECK(SUCCEEDED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                         opc::IID_IOPCServer, reinterpret_cast<void**>(direct.GetAddressOf()))));
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> tunnel;
+        CHECK(factory && SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                           reinterpret_cast<void**>(tunnel.GetAddressOf()))));
+        FILETIME a = {};
+        FILETIME b = {};
+        CHECK(direct && static_stamp(direct.Get(), &a));
+        CHECK(tunnel && static_stamp(tunnel.Get(), &b));
+        std::printf("    timestamp direct %08lX%08lX, through the tunnel %08lX%08lX\n",
+                    static_cast<unsigned long>(a.dwHighDateTime), static_cast<unsigned long>(a.dwLowDateTime),
+                    static_cast<unsigned long>(b.dwHighDateTime), static_cast<unsigned long>(b.dwLowDateTime));
+        // The direct client and the tunnel each start a copy of the test
+        // server, which stamps its static items when it starts: the stamps
+        // differ by milliseconds. Shifted by the clock difference, they would
+        // differ by 600 s.
+        auto u64 = [](const FILETIME& f) {
+            return static_cast<std::int64_t>((static_cast<std::uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime);
+        };
+        FILETIME nf;
+        GetSystemTimeAsFileTime(&nf);
+        const std::int64_t apart_ms = (u64(b) - u64(a)) / 10000;
+        const std::int64_t age_ms = (u64(nf) - u64(b)) / 10000;
+        std::printf("    the stamps differ by %lld ms; the tunnel's is %lld ms old\n",
+                    static_cast<long long>(apart_ms), static_cast<long long>(age_ms));
+        CHECK(apart_ms > -5000 && apart_ms < 5000);
+        CHECK(age_ms >= 0 && age_ms < 60000);
+        tunnel.Reset();
+        direct.Reset();
         bench.stop();
     }
     run_sim(L"-unregserver");

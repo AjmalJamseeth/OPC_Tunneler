@@ -2,12 +2,12 @@
 
 ## Current position
 
-**9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5, WP-2.7 and WP-2.9 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
+**9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5, WP-2.7, WP-2.9 and WP-2.8 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
-- **Next:** WP-2.8, link-loss behaviour and session replay (TC-401 to TC-406). Then WP-2.12 (conformance and equality run) and the WP-2.13 review; WP-2.10 (32-bit helper) comes after the review, with Phase 3 (Part 3, 5.4).
+- **Next:** WP-2.12, conformance and the equality run (item enumerator, CloneGroup, the remaining E_NOTIMPL methods). Then the WP-2.13 independent review, then WP-2.10 (32-bit helper) with Phase 3 (Part 3, 5.4).
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.9; the allow-list fix.
-- **Last full run (`build.cmd full`, WP-2.9 merge):** `100% tests passed, 0 tests failed out of 259` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; the allow-list fix.
+- **Last full run (`build.cmd full`, WP-2.8 merge):** `100% tests passed, 0 tests failed out of 262` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -63,6 +63,7 @@
   - `docs/adr/ADR-0017-merge-rule-reading.md`: confirm that a newer value may replace a waiting one at once (recommended), rather than only after the group's update period.
   - `docs/adr/ADR-0019-default-service-account.md`: confirm LocalSystem as the default service account (recommended), or name another.
   - `docs/adr/ADR-0021-quality-on-server-failure.md`: confirm "bad, communication failure" (0x18) as the quality shown while a real OPC server is hung or down (recommended), or name the sub-status your systems expect.
+  - `docs/adr/ADR-0022-server-state-on-link-loss.md`: confirm "suspended" as the server state the facade reports while the link is down (recommended), or name the state your clients handle best.
   - `docs/adr/ADR-0016-shared-io-and-timer-threads.md`: for information only. The links share threads instead of one thread per link; nothing visible changes.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.
@@ -87,6 +88,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 2.8 | Done | 9 Dec 2026 | Link loss: bad quality once (TC-401), sessions kept and status "suspended" (TC-402, ADR-0022), writes refused at once (TC-403), automatic rebuild with no client call (TC-404), 50 000 items rebuilt well under 30 s on the bench (TC-405), clock difference shown, timestamps unchanged (TC-406). Full run 262/262 in all three builds |
 | 2.9 | Done | 9 Dec 2026 | Real-server supervision: stable handles and session record in the connector; hang guard (suspect state), status poll, bad quality (ADR-0021), automatic reconnect and rebuild. TC-407 and TC-408 pass. Full run 259/259 in all three builds |
 | 2.7 | Done (owner comparison open) | 9 Dec 2026 | Discovery of installed DA servers from the category registrations in both registry views (TUN-005); LIST_SERVERS over the link with the exposed flag; `spancom servers`. Full run 257/257 in all three builds |
 | 2.5 | Done | 9 Dec 2026 | Browse and item properties through the tunnel: TC-310, 83 lines identical to a direct connection, vendor property included; browsing offered only when the real server has it. Found and fixed a late COM release in the connector (crash). Full run 256/256 in all three builds |

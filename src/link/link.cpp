@@ -186,6 +186,12 @@ Link::Link(transport::IoService& io, TimerService& timers,
 
 Link::~Link() { stop(); }
 
+// The clock sent in HELLO and HELLO_ACK (REL-010), in FILETIME units.
+std::uint64_t Link::announced_clock() const {
+    const std::int64_t skew = settings_.test_clock_skew_ms * 10000;
+    return static_cast<std::uint64_t>(static_cast<std::int64_t>(current_time_utc()) + skew);
+}
+
 std::shared_ptr<Link> Link::create(transport::IoService& io, TimerService& timers,
                                    std::shared_ptr<const security::NodeIdentity> identity,
                                    LinkSettings settings, Handlers handlers) {
@@ -618,7 +624,7 @@ void Link::send_hello(const std::shared_ptr<Conn>& conn) {
     hello.node_id = settings_.node_id;
     hello.build = settings_.build;
     hello.capabilities = settings_.capabilities;
-    hello.clock_utc = current_time_utc();
+    hello.clock_utc = announced_clock();
     send_on(conn, codec::msg::kHello, 0, codec::encode(hello));
 }
 
@@ -821,7 +827,7 @@ void Link::handle(const std::shared_ptr<Conn>& conn, const codec::Message& m) {
             codec::HelloAck ack;
             ack.version = common;
             ack.capabilities = settings_.capabilities & h.capabilities;
-            ack.clock_utc = current_time_utc();
+            ack.clock_utc = announced_clock();
             send_on(conn, codec::msg::kHelloAck, 0, codec::encode(ack));
             return;
         }
