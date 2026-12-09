@@ -226,7 +226,9 @@ private:
     };
 
     void run() {
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        // Without COM on this thread no call can be made: OPEN then reports
+        // why, and the session does nothing else.
+        com_init_ = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         for (;;) {
             std::function<void()> job;
             {
@@ -239,7 +241,7 @@ private:
             job();
         }
         release_all();
-        CoUninitialize();
+        if (SUCCEEDED(com_init_)) CoUninitialize();
     }
 
     void respond(std::uint16_t type, std::uint32_t id, const std::string& body) {
@@ -296,6 +298,7 @@ private:
     bool stopping_ = false;
     std::thread thread_;
     // COM thread only:
+    HRESULT com_init_ = E_FAIL;
     ComPtr<opc::IOPCServer> server_;
     ComPtr<Sink> sink_;
     ComPtr<IConnectionPoint> shutdown_point_;
@@ -449,7 +452,9 @@ void Connector::Session::message(std::uint16_t type, const std::string& body) {
 void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
     codec::OpenAck ack;
     Exposure exposure;
-    if (server_) {
+    if (FAILED(com_init_)) {
+        ack.result = static_cast<std::uint32_t>(com_init_);
+    } else if (server_) {
         ack.result = static_cast<std::uint32_t>(E_UNEXPECTED);  // already open
     } else if (!lookup_ || !lookup_(m.exposure, &exposure)) {
         ack.result = codec::TUNNEL_E_NOT_EXPOSED;
@@ -620,10 +625,13 @@ void Connector::Session::do_add_items(std::uint32_t id, const codec::AddItems& m
             it.server = results.p[i].hServer;
             it.canonical_type = results.p[i].vtCanonicalDataType;
             it.access_rights = results.p[i].dwAccessRights;
-            if (results.p[i].pBlob != nullptr) {
-                it.blob.assign(reinterpret_cast<const char*>(results.p[i].pBlob),
-                               results.p[i].dwBlobSize);
-                CoTaskMemFree(results.p[i].pBlob);
+            // The server fills dwCount results (DA 2.05a, 4.5.2.1); the
+            // analyser cannot see that through the COM call.
+#pragma warning(suppress : 6001)
+            BYTE* const blob = results.p[i].pBlob;
+            if (blob != nullptr) {
+                it.blob.assign(reinterpret_cast<const char*>(blob), results.p[i].dwBlobSize);
+                CoTaskMemFree(blob);
             }
         }
     }

@@ -510,7 +510,7 @@ public:
             if (SUCCEEDED((*errors)[i])) {
                 VARIANT c;
                 VariantInit(&c);
-                VariantCopy(&c, &v[i]);
+                if (FAILED(VariantCopy(&c, &v[i]))) VariantInit(&c);
                 values.push_back(c);
             }
         }
@@ -654,7 +654,7 @@ private:
     // quality changed since the last callback. Callbacks are made without
     // the group lock.
     void work() {
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         ULONGLONG next_update = GetTickCount64();
         for (;;) {
             std::deque<std::function<void(IOPCDataCallback*)>> jobs;
@@ -688,7 +688,7 @@ private:
                 subscription_cycle(cb.Get(), active);
             }
         }
-        CoUninitialize();
+        if (SUCCEEDED(com)) CoUninitialize();
     }
 
     void subscription_cycle(IOPCDataCallback* cb, const std::vector<Item>& active) {
@@ -750,11 +750,11 @@ public:
             if (!sink) return;
             CoAddRefServerProcess();
             std::thread([sink]() mutable {
-                CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
                 wchar_t reason[] = L"test shutdown requested";
-                sink->ShutdownRequest(reason);
+                if (SUCCEEDED(com)) sink->ShutdownRequest(reason);
                 sink.Reset();
-                CoUninitialize();
+                if (SUCCEEDED(com)) CoUninitialize();
                 if (CoReleaseServerProcess() == 0) SetEvent(g_done);
             }).detach();
         });
@@ -931,7 +931,7 @@ public:
 
 std::wstring guid_text(const GUID& g) {
     wchar_t buf[64] = {};
-    StringFromGUID2(g, buf, 64);
+    if (StringFromGUID2(g, buf, 64) == 0) return std::wstring();
     return buf;
 }
 
@@ -980,8 +980,10 @@ int wmain(int argc, wchar_t** argv) {
     if (arg == L"-unregserver" || arg == L"/unregserver") return unregister_server();
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
     // Default security: any local caller of this user may connect (test only).
-    CoInitializeSecurity(nullptr, -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_DEFAULT,
-                         RPC_C_IMP_LEVEL_IDENTIFY, nullptr, EOAC_NONE, nullptr);
+    if (FAILED(CoInitializeSecurity(nullptr, -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_DEFAULT,
+                                    RPC_C_IMP_LEVEL_IDENTIFY, nullptr, EOAC_NONE, nullptr))) {
+        // Already set, or refused: COM's defaults apply, which suit a test.
+    }
     g_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_release = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // auto-reset: one read each
     if (g_done == nullptr || g_release == nullptr) {

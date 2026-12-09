@@ -348,8 +348,11 @@ bool add_group(opc::IOPCServer* server, const wchar_t* name, DWORD rate,
 
 ComPtr<opc::IOPCServer> connect_sim() {
     ComPtr<opc::IOPCServer> server;
-    CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
-                     opc::IID_IOPCServer, reinterpret_cast<void**>(server.GetAddressOf()));
+    if (FAILED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                opc::IID_IOPCServer,
+                                reinterpret_cast<void**>(server.GetAddressOf())))) {
+        server.Reset();
+    }
     return server;
 }
 
@@ -499,7 +502,7 @@ TEST_CASE("opc.sim_hang_on_command") {
     opc::IOPCSyncIO* raw_a = sa.Get();
     opc::OPCHANDLE h_hang = ga.server_handles[0];
     std::thread reader([raw_a, h_hang, &returned, &took] {
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         const ULONGLONG t0 = GetTickCount64();
         opc::OPCITEMSTATE* st = nullptr;
         HRESULT* err = nullptr;
@@ -510,7 +513,7 @@ TEST_CASE("opc.sim_hang_on_command") {
         CoTaskMemFree(st);
         CoTaskMemFree(err);
         returned = true;
-        CoUninitialize();
+        if (SUCCEEDED(com)) CoUninitialize();
     });
     Sleep(500);
     CHECK(!returned.load());  // hung

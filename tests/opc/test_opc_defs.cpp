@@ -53,7 +53,7 @@ int declared_methods() {
 
 std::wstring guid_text(const GUID& g) {
     wchar_t buf[64] = {};
-    StringFromGUID2(g, buf, 64);
+    if (StringFromGUID2(g, buf, 64) == 0) return std::wstring();
     return buf;
 }
 
