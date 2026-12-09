@@ -7,12 +7,15 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <map>
 #include <cstdio>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "../opcsim/opcsim_ids.h"
 #include "codec/messages.h"
+#include "core/text.h"
 #include "codec/session.h"
 #include "codec/tunnel_errors.h"
 #include "connector/connector.h"
@@ -113,7 +116,7 @@ struct Bench {
         server_mux->attach(server_link, false);
         if (!server_link->start().ok()) return false;
         // Client side: the facade.
-        facade = fac::Facade::create(10000);
+        facade = fac::Facade::create(30000);  // the product default (Part 2, 5.6)
         client_mux = link::Mux::create(timers, link::Mux::Settings(), facade->mux_handlers());
         facade->attach(client_mux);
         link::LinkSettings ds = settings("client", spancom::config::LinkMode::dial);
@@ -294,6 +297,279 @@ TEST_CASE("facade.server_object_loopback") {
         hr = factory->CreateInstance(nullptr, opc::IID_IOPCServer,
                                      reinterpret_cast<void**>(late.GetAddressOf()));
         CHECK(hr == static_cast<HRESULT>(codec::TUNNEL_E_LINK_DOWN));
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+std::string hx(HRESULT h) {
+    char b[16];
+    std::snprintf(b, sizeof b, "%08lX", static_cast<unsigned long>(h));
+    return b;
+}
+
+std::string value_text(const VARIANT& v) {
+    VARIANT s;
+    VariantInit(&s);
+    std::string out = "vt" + std::to_string(v.vt) + "=";
+    if (SUCCEEDED(VariantChangeType(&s, &v, 0, VT_BSTR)) && s.bstrVal != nullptr) {
+        out += spancom::to_utf8(s.bstrVal);
+    }
+    VariantClear(&s);
+    return out;
+}
+
+// The scripted client of TC-303 to TC-306: the same calls, recorded as text,
+// so that a direct connection and the tunnel can be compared line by line.
+std::vector<std::string> script(opc::IOPCServer* server) {
+    std::vector<std::string> t;
+    // TC-303: groups.
+    opc::OPCHANDLE hg = 0;
+    DWORD revised = 0;
+    ComPtr<opc::IOPCItemMgt> items;
+    HRESULT hr = server->AddGroup(L"eq", TRUE, 10, 7, nullptr, nullptr, 0, &hg, &revised,
+                                  opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf()));
+    t.push_back("AddGroup rate 10: " + hx(hr) + " revised " + std::to_string(revised));
+    ComPtr<opc::IOPCItemMgt> dup;
+    opc::OPCHANDLE hd = 0;
+    hr = server->AddGroup(L"eq", TRUE, 1000, 8, nullptr, nullptr, 0, &hd, &revised,
+                          opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(dup.GetAddressOf()));
+    t.push_back("AddGroup duplicate name: " + hx(hr));
+    if (!items) return t;
+    ComPtr<opc::IOPCGroupStateMgt> state;
+    items.As(&state);
+    // Every output pointer is passed, as a client must ([out] parameters;
+    // the proxy refuses a null one before the server is called).
+    DWORD rate = 0;
+    BOOL active = FALSE;
+    LPWSTR name = nullptr;
+    LONG bias = 0;
+    FLOAT deadband = 0.0f;
+    DWORD lcid = 0;
+    opc::OPCHANDLE client = 0;
+    opc::OPCHANDLE server_handle = 0;
+    hr = state->GetState(&rate, &active, &name, &bias, &deadband, &lcid, &client, &server_handle);
+    t.push_back("GetState: " + hx(hr) + " rate " + std::to_string(rate) + " active " +
+                std::to_string(active) + " name " + spancom::to_utf8(name ? name : L"") +
+                " client " + std::to_string(client) + " handle matches " +
+                std::to_string(server_handle == hg));
+    CoTaskMemFree(name);
+    DWORD want = 2000;
+    hr = state->SetState(&want, &revised, nullptr, nullptr, nullptr, nullptr, nullptr);
+    t.push_back("SetState rate 2000: " + hx(hr) + " revised " + std::to_string(revised));
+    want = 50;
+    hr = state->SetState(&want, &revised, nullptr, nullptr, nullptr, nullptr, nullptr);
+    t.push_back("SetState rate 50: " + hx(hr) + " revised " + std::to_string(revised));
+
+    // TC-304: items.
+    wchar_t i0[] = L"Static.Int4";
+    wchar_t i1[] = L"Writable.Int4";
+    wchar_t i2[] = L"No.Such.Item";
+    wchar_t i3[] = L"";
+    wchar_t i4[] = L"Static.Int4";
+    wchar_t* ids[] = {i0, i1, i2, i3, i4};
+    opc::OPCITEMDEF defs[5] = {};
+    for (int i = 0; i < 5; ++i) {
+        defs[i].szItemID = ids[i];
+        defs[i].bActive = TRUE;
+        defs[i].hClient = 100 + i;
+    }
+    opc::OPCITEMRESULT* res = nullptr;
+    HRESULT* err = nullptr;
+    hr = items->AddItems(5, defs, &res, &err);
+    std::string line = "AddItems: " + hx(hr);
+    opc::OPCHANDLE h[5] = {};
+    for (int i = 0; res && err && i < 5; ++i) {
+        line += " [" + hx(err[i]) + " vt" + std::to_string(res[i].vtCanonicalDataType) + " r" +
+                std::to_string(res[i].dwAccessRights) + "]";
+        h[i] = res[i].hServer;
+    }
+    t.push_back(line);
+    CoTaskMemFree(res);
+    CoTaskMemFree(err);
+    wchar_t v0[] = L"Static.R8";
+    wchar_t v1[] = L"Bad.Item";
+    opc::OPCITEMDEF vdefs[2] = {};
+    vdefs[0].szItemID = v0;
+    vdefs[1].szItemID = v1;
+    vdefs[1].vtRequestedDataType = VT_I4;
+    hr = items->ValidateItems(2, vdefs, FALSE, &res, &err);
+    line = "ValidateItems: " + hx(hr);
+    for (int i = 0; res && err && i < 2; ++i) {
+        line += " [" + hx(err[i]) + " vt" + std::to_string(res[i].vtCanonicalDataType) + "]";
+    }
+    t.push_back(line);
+    CoTaskMemFree(res);
+    CoTaskMemFree(err);
+
+    // TC-305: synchronous read, device and cache, active and inactive.
+    ComPtr<opc::IOPCSyncIO> sync;
+    items.As(&sync);
+    auto read = [&](opc::OPCDATASOURCE src, const char* what) {
+        opc::OPCHANDLE hr2[2] = {h[0], h[1]};
+        opc::OPCITEMSTATE* st = nullptr;
+        HRESULT* e = nullptr;
+        const HRESULT r = sync->Read(src, 2, hr2, &st, &e);
+        std::string l = std::string("Read ") + what + ": " + hx(r);
+        for (int i = 0; st && e && i < 2; ++i) {
+            l += " [" + hx(e[i]) + " client " + std::to_string(st[i].hClient) + " q" +
+                 std::to_string(st[i].wQuality) + " " + value_text(st[i].vDataValue) + "]";
+            VariantClear(&st[i].vDataValue);
+        }
+        CoTaskMemFree(st);
+        CoTaskMemFree(e);
+        t.push_back(l);
+    };
+    read(opc::OPC_DS_DEVICE, "device");
+    read(opc::OPC_DS_CACHE, "cache");
+    HRESULT* se = nullptr;
+    opc::OPCHANDLE one = h[1];
+    hr = items->SetActiveState(1, &one, FALSE, &se);
+    t.push_back("SetActiveState off: " + hx(hr) + " [" + (se ? hx(se[0]) : "-") + "]");
+    CoTaskMemFree(se);
+    read(opc::OPC_DS_CACHE, "cache, one inactive");
+
+    // TC-306: synchronous write: good, bad type, read-only.
+    VARIANT vals[3];
+    for (VARIANT& x : vals) VariantInit(&x);
+    vals[0].vt = VT_I4;
+    vals[0].lVal = 5;
+    vals[1].vt = VT_BSTR;
+    vals[1].bstrVal = SysAllocString(L"not a number");
+    vals[2].vt = VT_I4;
+    vals[2].lVal = 9;
+    opc::OPCHANDLE wh[3] = {h[1], h[1], h[0]};
+    HRESULT* we = nullptr;
+    hr = sync->Write(3, wh, vals, &we);
+    line = "Write: " + hx(hr);
+    for (int i = 0; we && i < 3; ++i) line += " [" + hx(we[i]) + "]";
+    t.push_back(line);
+    CoTaskMemFree(we);
+    for (VARIANT& x : vals) VariantClear(&x);
+    read(opc::OPC_DS_DEVICE, "after write");
+
+    // TC-304: remove, with a handle that is not valid.
+    opc::OPCHANDLE rh[2] = {h[4], 0xDEADu};
+    HRESULT* re = nullptr;
+    hr = items->RemoveItems(2, rh, &re);
+    t.push_back("RemoveItems: " + hx(hr) + " [" + (re ? hx(re[0]) : "-") + "] [" + (re ? hx(re[1]) : "-") + "]");
+    CoTaskMemFree(re);
+    sync.Reset();
+    state.Reset();
+    items.Reset();
+    hr = server->RemoveGroup(hg, FALSE);
+    t.push_back("RemoveGroup: " + hx(hr));
+    return t;
+}
+
+}  // namespace
+
+TEST_CASE("facade.tc303_to_tc306_equal_to_direct") {
+    // TC-303 groups, TC-304 items, TC-305 synchronous read, TC-306
+    // synchronous write: "equal to a direct connection". The same script
+    // against the test simulation server directly and through the tunnel
+    // (facade, link, connector). Timestamps are not compared: the two runs
+    // talk to separate server instances; the tunnel carries timestamps
+    // unchanged (codec round trip, WP-1.4).
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        ComPtr<opc::IOPCServer> direct;
+        CHECK(SUCCEEDED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                         opc::IID_IOPCServer,
+                                         reinterpret_cast<void**>(direct.GetAddressOf()))));
+        std::vector<std::string> a;
+        if (direct) a = script(direct.Get());
+        direct.Reset();
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> tunnel;
+        CHECK(SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                reinterpret_cast<void**>(tunnel.GetAddressOf()))));
+        std::vector<std::string> b;
+        if (tunnel) b = script(tunnel.Get());
+        tunnel.Reset();
+        CHECK(a.size() == b.size() && !a.empty());
+        for (std::size_t i = 0; i < a.size() || i < b.size(); ++i) {
+            const std::string x = i < a.size() ? a[i] : "(none)";
+            const std::string y = i < b.size() ? b[i] : "(none)";
+            std::printf("    %s %s\n", x == y ? "same" : "DIFF", x.c_str());
+            if (x != y) std::printf("         tunnel: %s\n", y.c_str());
+            CHECK(x == y);
+        }
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("facade.tc307_50000_items_two_sessions") {
+    // TC-307: 50 000 items in two sessions; client and server handles never
+    // confused (Part 2, 5.4).
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        const DWORD n = 25000;
+        for (int session = 0; session < 2; ++session) {
+            ComPtr<opc::IOPCServer> s;
+            CHECK(SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                    reinterpret_cast<void**>(s.GetAddressOf()))));
+            if (!s) break;
+            opc::OPCHANDLE hg = 0;
+            DWORD revised = 0;
+            ComPtr<opc::IOPCItemMgt> items;
+            CHECK(s->AddGroup(L"big", TRUE, 1000, 1, nullptr, nullptr, 0, &hg, &revised,
+                              opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf())) == S_OK);
+            if (!items) break;
+            std::vector<opc::OPCITEMDEF> defs(n);
+            wchar_t a[] = L"Static.Int4";
+            wchar_t b[] = L"Writable.Int4";
+            const opc::OPCHANDLE base = session == 0 ? 1u : 1000000u;
+            for (DWORD i = 0; i < n; ++i) {
+                defs[i] = opc::OPCITEMDEF();
+                defs[i].szItemID = (i % 2) ? b : a;
+                defs[i].bActive = TRUE;
+                defs[i].hClient = base + i;
+            }
+            const ULONGLONG t0 = GetTickCount64();
+            opc::OPCITEMRESULT* res = nullptr;
+            HRESULT* err = nullptr;
+            CHECK(items->AddItems(n, defs.data(), &res, &err) == S_OK);
+            std::vector<opc::OPCHANDLE> h(n);
+            std::map<opc::OPCHANDLE, opc::OPCHANDLE> expect;  // server handle -> client handle
+            for (DWORD i = 0; res && i < n; ++i) {
+                h[i] = res[i].hServer;
+                expect[res[i].hServer] = base + i;
+            }
+            CoTaskMemFree(res);
+            CoTaskMemFree(err);
+            CHECK(expect.size() == n);  // every server handle distinct
+            ComPtr<opc::IOPCSyncIO> sync;
+            items.As(&sync);
+            opc::OPCITEMSTATE* st = nullptr;
+            HRESULT* re = nullptr;
+            CHECK(sync->Read(opc::OPC_DS_DEVICE, n, h.data(), &st, &re) == S_OK);
+            DWORD wrong = 0;
+            for (DWORD i = 0; st && i < n; ++i) {
+                if (st[i].hClient != expect[h[i]]) ++wrong;
+                VariantClear(&st[i].vDataValue);
+            }
+            CoTaskMemFree(st);
+            CoTaskMemFree(re);
+            std::printf("    session %d: %lu items added and read back in %llu ms; client handles wrong: %lu\n",
+                        session + 1, n, GetTickCount64() - t0, wrong);
+            CHECK(wrong == 0);
+            sync.Reset();
+            items.Reset();
+            s->RemoveGroup(hg, FALSE);
+        }
         bench.stop();
     }
     run_sim(L"-unregserver");

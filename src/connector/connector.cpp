@@ -216,6 +216,8 @@ public:
 
     void request(std::uint16_t type, std::uint32_t id, const std::string& body);
     void message(std::uint16_t type, const std::string& body);
+    void handle_request(std::uint16_t type, std::uint32_t id, const std::string& body);
+    void handle_message(std::uint16_t type, const std::string& body);
 
 private:
     struct Group {
@@ -315,10 +317,24 @@ private:
 // Decodes a request body and queues its handler; a body that does not
 // decode is answered with the result TUNNEL_E_PROTOCOL in the response's
 // shape (the facade's request always gets its one response).
+// From the link's thread: only queued. Decoding a large request (50 000
+// items) is real work and must not hold up the link's threads (ADR-0016;
+// found by TC-307 in the AddressSanitizer build, where it delayed keep-alives
+// until the link was declared lost).
 void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std::string& body) {
-    // Jobs refer to the session plainly: every path that ends a session
-    // joins its thread first, so no job outlives it, and no job can hold
-    // the last reference (which would destroy the session on its own thread).
+    Session* self = this;
+    post([self, type, id, body] { self->handle_request(type, id, body); });
+}
+
+void Connector::Session::message(std::uint16_t type, const std::string& body) {
+    Session* self = this;
+    post([self, type, body] { self->handle_message(type, body); });
+}
+
+// On the session's thread: decode, then carry out (the do_ functions run
+// at once, in order, on this same thread).
+void Connector::Session::handle_request(std::uint16_t type, std::uint32_t id,
+                                        const std::string& body) {
     Session* self = this;
     codec::CodecError e;
     auto refuse = [&](std::uint16_t response, const std::string& refusal) {
@@ -332,10 +348,11 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
             a.result = codec::TUNNEL_E_PROTOCOL;
             return refuse(msg::kOpenAck, codec::encode(a));
         }
-        return post([self, id, m] { self->do_open(id, m); });
+        self->do_open(id, m); return;
     }
     case msg::kGetStatus:
-        return post([self, id] { self->do_status(id); });
+        self->do_status(id);
+        return;
     case msg::kAddGroup: {
         codec::AddGroup m;
         if (!codec::decode(body, &m, &e)) {
@@ -343,7 +360,7 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
             r.result = codec::TUNNEL_E_PROTOCOL;
             return refuse(msg::kAddGroupResult, codec::encode(r));
         }
-        return post([self, id, m] { self->do_add_group(id, m); });
+        self->do_add_group(id, m); return;
     }
     case msg::kSetGroupState: {
         codec::SetGroupState m;
@@ -352,7 +369,7 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
             r.result = codec::TUNNEL_E_PROTOCOL;
             return refuse(msg::kSetGroupStateResult, codec::encode(r));
         }
-        return post([self, id, m] { self->do_set_state(id, m); });
+        self->do_set_state(id, m); return;
     }
     case msg::kRemoveGroup: {
         codec::RemoveGroup m;
@@ -361,7 +378,7 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
             r.result = codec::TUNNEL_E_PROTOCOL;
             return refuse(msg::kRemoveGroupResult, codec::encode(r));
         }
-        return post([self, id, m] { self->do_remove_group(id, m); });
+        self->do_remove_group(id, m); return;
     }
     case msg::kAddItems: {
         codec::AddItems m;
@@ -370,7 +387,7 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
             r.result = codec::TUNNEL_E_PROTOCOL;
             return refuse(msg::kAddItemsResult, codec::encode(r));
         }
-        return post([self, id, m] { self->do_add_items(id, m, false, false); });
+        self->do_add_items(id, m, false, false); return;
     }
     case msg::kValidateItems: {
         codec::ValidateItems m;
@@ -379,7 +396,7 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
             r.result = codec::TUNNEL_E_PROTOCOL;
             return refuse(msg::kValidateItemsResult, codec::encode(r));
         }
-        return post([self, id, m] { self->do_add_items(id, m.items, true, m.blob_update); });
+        self->do_add_items(id, m.items, true, m.blob_update); return;
     }
     case msg::kRemoveItems:
     case msg::kSetActive: {
@@ -391,7 +408,7 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
             r.result = codec::TUNNEL_E_PROTOCOL;
             return refuse(response, codec::encode(r));
         }
-        return post([self, type, id, m] { self->do_item_handles(type, id, m); });
+        self->do_item_handles(type, id, m); return;
     }
     case msg::kSetDatatype: {
         codec::SetDatatypes m;
@@ -400,7 +417,7 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
             r.result = codec::TUNNEL_E_PROTOCOL;
             return refuse(msg::kSetDatatypeResult, codec::encode(r));
         }
-        return post([self, id, m] { self->do_set_datatypes(id, m); });
+        self->do_set_datatypes(id, m); return;
     }
     case msg::kRead: {
         codec::Read m;
@@ -409,7 +426,7 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
             r.result = codec::TUNNEL_E_PROTOCOL;
             return refuse(msg::kReadResult, codec::encode(r));
         }
-        return post([self, id, m] { self->do_read(id, m); });
+        self->do_read(id, m); return;
     }
     case msg::kWrite: {
         codec::Write m;
@@ -418,7 +435,7 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
             r.result = codec::TUNNEL_E_PROTOCOL;
             return refuse(msg::kWriteResult, codec::encode(r));
         }
-        return post([self, id, m] { self->do_write(id, m); });
+        self->do_write(id, m); return;
     }
     default: {
         // A request this connector does not serve yet (browse: WP-2.5;
@@ -431,31 +448,28 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
     }
 }
 
-void Connector::Session::message(std::uint16_t type, const std::string& body) {
-    // Jobs refer to the session plainly: every path that ends a session
-    // joins its thread first, so no job outlives it, and no job can hold
-    // the last reference (which would destroy the session on its own thread).
+void Connector::Session::handle_message(std::uint16_t type, const std::string& body) {
     Session* self = this;
     codec::CodecError e;
     switch (type) {
     case msg::kAsyncRead: {
         codec::AsyncRead m;
-        if (codec::decode(body, &m, &e)) post([self, m] { self->do_async_read(m); });
+        if (codec::decode(body, &m, &e)) self->do_async_read(m);
         return;
     }
     case msg::kAsyncWrite: {
         codec::AsyncWrite m;
-        if (codec::decode(body, &m, &e)) post([self, m] { self->do_async_write(m); });
+        if (codec::decode(body, &m, &e)) self->do_async_write(m);
         return;
     }
     case msg::kRefresh: {
         codec::Refresh m;
-        if (codec::decode(body, &m, &e)) post([self, m] { self->do_refresh(m); });
+        if (codec::decode(body, &m, &e)) self->do_refresh(m);
         return;
     }
     case msg::kCancel: {
         codec::Cancel m;
-        if (codec::decode(body, &m, &e)) post([self, m] { self->do_cancel(m); });
+        if (codec::decode(body, &m, &e)) self->do_cancel(m);
         return;
     }
     default:
