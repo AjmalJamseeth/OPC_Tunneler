@@ -127,10 +127,13 @@ int run_console(const Args& a) {
 // ------------------------------------------------------------- service mode
 
 std::wstring g_data;
+std::wstring g_name = svc::kServiceName;
 
 int run_host_as_service(svc::ServiceSession& session) {
     svc::HostOptions o;
     o.data_root = g_data;
+    o.service_mode = true;
+    o.service_name = g_name;
     svc::Host host(o);
     const spancom::Error e = host.start();
     if (!e.ok()) {
@@ -175,6 +178,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (a.command == L"service") {
         g_data = a.data;
+        g_name = a.name;
         return svc::run_as_service(a.name, &run_host_as_service);
     }
     return usage();

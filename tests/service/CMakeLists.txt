@@ -4,10 +4,11 @@ set(_sources test_service.cpp)
 add_executable(spancom_service_tests service_main.cpp ${_sources} service_test_util.h)
 target_include_directories(spancom_service_tests PRIVATE ../unit)
 target_link_libraries(spancom_service_tests PRIVATE
-  spancom_service spancom_build_flags dbghelp shell32)
+  spancom_service spancom_opc spancom_build_flags dbghelp shell32 ole32 oleaut32)
 target_compile_definitions(spancom_service_tests PRIVATE
-  SPANCOM_EXE_PATH=L"$<TARGET_FILE:spancom>")
-add_dependencies(spancom_service_tests spancom)
+  SPANCOM_EXE_PATH=L"$<TARGET_FILE:spancom>"
+  SPANCOM_OPCSIM_PATH=L"$<TARGET_FILE:spancom_opcsim>")
+add_dependencies(spancom_service_tests spancom spancom_opcsim)
 spancom_console_executable(spancom_service_tests)
 
 foreach(_src IN LISTS _sources)
@@ -18,7 +19,7 @@ foreach(_src IN LISTS _sources)
     # manual.* needs administrator rights: run by tests/service/run-as-service.cmd.
     if(NOT _name MATCHES "^manual[.]")
       add_test(NAME ${_name} COMMAND spancom_service_tests ${_name})
-      set_tests_properties(${_name} PROPERTIES RESOURCE_LOCK link_timing)
+      set_tests_properties(${_name} PROPERTIES RESOURCE_LOCK "link_timing;opcsim")
     endif()
   endforeach()
 endforeach()

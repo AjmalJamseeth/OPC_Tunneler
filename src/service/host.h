@@ -37,6 +37,10 @@ struct HostOptions {
     std::uint32_t watchdog_ms = 30000;
     // The process-wide crash handlers (dumps). Tests keep their own.
     bool install_crash_handler = true;
+    // Service mode: machine-wide registration naming the service; console
+    // mode: registration for the current user, removed at stop.
+    bool service_mode = false;
+    std::wstring service_name;
     // Tests only: called instead of writing a dump and ending the process
     // when the watchdog fires.
     std::function<void(const std::string& what)> on_watchdog;
@@ -73,6 +77,10 @@ private:
     void supervise();
     void write_status();
     void check_watchdog();
+    Error start_facades(Parts& p);
+    void stop_facades(Parts& p);
+    void record_registrations(Parts& p);
+    void remove_stale_registrations(Parts& p, int scope);
 
     HostOptions options_;
     std::wstring root_;

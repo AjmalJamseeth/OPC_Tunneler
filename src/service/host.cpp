@@ -3,13 +3,17 @@
 #include <windows.h>
 #include <sddl.h>
 #include <shlobj.h>
+#include <wrl/client.h>
 
 #include <chrono>
 
+#include "connector/connector.h"
 #include "core/config_store.h"
 #include "core/json.h"
 #include "core/text.h"
 #include "core/version.h"
+#include "facade/facade.h"
+#include "facade/registration.h"
 #include "link/link.h"
 #include "link/mux.h"
 #include "link/timer.h"
@@ -76,8 +80,17 @@ struct Host::Parts {
         config::LinkMode mode = config::LinkMode::listen;
         std::shared_ptr<link::Mux> mux;
         std::shared_ptr<link::Link> link;
+        std::shared_ptr<connector::Connector> connector;  // server-side role
+        std::shared_ptr<facade::Facade> facade;           // client-side role
         std::string start_error;
     };
+    HRESULT com_init = E_FAIL;
+    std::vector<DWORD> class_cookies;  // class objects registered with COM
+    struct Registered {
+        GUID clsid;
+        std::wstring prog_id;
+    };
+    std::vector<Registered> registered;
     std::vector<LinkPart> links;
     std::vector<std::string> notes;  // start-up problems that did not stop the host
     std::uint64_t started_utc = 0;
@@ -205,7 +218,57 @@ Error Host::start() {
         ls.authority = p->authority;
         link::Mux::Settings ms;
         ms.call_timeout_ms = cl.call_timeout_ms;  // from the configuration (review R-16)
-        lp.mux = link::Mux::create(*p->timers, ms, link::Mux::Handlers());
+        const bool dialing = cl.mode == config::LinkMode::dial;
+        const config::Role role = p->config.role;
+        // Server side (TUN-001): a connector serving this link's exposures.
+        auto conn_holder = std::make_shared<std::weak_ptr<connector::Connector>>();
+        // Client side: a facade for this link's remotes.
+        if (role != config::Role::server_side) {
+            lp.facade = facade::Facade::create(cl.call_timeout_ms);
+        }
+        // One link can carry both: channels this node opened are facade
+        // sessions, channels the peer opened are connector sessions. M-06 and
+        // M-07 never call each other.
+        link::Mux::Handlers fh = lp.facade ? lp.facade->mux_handlers() : link::Mux::Handlers();
+        link::Mux::Handlers h;
+        auto ours = [dialing](std::uint32_t ch) { return ((ch % 2) == 1) == dialing; };
+        h.on_request = [conn_holder](std::uint32_t ch, std::uint16_t t, std::uint32_t id,
+                                     const std::string& b) {
+            if (auto c = conn_holder->lock()) c->on_request(ch, t, id, b);
+        };
+        h.on_message = [conn_holder, fh, ours](std::uint32_t ch, std::uint16_t t,
+                                               const std::string& b) {
+            if (ours(ch)) {
+                if (fh.on_message) fh.on_message(ch, t, b);
+            } else if (auto c = conn_holder->lock()) {
+                c->on_message(ch, t, b);
+            }
+        };
+        h.on_link = [conn_holder, fh](bool up) {
+            if (fh.on_link) fh.on_link(up);
+            if (auto c = conn_holder->lock()) c->on_link(up);
+        };
+        lp.mux = link::Mux::create(*p->timers, ms, h);
+        if (role != config::Role::client_side) {
+            std::vector<config::Exposure> exposures;
+            for (const config::Exposure& x : p->config.exposures) {
+                if (x.link == cl.name) exposures.push_back(x);
+            }
+            lp.connector = connector::Connector::create(
+                std::make_shared<connector::MuxTransport>(lp.mux),
+                [exposures](const std::wstring& name, connector::Exposure* out) {
+                    for (const config::Exposure& e : exposures) {
+                        if (from_utf8(e.server) == name) {
+                            out->prog_id = name;
+                            out->read_only = e.read_only;
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+            *conn_holder = lp.connector;
+        }
+        if (lp.facade) lp.facade->attach(lp.mux);
         lp.link = link::Link::create(*p->io, *p->timers, p->identity, ls,
                                      lp.mux->link_handlers());
         lp.mux->attach(lp.link, cl.mode == config::LinkMode::dial);
@@ -216,7 +279,16 @@ Error Host::start() {
         p->links.push_back(std::move(lp));
     }
 
-    // 7. Supervisor.
+    // 7. The facade's OPC servers (client side, TUN-004): registered with
+    // Windows and offered to COM.
+    if (p->config.role != config::Role::server_side) {
+        e = start_facades(*p);
+        if (!e.ok()) {
+            p->notes.push_back("OPC server registration: " + e.to_string());
+        }
+    }
+
+    // 8. Supervisor.
     parts_ = std::move(p);
     io_beat_ms_ = now_ms();
     timer_beat_ms_ = now_ms();
@@ -241,16 +313,128 @@ void Host::stop() {
     if (!parts_) {
         return;
     }
-    // Reverse order: links, then threads, then stores.
+    // Reverse order: COM class objects, links, then threads, then stores.
+    stop_facades(*parts_);
     for (Parts::LinkPart& lp : parts_->links) {
         lp.link->stop();
         lp.mux->detach();
+        if (lp.facade) lp.facade->detach();
+        if (lp.connector) lp.connector->close_all();
     }
     parts_->timers->stop();
     parts_->io->stop();
     write_status();  // the last one says "stopped"
     parts_->links.clear();
     parts_.reset();
+}
+
+// Registers every configured remote as a local OPC server and offers its
+// class object to COM. Console mode: for the current user, removed at stop.
+// Service mode: for the machine (the service runs as an administrator
+// account), kept after stop so that COM can start the service (TC-302);
+// remotes no longer configured are removed at the next start (TC-301).
+Error Host::start_facades(Parts& p) {
+    p.com_init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(p.com_init)) {
+        return Error(ErrorCode::internal, "COM cannot be started", static_cast<std::uint32_t>(p.com_init));
+    }
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const facade::Scope scope =
+        options_.service_mode ? facade::Scope::machine : facade::Scope::current_user;
+    std::wstring command = L"\"" + std::wstring(exe) + L"\" " +
+                           (options_.service_mode ? L"service" : L"console") + L" --data \"" +
+                           root_ + L"\"";
+    // Stale registrations from the last start.
+    remove_stale_registrations(p, static_cast<int>(scope));
+    Error first;
+    for (const config::Remote& r : p.config.remotes) {
+        Parts::LinkPart* lp = nullptr;
+        for (Parts::LinkPart& l : p.links) {
+            if (l.name == r.link) lp = &l;
+        }
+        if (lp == nullptr || !lp->facade) continue;
+        const std::wstring prog = from_utf8(r.local_progid.empty() ? r.server : r.local_progid);
+        const GUID clsid = facade::class_id_for(p.config.node_name, prog);
+        facade::ClassRegistration reg;
+        reg.prog_id = prog;
+        reg.description = L"SpanCOM tunnel to " + from_utf8(r.server) + L" (link " +
+                          from_utf8(r.link) + L")";
+        reg.local_server = command;
+        reg.service_name = options_.service_mode ? options_.service_name : std::wstring();
+        Error e = facade::register_class(scope, clsid, reg);
+        if (e.ok()) {
+            p.registered.push_back(Parts::Registered{clsid, prog});
+            Microsoft::WRL::ComPtr<IClassFactory> factory;
+            HRESULT hr = lp->facade->create_factory(from_utf8(r.server), &factory);
+            DWORD cookie = 0;
+            if (SUCCEEDED(hr)) {
+                hr = CoRegisterClassObject(clsid, factory.Get(), CLSCTX_LOCAL_SERVER,
+                                           REGCLS_MULTIPLEUSE, &cookie);
+            }
+            if (SUCCEEDED(hr)) {
+                p.class_cookies.push_back(cookie);
+            } else {
+                e = Error(ErrorCode::internal, "the OPC server " + to_utf8(prog) +
+                                                   " cannot be offered to COM",
+                          static_cast<std::uint32_t>(hr));
+            }
+        }
+        if (!e.ok() && first.ok()) first = e;
+    }
+    record_registrations(p);
+    return first;
+}
+
+void Host::stop_facades(Parts& p) {
+    for (DWORD cookie : p.class_cookies) CoRevokeClassObject(cookie);
+    p.class_cookies.clear();
+    if (!options_.service_mode) {
+        for (const Parts::Registered& r : p.registered) {
+            facade::unregister_class(facade::Scope::current_user, r.clsid, r.prog_id);
+        }
+        if (!p.registered.empty()) facade::remove_app_id(facade::Scope::current_user);
+        p.registered.clear();
+        record_registrations(p);
+    }
+    if (SUCCEEDED(p.com_init)) {
+        CoUninitialize();
+        p.com_init = E_FAIL;
+    }
+}
+
+// The registrations made, in data\registered.txt: one "{clsid} ProgID" per
+// line, so that a later start can remove those no longer configured.
+void Host::record_registrations(Parts& p) {
+    std::string text;
+    for (const Parts::Registered& r : p.registered) {
+        text += to_utf8(facade::guid_text(r.clsid)) + " " + to_utf8(r.prog_id) + "\n";
+    }
+    config::write_file_atomic(root_ + L"\\data\\registered.txt", text, std::wstring());
+}
+
+void Host::remove_stale_registrations(Parts& p, int scope_value) {
+    const facade::Scope scope = static_cast<facade::Scope>(scope_value);
+    Result<std::string> text = config::read_file(root_ + L"\\data\\registered.txt", 1u << 20);
+    if (!text.ok()) return;
+    std::size_t pos = 0;
+    const std::string& t = text.value();
+    while (pos < t.size()) {
+        const std::size_t end = t.find('\n', pos);
+        const std::string line = t.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        pos = end == std::string::npos ? t.size() : end + 1;
+        const std::size_t space = line.find(' ');
+        if (space == std::string::npos) continue;
+        CLSID clsid;
+        if (FAILED(CLSIDFromString(from_utf8(line.substr(0, space)).c_str(), &clsid))) continue;
+        const std::wstring prog = from_utf8(line.substr(space + 1));
+        bool still = false;
+        for (const config::Remote& r : p.config.remotes) {
+            const std::wstring want = from_utf8(r.local_progid.empty() ? r.server : r.local_progid);
+            if (want == prog && facade::class_id_for(p.config.node_name, want) == clsid) still = true;
+        }
+        if (!still) facade::unregister_class(scope, clsid, prog);
+    }
 }
 
 void Host::post_for_tests(std::function<void()> fn) {
