@@ -7,7 +7,7 @@
 - **Now:** WP-2.12, conformance and equality, branch `wp/2.12-conformance`.
   - [x] 1. Brief, ADR-0023 (public groups: interfaces absent, provisional), progress
   - [x] 2. Test simulation server: group enumerator, item enumerator, CloneGroup, SetName; citations; tests pass in all three builds
-  - [ ] 3. Facade: enumerators, ITEM_ATTRIBUTES, CloneGroup, connection point enumerators; TC-313; equality tests
+  - [x] 3. Facade: enumerators, ITEM_ATTRIBUTES (ADR-0024), CloneGroup, connection point enumerators; TC-313; equality tests pass in all three builds
   - [ ] 4. TC-315 equality run (short in the suite, one hour manual)
   - [ ] 5. Full run; merge
 - **Then:** the WP-2.13 independent review, then WP-2.10 (32-bit helper) with Phase 3 (Part 3, 5.4).
@@ -71,6 +71,7 @@
   - `docs/adr/ADR-0021-quality-on-server-failure.md`: confirm "bad, communication failure" (0x18) as the quality shown while a real OPC server is hung or down (recommended), or name the sub-status your systems expect.
   - `docs/adr/ADR-0022-server-state-on-link-loss.md`: confirm "suspended" as the server state the facade reports while the link is down (recommended), or name the state your clients handle best.
   - `docs/adr/ADR-0023-public-groups-absent.md`: confirm that public groups are simply absent (the interfaces are not offered; recommended), or ask for interfaces that answer "not implemented" to every call.
+  - `docs/adr/ADR-0024-item-attributes-message.md`: for information. One protocol message added for the item enumerator, so that engineering units come from the real server.
   - `docs/adr/ADR-0016-shared-io-and-timer-threads.md`: for information only. The links share threads instead of one thread per link; nothing visible changes.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.

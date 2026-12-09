@@ -298,6 +298,30 @@ struct ServerList {
     std::vector<ServerEntry> servers;
 };
 
+// ITEM_ATTRIBUTES (request) and ITEM_ATTRIBUTES_RESULT (response): the
+// attributes of a group's items from the real server's item enumerator
+// (DA 2.05a 4.5.2.7, 6.7.4; ADR-0024). "client" is the client handle the real
+// server holds, which is the facade's item handle.
+struct ItemAttributesRequest {
+    std::uint32_t server_group = 0;
+};
+struct ItemAttribute {
+    std::wstring access_path;
+    std::wstring item_id;
+    bool active = false;
+    std::uint32_t client = 0;
+    std::uint32_t access_rights = 0;
+    std::string blob;
+    std::uint16_t requested_type = 0;
+    std::uint16_t canonical_type = 0;
+    std::uint32_t eu_type = 0;
+    Value eu_info;
+};
+struct ItemAttributesResult {
+    std::uint32_t result = 0;  // S_OK, or S_FALSE with no items
+    std::vector<ItemAttribute> items;
+};
+
 // CANCEL_COMPLETE (message).
 struct CancelComplete {
     std::uint32_t client_group = 0;
@@ -339,6 +363,8 @@ SPANCOM_SESSION_CODEC(BrowseResult)
 SPANCOM_SESSION_CODEC(GetProperties)
 SPANCOM_SESSION_CODEC(Properties)
 SPANCOM_SESSION_CODEC(ServerList)
+SPANCOM_SESSION_CODEC(ItemAttributesRequest)
+SPANCOM_SESSION_CODEC(ItemAttributesResult)
 #undef SPANCOM_SESSION_CODEC
 
 }  // namespace codec

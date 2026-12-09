@@ -1769,3 +1769,323 @@ TEST_CASE("facade.tc406_clock_difference") {
     }
     run_sim(L"-unregserver");
 }
+
+namespace {
+
+std::string ascii(const wchar_t* w) {
+    std::string s;
+    for (; w != nullptr && *w != 0; ++w) s.push_back(*w < 128 ? static_cast<char>(*w) : '?');
+    return s;
+}
+
+// The attributes from an item enumerator's current position, as text without
+// the server handles (the facade gives its own, Part 2, 5.4).
+void list_attributes(opc::IEnumOPCItemAttributes* e, ULONG batch, std::vector<std::string>* t,
+                     const std::string& prefix) {
+    for (;;) {
+        opc::OPCITEMATTRIBUTES* a = nullptr;
+        ULONG got = 0;
+        const HRESULT hr = e->Next(batch, &a, &got);
+        t->push_back(prefix + " Next(" + std::to_string(batch) + "): " + hx(hr) + " fetched " + std::to_string(got));
+// The server fills the first "got" entries.
+#pragma warning(push)
+#pragma warning(disable : 6001)
+        for (ULONG i = 0; i < got; ++i) {
+            t->push_back(prefix + "   " + ascii(a[i].szItemID) + " path '" + ascii(a[i].szAccessPath) + "' active " +
+                         std::to_string(a[i].bActive) + " client " + std::to_string(a[i].hClient) + " rights " +
+                         std::to_string(a[i].dwAccessRights) + " requested " + std::to_string(a[i].vtRequestedDataType) +
+                         " canonical " + std::to_string(a[i].vtCanonicalDataType) + " EU " +
+                         std::to_string(static_cast<int>(a[i].dwEUType)) + " EU info vt " +
+                         std::to_string(a[i].vEUInfo.vt) + " blob " + std::to_string(a[i].dwBlobSize));
+            CoTaskMemFree(a[i].szItemID);
+            CoTaskMemFree(a[i].szAccessPath);
+            CoTaskMemFree(a[i].pBlob);
+            VariantClear(&a[i].vEUInfo);
+        }
+#pragma warning(pop)
+        CoTaskMemFree(a);
+        if (hr != S_OK || got == 0) break;
+    }
+}
+
+std::vector<std::string> enum_names(IEnumString* e) {
+    std::vector<std::string> out;
+    LPOLESTR s = nullptr;
+    ULONG got = 0;
+    while (e->Next(1, &s, &got) == S_OK && got == 1) {
+        out.push_back(ascii(s));
+        CoTaskMemFree(s);
+    }
+    return out;
+}
+
+// The scripted client for the group and item enumerators, SetName and
+// CloneGroup (DA 2.05a 4.4.4.6, 4.5.2.7, 4.5.3.3, 4.5.3.4).
+std::vector<std::string> script_enum(opc::IOPCServer* server) {
+    std::vector<std::string> t;
+    opc::OPCHANDLE hg = 0;
+    DWORD revised = 0;
+    ComPtr<opc::IOPCItemMgt> items;
+    HRESULT hr = server->AddGroup(L"g1", TRUE, 1000, 50, nullptr, nullptr, 0, &hg, &revised, opc::IID_IOPCItemMgt,
+                                  reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf()));
+    t.push_back("AddGroup g1: " + hx(hr));
+    if (!items) return t;
+    wchar_t a[] = L"Static.Int4";
+    wchar_t b[] = L"Writable.Int4";
+    wchar_t c[] = L"Static.R8";
+    opc::OPCITEMDEF defs[3] = {};
+    defs[0].szItemID = a;
+    defs[0].bActive = TRUE;
+    defs[0].hClient = 11;
+    defs[1].szItemID = b;
+    defs[1].bActive = FALSE;
+    defs[1].hClient = 12;
+    defs[1].vtRequestedDataType = VT_R8;
+    defs[2].szItemID = c;
+    defs[2].bActive = TRUE;
+    defs[2].hClient = 13;
+    opc::OPCITEMRESULT* res = nullptr;
+    HRESULT* err = nullptr;
+    hr = items->AddItems(3, defs, &res, &err);
+    t.push_back("AddItems: " + hx(hr));
+    opc::OPCHANDLE h1 = res != nullptr ? res[1].hServer : 0;
+    CoTaskMemFree(res);
+    CoTaskMemFree(err);
+    ComPtr<opc::IOPCItemMgt> empty;
+    opc::OPCHANDLE he = 0;
+    hr = server->AddGroup(L"empty", FALSE, 2000, 51, nullptr, nullptr, 0, &he, &revised, opc::IID_IOPCItemMgt,
+                          reinterpret_cast<LPUNKNOWN*>(empty.GetAddressOf()));
+    t.push_back("AddGroup empty: " + hx(hr));
+
+    // Group enumerator.
+    ComPtr<IEnumString> names;
+    hr = server->CreateGroupEnumerator(opc::OPC_ENUM_PRIVATE, IID_IEnumString,
+                                       reinterpret_cast<LPUNKNOWN*>(names.GetAddressOf()));
+    std::string line = "CreateGroupEnumerator private, names: " + hx(hr);
+    if (names) {
+        for (const std::string& n : enum_names(names.Get())) line += " " + n;
+    }
+    t.push_back(line);
+    ComPtr<IEnumUnknown> objects;
+    hr = server->CreateGroupEnumerator(opc::OPC_ENUM_ALL, IID_IEnumUnknown,
+                                       reinterpret_cast<LPUNKNOWN*>(objects.GetAddressOf()));
+    ULONG count = 0;
+    std::string kinds;
+    if (objects) {
+        IUnknown* u = nullptr;
+        ULONG got = 0;
+        while (objects->Next(1, &u, &got) == S_OK && got == 1) {
+            ++count;
+            ComPtr<opc::IOPCGroupStateMgt> st;
+            kinds += SUCCEEDED(u->QueryInterface(opc::IID_IOPCGroupStateMgt, reinterpret_cast<void**>(st.GetAddressOf())))
+                         ? " group"
+                         : " other";
+            u->Release();
+        }
+    }
+    t.push_back("CreateGroupEnumerator all, objects: " + hx(hr) + " count " + std::to_string(count) + kinds);
+    ComPtr<IEnumString> pub;
+    hr = server->CreateGroupEnumerator(opc::OPC_ENUM_PUBLIC, IID_IEnumString,
+                                       reinterpret_cast<LPUNKNOWN*>(pub.GetAddressOf()));
+    t.push_back("CreateGroupEnumerator public: " + hx(hr) + (pub ? " enumerator" : " none") + " count " +
+                std::to_string(pub ? enum_names(pub.Get()).size() : 0));
+    ComPtr<IUnknown> bad;
+    hr = server->CreateGroupEnumerator(opc::OPC_ENUM_ALL, opc::IID_IOPCServer, bad.GetAddressOf());
+    t.push_back("CreateGroupEnumerator other interface: " + hx(hr));
+    hr = server->CreateGroupEnumerator(static_cast<opc::OPCENUMSCOPE>(9), IID_IEnumString, bad.ReleaseAndGetAddressOf());
+    t.push_back("CreateGroupEnumerator bad scope: " + hx(hr));
+
+    // Item enumerator.
+    ComPtr<IUnknown> eu;
+    hr = items->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, eu.GetAddressOf());
+    t.push_back("CreateEnumerator: " + hx(hr));
+    ComPtr<opc::IEnumOPCItemAttributes> e;
+    if (eu) eu.As(&e);
+    if (e) {
+        list_attributes(e.Get(), 2, &t, "items");
+        t.push_back("Reset: " + hx(e->Reset()));
+        t.push_back("Skip(2): " + hx(e->Skip(2)));
+        ComPtr<opc::IEnumOPCItemAttributes> copy;
+        t.push_back("Clone: " + hx(e->Clone(&copy)));
+        if (copy) list_attributes(copy.Get(), 10, &t, "clone");
+        t.push_back("Skip(5): " + hx(e->Skip(5)));
+    }
+    hr = items->CreateEnumerator(opc::IID_IOPCItemMgt, bad.ReleaseAndGetAddressOf());
+    t.push_back("CreateEnumerator other interface: " + hx(hr) + (bad ? " object" : " none"));
+    if (empty) {
+        hr = empty->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, bad.ReleaseAndGetAddressOf());
+        t.push_back("CreateEnumerator empty group: " + hx(hr) + (bad ? " object" : " none"));
+    }
+
+    // SetName.
+    ComPtr<opc::IOPCGroupStateMgt> st;
+    items.As(&st);
+    if (!st) return t;
+    t.push_back("SetName to a name in use: " + hx(st->SetName(L"empty")));
+    t.push_back("SetName: " + hx(st->SetName(L"renamed")));
+    DWORD rate = 0;
+    BOOL active = FALSE;
+    LPWSTR nm = nullptr;
+    LONG bias = 0;
+    FLOAT deadband = 0.0f;
+    DWORD lcid = 0;
+    opc::OPCHANDLE client = 0;
+    opc::OPCHANDLE sh = 0;
+    hr = st->GetState(&rate, &active, &nm, &bias, &deadband, &lcid, &client, &sh);
+    t.push_back("GetState after SetName: " + hx(hr) + " name " + ascii(nm));
+    CoTaskMemFree(nm);
+
+    // CloneGroup.
+    hr = st->CloneGroup(L"empty", opc::IID_IOPCItemMgt, bad.ReleaseAndGetAddressOf());
+    t.push_back("CloneGroup to a name in use: " + hx(hr));
+    ComPtr<opc::IOPCItemMgt> clone;
+    hr = st->CloneGroup(L"copy", opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(clone.GetAddressOf()));
+    t.push_back("CloneGroup copy: " + hx(hr));
+    if (clone) {
+        ComPtr<opc::IOPCGroupStateMgt> cst;
+        clone.As(&cst);
+        nm = nullptr;
+        if (cst) hr = cst->GetState(&rate, &active, &nm, &bias, &deadband, &lcid, &client, &sh);
+        t.push_back("clone GetState: " + hx(hr) + " rate " + std::to_string(rate) + " active " + std::to_string(active) +
+                    " name " + ascii(nm) + " client " + std::to_string(client) + " deadband " +
+                    std::to_string(deadband));
+        CoTaskMemFree(nm);
+        ComPtr<IUnknown> ceu;
+        hr = clone->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, ceu.GetAddressOf());
+        t.push_back("clone CreateEnumerator: " + hx(hr));
+        ComPtr<opc::IEnumOPCItemAttributes> ce;
+        if (ceu) ceu.As(&ce);
+        if (ce) list_attributes(ce.Get(), 10, &t, "clone items");
+        // Independent of the original (4.5.3.4).
+        HRESULT* re = nullptr;
+        opc::OPCHANDLE x = h1;
+        hr = items->RemoveItems(1, &x, &re);
+        CoTaskMemFree(re);
+        t.push_back("RemoveItems from the original: " + hx(hr));
+        ceu.Reset();
+        ce.Reset();
+        hr = clone->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, ceu.GetAddressOf());
+        if (ceu) ceu.As(&ce);
+        if (ce) list_attributes(ce.Get(), 10, &t, "clone after");
+    }
+    ComPtr<opc::IOPCItemMgt> clone2;
+    hr = st->CloneGroup(L"", opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(clone2.GetAddressOf()));
+    t.push_back("CloneGroup without a name: " + hx(hr) + (clone2 ? " group" : " none"));
+    hr = st->CloneGroup(L"other", opc::IID_IOPCServer, bad.ReleaseAndGetAddressOf());
+    t.push_back("CloneGroup other interface: " + hx(hr));
+    names.Reset();
+    hr = server->CreateGroupEnumerator(opc::OPC_ENUM_PRIVATE, IID_IEnumString,
+                                       reinterpret_cast<LPUNKNOWN*>(names.GetAddressOf()));
+    line = "groups at the end: " + hx(hr);
+    std::size_t n_groups = 0;
+    if (names) {
+        for (const std::string& n : enum_names(names.Get())) {
+            ++n_groups;
+            if (n == "renamed" || n == "empty" || n == "copy") line += " " + n;
+        }
+    }
+    t.push_back(line + " count " + std::to_string(n_groups));
+    return t;
+}
+
+}  // namespace
+
+TEST_CASE("facade.enumerators_clone_equal_to_direct") {
+    // The group and item enumerators, SetName and CloneGroup through the
+    // tunnel equal to a direct connection (WP-2.12), server handles excepted.
+    // Expected results: tests/citations/da-2.05a.md.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        ComPtr<opc::IOPCServer> direct;
+        CHECK(SUCCEEDED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                         opc::IID_IOPCServer, reinterpret_cast<void**>(direct.GetAddressOf()))));
+        std::vector<std::string> a;
+        if (direct) a = script_enum(direct.Get());
+        direct.Reset();
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> tunnel;
+        CHECK(factory && SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                           reinterpret_cast<void**>(tunnel.GetAddressOf()))));
+        std::vector<std::string> b;
+        if (tunnel) b = script_enum(tunnel.Get());
+        tunnel.Reset();
+        CHECK(a.size() == b.size() && a.size() > 20);
+        for (std::size_t i = 0; i < a.size() || i < b.size(); ++i) {
+            const std::string x = i < a.size() ? a[i] : "(none)";
+            const std::string y = i < b.size() ? b[i] : "(none)";
+            std::printf("    %s %s\n", x == y ? "same" : "DIFF", x.c_str());
+            if (x != y) std::printf("         tunnel: %s\n", y.c_str());
+            CHECK(x == y);
+        }
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("facade.tc313_public_groups") {
+    // TC-313 (DA-010, ADR-0023): no public-group interfaces; the public group
+    // enumerator is empty. Also the connection point enumerators (COM).
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> s;
+        CHECK(factory && SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                           reinterpret_cast<void**>(s.GetAddressOf()))));
+        if (s) {
+            ComPtr<IUnknown> x;
+            const HRESULT q1 = s->QueryInterface(opc::IID_IOPCServerPublicGroups, reinterpret_cast<void**>(x.GetAddressOf()));
+            opc::OPCHANDLE hg = 0;
+            DWORD revised = 0;
+            ComPtr<opc::IOPCItemMgt> items;
+            CHECK(s->AddGroup(L"p", TRUE, 1000, 1, nullptr, nullptr, 0, &hg, &revised, opc::IID_IOPCItemMgt,
+                              reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf())) == S_OK);
+            HRESULT q2 = E_FAIL;
+            if (items) q2 = items->QueryInterface(opc::IID_IOPCPublicGroupStateMgt, reinterpret_cast<void**>(x.ReleaseAndGetAddressOf()));
+            ComPtr<IEnumString> pub;
+            const HRESULT pe = s->CreateGroupEnumerator(opc::OPC_ENUM_PUBLIC, IID_IEnumString,
+                                                        reinterpret_cast<LPUNKNOWN*>(pub.GetAddressOf()));
+            std::printf("    TC-313: IOPCServerPublicGroups 0x%08lX, IOPCPublicGroupStateMgt 0x%08lX, public groups enumerator 0x%08lX\n",
+                        static_cast<unsigned long>(q1), static_cast<unsigned long>(q2), static_cast<unsigned long>(pe));
+            CHECK(q1 == E_NOINTERFACE);
+            CHECK(q2 == E_NOINTERFACE);
+            CHECK(pe == S_FALSE && pub && enum_names(pub.Get()).empty());
+            // Connection point enumerators: one point; its connection once advised.
+            ComPtr<IConnectionPointContainer> cpc;
+            if (items) items.As(&cpc);
+            ComPtr<IEnumConnectionPoints> points;
+            CHECK(cpc && cpc->EnumConnectionPoints(&points) == S_OK);
+            IConnectionPoint* cp = nullptr;
+            ULONG got = 0;
+            CHECK(points && points->Next(1, &cp, &got) == S_OK && got == 1);
+            if (cp != nullptr) {
+                IID iid = {};
+                CHECK(cp->GetConnectionInterface(&iid) == S_OK && iid == opc::IID_IOPCDataCallback);
+                ComPtr<QualitySink> sink(new QualitySink);
+                DWORD cookie = 0;
+                CHECK(cp->Advise(sink.Get(), &cookie) == S_OK);
+                ComPtr<IEnumConnections> conns;
+                CHECK(cp->EnumConnections(&conns) == S_OK);
+                CONNECTDATA cd = {};
+                CHECK(conns && conns->Next(1, &cd, &got) == S_OK && got == 1 && cd.dwCookie == cookie);
+                if (cd.pUnk != nullptr) cd.pUnk->Release();
+                cp->Unadvise(cookie);
+                cp->Release();
+            }
+            ComPtr<IConnectionPointContainer> scpc;
+            s.As(&scpc);
+            ComPtr<IEnumConnectionPoints> spoints;
+            CHECK(scpc && scpc->EnumConnectionPoints(&spoints) == S_OK);
+        }
+        s.Reset();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}

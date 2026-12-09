@@ -559,6 +559,9 @@ std::vector<std::pair<std::wstring, opc::OPCHANDLE>> drain(opc::IEnumOPCItemAttr
         opc::OPCITEMATTRIBUTES* a = nullptr;
         ULONG got = 0;
         const HRESULT hr = e->Next(1, &a, &got);
+// The server fills the first "got" entries.
+#pragma warning(push)
+#pragma warning(disable : 6001)
         for (ULONG i = 0; i < got; ++i) {
             out.push_back(std::make_pair(std::wstring(a[i].szItemID), a[i].hClient));
             if (servers) servers->push_back(a[i].hServer);
@@ -568,6 +571,7 @@ std::vector<std::pair<std::wstring, opc::OPCHANDLE>> drain(opc::IEnumOPCItemAttr
             CoTaskMemFree(a[i].pBlob);
             VariantClear(&a[i].vEUInfo);
         }
+#pragma warning(pop)
         CoTaskMemFree(a);
         if (hr != S_OK || got == 0) break;
     }

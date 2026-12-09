@@ -706,5 +706,53 @@ bool decode(const std::string& p, ServerList* m, CodecError* e, const Limits& l)
     });
 }
 
+std::string encode(const ItemAttributesRequest& m) {
+    Writer w;
+    w.u32(m.server_group);
+    return w.take();
+}
+bool decode(const std::string& p, ItemAttributesRequest* m, CodecError* e, const Limits& l) {
+    return decode_with(p, m, e, l,
+                       [](Reader& r, ItemAttributesRequest* x) { return r.u32(&x->server_group); });
+}
+
+std::string encode(const ItemAttributesResult& m) {
+    Writer w;
+    w.u32(m.result);
+    w.u32(static_cast<std::uint32_t>(m.items.size()));
+    for (const ItemAttribute& a : m.items) {
+        w.string(a.access_path);
+        w.string(a.item_id);
+        put_bool(w, a.active);
+        w.u32(a.client);
+        w.u32(a.access_rights);
+        w.bytes(a.blob);
+        w.u16(a.requested_type);
+        w.u16(a.canonical_type);
+        w.u32(a.eu_type);
+        encode_value(w, a.eu_info);
+    }
+    return w.take();
+}
+bool decode(const std::string& p, ItemAttributesResult* m, CodecError* e, const Limits& l) {
+    return decode_with(p, m, e, l, [](Reader& r, ItemAttributesResult* x) {
+        // two strings, flag, handle, rights, blob, two types, EU type, value
+        const std::size_t kMin = 4 + 4 + 1 + 4 + 4 + 4 + 2 + 2 + 4 + kValueMinBytes;
+        std::uint32_t n = 0;
+        if (!r.u32(&x->result) || !r.count(&n, kMin, "item attributes")) return false;
+        x->items.resize(n);
+        for (ItemAttribute& a : x->items) {
+            if (!get_text(r, &a.access_path, kMaxItemIdChars, "access path") ||
+                !get_text(r, &a.item_id, kMaxItemIdChars, "item ID") || !get_bool(r, &a.active) ||
+                !r.u32(&a.client) || !r.u32(&a.access_rights) || !get_blob(r, &a.blob) ||
+                !r.u16(&a.requested_type) || !r.u16(&a.canonical_type) || !r.u32(&a.eu_type) ||
+                !decode_value(r, &a.eu_info)) {
+                return false;
+            }
+        }
+        return true;
+    });
+}
+
 }  // namespace codec
 }  // namespace spancom

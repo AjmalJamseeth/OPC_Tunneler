@@ -56,6 +56,8 @@ const std::uint16_t kSetDeadband = 0x050B;
 const std::uint16_t kSetDeadbandResult = 0x050C;
 const std::uint16_t kSetSampling = 0x050D;
 const std::uint16_t kSetSamplingResult = 0x050E;
+const std::uint16_t kItemAttributes = 0x050F;        // ADR-0024
+const std::uint16_t kItemAttributesResult = 0x0510;
 // Input/output
 const std::uint16_t kRead = 0x0601;
 const std::uint16_t kReadResult = 0x0602;

@@ -48,6 +48,8 @@ const Named kNames[] = {
     {msg::kSetDeadbandResult, "SET_DEADBAND_RESULT"},
     {msg::kSetSampling, "SET_SAMPLING"},
     {msg::kSetSamplingResult, "SET_SAMPLING_RESULT"},
+    {msg::kItemAttributes, "ITEM_ATTRIBUTES"},
+    {msg::kItemAttributesResult, "ITEM_ATTRIBUTES_RESULT"},
     {msg::kRead, "READ"},
     {msg::kReadResult, "READ_RESULT"},
     {msg::kWrite, "WRITE"},
@@ -100,6 +102,7 @@ bool is_request(std::uint16_t type) {
     case msg::kAddItems: case msg::kValidateItems: case msg::kRemoveItems:
     case msg::kSetActive: case msg::kSetDatatype: case msg::kSetDeadband: case msg::kSetSampling:
     case msg::kRead: case msg::kWrite: case msg::kBrowse: case msg::kGetProperties:
+    case msg::kItemAttributes:
         return true;
     default:
         return false;
@@ -113,7 +116,7 @@ bool is_response(std::uint16_t type) {
     case msg::kAddItemsResult: case msg::kValidateItemsResult: case msg::kRemoveItemsResult:
     case msg::kSetActiveResult: case msg::kSetDatatypeResult: case msg::kSetDeadbandResult:
     case msg::kSetSamplingResult: case msg::kReadResult: case msg::kWriteResult:
-    case msg::kBrowseResult: case msg::kProperties:
+    case msg::kBrowseResult: case msg::kProperties: case msg::kItemAttributesResult:
         return true;
     default:
         return false;

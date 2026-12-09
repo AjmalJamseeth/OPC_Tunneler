@@ -111,6 +111,7 @@ The ranges are 0x00xx control, 0x01xx pairing, 0x02xx discovery, 0x03xx session,
 | 0x0802 | BROWSE_RESULT | 0x0901 | REPLAY_BEGIN |
 | 0x0803 | GET_PROPERTIES | 0x0902 | BUFFERED_DATA |
 | 0x0804 | PROPERTIES | 0x0903 | REPLAY_END |
+| 0x050F | ITEM_ATTRIBUTES (ADR-0024) | 0x0510 | ITEM_ATTRIBUTES_RESULT |
 
 Every OPC request and its response begin with a u32 request identifier (Part 2, 5.5 "Request and response").
 
@@ -232,6 +233,8 @@ Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved
 | ADD_ITEMS_RESULT | result u32, n× (error u32, server handle u32, canonical type u16, access rights u32, blob bytes) |
 | REMOVE_ITEMS, SET_ACTIVE | server group u32, active flag (SET_ACTIVE; 0 otherwise), n× server handle u32 |
 | SET_DATATYPE | server group u32, n× server handle u32, then one requested type u16 per handle |
+| ITEM_ATTRIBUTES | server group u32 (the group's item enumerator, DA 2.05a 4.5.2.7; WP-2.12) |
+| ITEM_ATTRIBUTES_RESULT | result u32 (S_FALSE: no items), n× (access path text, item ID text, active flag, client handle u32, access rights u32, blob bytes, requested type u16, canonical type u16, EU type u32, EU information value) |
 | REMOVE_ITEMS_RESULT, SET_ACTIVE_RESULT, SET_DATATYPE_RESULT, WRITE_RESULT | result u32, n× error u32 (one per item, in order) |
 | READ | server group u32, source u8 (1 cache, 2 device), n× server handle u32 |
 | READ_RESULT | result u32, n× item value |
