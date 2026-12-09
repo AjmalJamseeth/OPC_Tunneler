@@ -2,17 +2,12 @@
 
 ## Current position
 
-**9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5 and WP-2.7 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
+**9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5, WP-2.7 and WP-2.9 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
-- **Working on:** WP-2.9, supervision of real servers. Brief: `docs/wp/WP-2.9.md`. **Branch:** `wp/2.9-server-supervision`.
-  - [x] 1. Brief, ADR-0021, progress
-  - [x] 2. Stable handles and session record (no change in behaviour; all earlier tests pass in all three builds)
-  - [x] 3. Suspect state, status poll, down detection, bad quality, reconnect; TC-407, TC-408 pass in all three builds
-  - [ ] 4. Full run; merge
-- **After WP-2.9:** WP-2.10, WP-2.8, WP-2.12 (Part 3, 5.4).
+- **Next:** WP-2.10, the 32-bit helper for in-process servers (modern build). Then WP-2.8 (link-loss behaviour, session replay) and WP-2.12 (conformance and equality run), then the WP-2.13 review (Part 3, 5.4).
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; the allow-list fix.
-- **Last full run (`build.cmd full`, WP-2.7 merge):** `100% tests passed, 0 tests failed out of 257` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.9; the allow-list fix.
+- **Last full run (`build.cmd full`, WP-2.9 merge):** `100% tests passed, 0 tests failed out of 259` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -92,6 +87,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 2.9 | Done | 9 Dec 2026 | Real-server supervision: stable handles and session record in the connector; hang guard (suspect state), status poll, bad quality (ADR-0021), automatic reconnect and rebuild. TC-407 and TC-408 pass. Full run 259/259 in all three builds |
 | 2.7 | Done (owner comparison open) | 9 Dec 2026 | Discovery of installed DA servers from the category registrations in both registry views (TUN-005); LIST_SERVERS over the link with the exposed flag; `spancom servers`. Full run 257/257 in all three builds |
 | 2.5 | Done | 9 Dec 2026 | Browse and item properties through the tunnel: TC-310, 83 lines identical to a direct connection, vendor property included; browsing offered only when the real server has it. Found and fixed a late COM release in the connector (crash). Full run 256/256 in all three builds |
 | 2.4 | Done | 9 Dec 2026 | Facade asynchronous read, write, refresh, cancel; callbacks on the client's own thread. TC-308: one completion per call, transaction IDs preserved; TC-309: 10 000 updates in order. Full run 254/254 in all three builds |

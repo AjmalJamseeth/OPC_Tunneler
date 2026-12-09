@@ -47,3 +47,37 @@
 2. Stable handles and session record (no change in behaviour; earlier tests pass).
 3. Suspect state, status poll, down detection, bad quality, reconnect; TC-407, TC-408.
 4. Full run; merge.
+
+## Result (9 December 2026)
+
+`build.cmd full`, first run after the last change:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 259
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 259
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 259
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+**TC-407 (`facade.tc407_hung_server`):**
+- `hung read: 0xA0A50002 after 2000 ms` (TUNNEL_E_TIMEOUT at the facade's time-out);
+- `next call on the hung session: 0xA0A5000A after 0 ms` (TUNNEL_E_SERVER_UNAVAILABLE, the session being suspect);
+- its items reported bad, communication failure; the other session read normally;
+- after the release, reads worked again and the quality was good again.
+
+**TC-408 (`facade.tc408_server_restart`):** the test server's process was killed during a subscription.
+- `bad quality after 422 ms; good again after 1141 ms (server started again, group rebuilt)`;
+- the client's handles worked again unchanged.
+
+**Found and fixed:** when the connector could not start an asynchronous call, the completion it sent carried no group handle, so the facade could not deliver it. Every failure completion now carries the client group, so each call still gets its one completion.
+
+**As built:**
+- The status poll runs only while the session is idle.
+- The supervisor thread only queues work; no COM call is made on it.
+- Bad-quality reports carry the last value seen, per ADR-0021 (provisional).
+- The host passes the link's configured call time-out to the connector.
