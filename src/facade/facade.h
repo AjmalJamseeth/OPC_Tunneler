@@ -17,7 +17,10 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <condition_variable>
+#include <deque>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -56,6 +59,10 @@ public:
 
     // For the server objects.
     std::shared_ptr<link::Mux> mux() const;
+    // Counts changes of the link state (up or down).
+    std::uint64_t generation() const;
+    // The link is up and the session has been opened or rebuilt on it.
+    bool session_ready(const SessionCore& core) const;
     void add_session(std::uint32_t channel, std::weak_ptr<SessionCore> s);
     void remove_session(std::uint32_t channel);
 
@@ -63,11 +70,23 @@ private:
     explicit Facade(std::uint32_t call_timeout_ms);
     void on_message(std::uint32_t channel, std::uint16_t type, const std::string& payload);
     void on_link(bool up);
+    void post_work(std::function<void()> job);
+    void replay_all(std::uint64_t generation);
+
+    struct WorkerState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::deque<std::function<void()>> jobs;
+        bool stop = false;
+    };
 
     std::uint32_t call_timeout_ms_;
     mutable std::mutex mutex_;
     std::shared_ptr<link::Mux> mux_;
     bool up_ = false;
+    std::uint64_t generation_ = 0;
+    std::shared_ptr<WorkerState> worker_state_;
+    std::thread worker_;  // rebuilds sessions after a reconnection
     std::map<std::uint32_t, std::weak_ptr<SessionCore>> sessions_;
 };
 
