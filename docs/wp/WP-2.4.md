@@ -28,3 +28,36 @@
 1. Brief and progress.
 2. Facade asynchronous I/O and callbacks; test simulation server burst.
 3. TC-308, TC-309; full run; merge.
+
+## Result (9 December 2026)
+
+`build.cmd full`, first run after the last change:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 254
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 254
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 254
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+**TC-308 (`facade.tc308_async_calls`), modern build:**
+
+- Without a callback connection: CONNECT_E_NOCONNECTION.
+- Each transaction completed exactly once, with its own ID and the client's group handle (33):
+  - `R transaction 7001: group 33, 2 item(s) [client 501 value 1234] [client 502 value 0]`;
+  - `W transaction 7002: group 33, 1 item(s)`;
+  - `D transaction 7003: group 33, 2 item(s) [client 501 value 1234] [client 502 value 4242]`: the refresh, showing the value written;
+  - `R transaction 7004: group 33, 1 item(s)`: the invalid handle failed at once with OPC_E_INVALIDHANDLE;
+  - `R transaction 7005`: the cancel came too late, so the read completed, still exactly once;
+  - a second Cancel2 with the same ID returned E_FAIL.
+
+**TC-309 (`facade.tc309_callback_order`):** `10000 updates received in 1078 ms; first 1, last 10000; out of order or missing: 0`.
+
+**Behaviour as implemented:**
+- Cancel2 returns S_OK when the cancel has been relayed. The server then answers with OnCancelComplete or, when it is too late, with the call's own completion.
+- Cache reads stay relayed until WP-2.8, as the brief says.

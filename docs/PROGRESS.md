@@ -2,16 +2,13 @@
 
 ## Current position
 
-**9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1, WP-2.2 and WP-2.3 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
+**9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1, WP-2.2, WP-2.3 and WP-2.4 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
-- **Working on:** WP-2.4, asynchronous I/O and callbacks in the facade. Brief: `docs/wp/WP-2.4.md`. **Branch:** `wp/2.4-async-callbacks`.
-  - [x] 1. Brief and progress
-  - [x] 2. Facade asynchronous I/O and callbacks; test simulation server burst (TC-308, TC-309 pass in all three builds)
-  - [ ] 3. TC-308, TC-309; full run; merge
+- **Milestone M3 reached in loop-back:** an OPC client reads, writes and subscribes through the tunnel. Gate G-2 asks for this on the oldest and newest systems, which is a lab run.
+- **Next:** WP-2.5, browse and item properties (TC-310). Then WP-2.7, WP-2.9 and WP-2.10, then WP-2.8 and WP-2.12 (Part 3, 5.4).
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1; WP-2.2; the allow-list fix;
-  - WP-2.3: groups, items and synchronous I/O through the tunnel, equal to a direct connection; 50 000 items without a handle confused.
-- **Last full run (`build.cmd full`, WP-2.3 merge):** `100% tests passed, 0 tests failed out of 252` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`. Two throughput and timing tests (TC-108, the TLS fuzz) dip now and then when the laptop is busy; see the WP-2.2 and WP-2.3 results.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.4; the allow-list fix.
+- **Last full run (`build.cmd full`, WP-2.4 merge):** `100% tests passed, 0 tests failed out of 254` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -88,6 +85,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 2.4 | Done | 9 Dec 2026 | Facade asynchronous read, write, refresh, cancel; callbacks on the client's own thread. TC-308: one completion per call, transaction IDs preserved; TC-309: 10 000 updates in order. Full run 254/254 in all three builds |
 | 2.3 | Done | 9 Dec 2026 | Facade groups, items, synchronous read and write through the tunnel: TC-303 to TC-306 equal to a direct connection line by line; TC-307 with 50 000 items, no handle confused. Found and fixed: the connector decoded requests on the link thread. Full run 252/252 in all three builds |
 | 2.2 | Done (administrator run open) | 9 Dec 2026 | Facade skeleton: registration per DA 5.1/5.2 with local-only permissions; server object with the required interface set (DA 4.2.1, DA-001 confirmed); GetStatus, error texts, shutdown notices through the tunnel; roles in the host. End to end through an alias. Found and fixed a connector session leak. Full run 250/250 in all three builds |
 | 2.1 | Done (third-party servers open) | 9 Dec 2026 | DA connector: OPC DA 2.05a definitions transcribed and checked against the Core Components registration (ADR-0020); own test simulation server (per-user, hang on command); session messages with limits and a fuzz target (found and fixed a null-string ambiguity); connector with one COM thread per session. Acceptance over a real link passes. Full run 244/244 in all three builds |
