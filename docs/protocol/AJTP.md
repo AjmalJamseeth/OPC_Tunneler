@@ -10,7 +10,8 @@ Status: **in progress**. Each work package adds its part. This document becomes 
 | Pairing (ENROL) | WP-1.6 | Done |
 | Channels, credit, merge rule, compression | WP-1.7 | Done |
 | OPC messages: session, group, item, input/output, notification | WP-2.1 | Done (DA 2.05a; section 6c) |
-| OPC messages: browse, properties (WP-2.5), DA 3.0 (WP-2.6), replay (WP-2.8) | Phase 2 | Open |
+| OPC messages: browse, properties | WP-2.5 | Done |
+| OPC messages: DA 3.0 (WP-2.6, parked), replay (WP-2.8) | Phase 2 | Open |
 
 ## 1. Layers
 
@@ -209,7 +210,13 @@ Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved
 | Message | Body |
 |---|---|
 | OPEN | exposure text (≤ 256), client name text (≤ 256), locale u32 |
-| OPEN_ACK, STATUS | result u32, then the server status: start, current and last-update time; state u32; group count u32; band width u32; major, minor and build u16; vendor text |
+| OPEN_ACK | result u32, the server status (as STATUS), then the real server's optional interfaces u32 (bit 0: IOPCBrowseServerAddressSpace) |
+| STATUS | result u32, then the server status: start, current and last-update time; state u32; group count u32; band width u32; major, minor and build u16; vendor text |
+| VALIDATE_ITEMS | an ADD_ITEMS body, then a blob-update flag; answered like ADD_ITEMS |
+| BROWSE | operation u8 (1 organization, 2 change position, 3 item IDs, 4 get item ID, 5 access paths), kind u32 (direction or browse type), text, data type u16, access rights u32 |
+| BROWSE_RESULT | result u32, value u32 (name-space type), item ID text, n× text |
+| GET_PROPERTIES | operation u8 (1 query, 2 get, 3 look up), item ID text, n× property ID u32 |
+| PROPERTIES | result u32, n× (property ID u32, description text, data type u16, value, item ID text, error u32) |
 | GET_STATUS | (empty) |
 | CLOSE_SESSION | reason u32 |
 | SHUTDOWN_NOTICE | reason text |

@@ -39,3 +39,37 @@
 1. Brief and progress.
 2. Protocol and codec; test simulation server browse and properties.
 3. Connector and facade; TC-310; full run; merge.
+
+## Result (9 December 2026)
+
+`build.cmd full`, first run after the last change:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 256
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 256
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 256
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+**TC-310 (`facade.tc310_browse_and_properties_equal`):** `83 lines compared, 0 different`. The walk covered:
+
+- the organization (hierarchical) and the branches `[Burst,Control,Hang,Ramp,Static,Writable]`;
+- each branch's leaves and their full item IDs;
+- flat listings, with name, type and access-right filters;
+- the refused moves (up at the root, down to an unknown branch), and S_FALSE with an empty enumerator for leaves at the root;
+- BrowseAccessPaths returning E_NOTIMPL;
+- for every item: the available properties, their values (the vendor property 5001 and an unknown property ID included), and LookupItemIDs (OPC_E_INVALID_PID);
+- the invalid and the unknown item.
+
+Two values were compared by type only, because separate server instances naturally differ there: the item timestamp (property 4) and the moving ramp's value.
+
+**Found and fixed:**
+- **A crash after a session ended.** The connector kept the real server's browse and properties interfaces and released them only in the session's destructor, on another thread, after COM had ended on the session thread. It crashed the test program, but only when the test server had just been rebuilt; earlier rounds passed by luck. All interfaces are now released on the session thread.
+- **Two static-analysis warnings** on server-filled arrays: suppressed at single lines, with the reason, as in WP-2.1.
+
+**Protocol:** BROWSE, BROWSE_RESULT, GET_PROPERTIES, PROPERTIES; OPEN_ACK gained the interfaces field. The fuzz target covers them, with no findings.
