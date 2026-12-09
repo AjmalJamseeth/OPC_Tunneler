@@ -385,10 +385,11 @@ public:
         if (!space_->exists(id)) return OPC_E_UNKNOWNITEMID;
         if (d.vtRequestedDataType != VT_EMPTY) {
             VARIANT probe;
+            VariantInit(&probe);
             FILETIME ft;
             const HRESULT hr = id == L"Hang.Read" ? S_OK
                                                   : space_->read(id, d.vtRequestedDataType, &probe, &ft);
-            if (id != L"Hang.Read") VariantClear(&probe);
+            VariantClear(&probe);
             if (FAILED(hr)) return OPC_E_BADTYPE;
         }
         return S_OK;
