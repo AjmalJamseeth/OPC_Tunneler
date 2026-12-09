@@ -71,6 +71,20 @@ HRESULT call(link::Mux& mux, std::uint32_t channel, std::uint16_t type, const st
 
 }  // namespace
 
+// ------------------------------------------------------------ group link
+
+// What the session needs to deliver a group's callbacks: the client's sink,
+// its group handle, whether data changes are enabled (4.5.6.5), and the
+// client's handle for each of the facade's item handles. Shared between the
+// group object and the session, so either may go first.
+struct GroupLink {
+    std::mutex mutex;
+    ComPtr<opc::IOPCDataCallback> sink;
+    opc::OPCHANDLE client_group = 0;
+    BOOL enabled = TRUE;
+    std::map<opc::OPCHANDLE, opc::OPCHANDLE> client_of;
+};
+
 // ------------------------------------------------------------ session core
 
 // The session's state outside COM: its channel, the client's shutdown sink,
@@ -93,8 +107,56 @@ public:
         return shutdown_;
     }
 
-    // From the link's threads: queue the callback and return.
+    void add_group(opc::OPCHANDLE handle, std::weak_ptr<GroupLink> link) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        groups_[handle] = std::move(link);
+    }
+    void remove_group(opc::OPCHANDLE handle) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        groups_.erase(handle);
+    }
+
+    // From the link's threads, in the order the server side sent them: queue
+    // the callback and return. The client's callback thread delivers them in
+    // that order (DA-005).
     void on_message(std::uint16_t type, const std::string& payload) {
+        if (type == msg::kDataChange || type == msg::kReadComplete) {
+            codec::ItemValues m;
+            codec::CodecError e;
+            if (!codec::decode(payload, &m, &e)) return;
+            std::shared_ptr<GroupLink> g = group(m.client_group);
+            if (!g) return;
+            const bool read = type == msg::kReadComplete;
+            post([g, m, read] { deliver_values(*g, m, read); });
+            return;
+        }
+        if (type == msg::kWriteComplete) {
+            codec::WriteComplete m;
+            codec::CodecError e;
+            if (!codec::decode(payload, &m, &e)) return;
+            std::shared_ptr<GroupLink> g = group(m.client_group);
+            if (!g) return;
+            post([g, m] { deliver_write(*g, m); });
+            return;
+        }
+        if (type == msg::kCancelComplete) {
+            codec::CancelComplete m;
+            codec::CodecError e;
+            if (!codec::decode(payload, &m, &e)) return;
+            std::shared_ptr<GroupLink> g = group(m.client_group);
+            if (!g) return;
+            post([g, m] {
+                ComPtr<opc::IOPCDataCallback> sink;
+                opc::OPCHANDLE client_group = 0;
+                {
+                    std::lock_guard<std::mutex> lock(g->mutex);
+                    sink = g->sink;
+                    client_group = g->client_group;
+                }
+                if (sink) sink->OnCancelComplete(m.transaction, client_group);
+            });
+            return;
+        }
         if (type == msg::kShutdownNotice) {
             codec::ShutdownNotice n;
             codec::CodecError e;
@@ -108,7 +170,6 @@ public:
                 }
             });
         }
-        // Data and completions: WP-2.3 and WP-2.4.
     }
 
     void stop() {
@@ -122,6 +183,89 @@ public:
     }
 
 private:
+    std::shared_ptr<GroupLink> group(opc::OPCHANDLE handle) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = groups_.find(handle);
+        return it == groups_.end() ? nullptr : it->second.lock();
+    }
+
+    // OnDataChange or OnReadComplete with the client's handles. Items the
+    // client has removed meanwhile are left out.
+    static void deliver_values(GroupLink& g, const codec::ItemValues& m, bool read) {
+        ComPtr<opc::IOPCDataCallback> sink;
+        opc::OPCHANDLE client_group = 0;
+        BOOL enabled = TRUE;
+        std::vector<opc::OPCHANDLE> clients;
+        std::vector<std::size_t> index;
+        {
+            std::lock_guard<std::mutex> lock(g.mutex);
+            sink = g.sink;
+            client_group = g.client_group;
+            enabled = g.enabled;
+            for (std::size_t i = 0; i < m.items.size(); ++i) {
+                auto it = g.client_of.find(m.items[i].client);
+                if (it == g.client_of.end()) continue;
+                clients.push_back(it->second);
+                index.push_back(i);
+            }
+        }
+        if (!sink) return;
+        // A plain data change while callbacks are disabled is not delivered;
+        // a refresh (transaction not 0) and completions are (4.5.6.5).
+        if (!read && m.transaction == 0 && (!enabled || clients.empty())) return;
+        const DWORD n = static_cast<DWORD>(clients.size());
+        std::vector<VARIANT> values(n == 0 ? 1 : n);
+        std::vector<WORD> qualities(n == 0 ? 1 : n);
+        std::vector<FILETIME> stamps(n == 0 ? 1 : n);
+        std::vector<HRESULT> errors(n == 0 ? 1 : n);
+        for (DWORD k = 0; k < n; ++k) {
+            const codec::ItemValue& v = m.items[index[k]];
+            VariantInit(&values[k]);
+            qualities[k] = v.quality;
+            stamps[k] = ft_of(v.timestamp);
+            errors[k] = static_cast<HRESULT>(v.error);
+            if (SUCCEEDED(errors[k]) && FAILED(codec::to_variant(v.value, &values[k]))) {
+                errors[k] = static_cast<HRESULT>(codec::TUNNEL_E_TYPE_NOT_SUPPORTED);
+            }
+        }
+        if (read) {
+            sink->OnReadComplete(m.transaction, client_group, static_cast<HRESULT>(m.master_quality),
+                                 static_cast<HRESULT>(m.master_error), n, clients.data(),
+                                 values.data(), qualities.data(), stamps.data(), errors.data());
+        } else {
+            sink->OnDataChange(m.transaction, client_group, static_cast<HRESULT>(m.master_quality),
+                               static_cast<HRESULT>(m.master_error), n, clients.data(),
+                               values.data(), qualities.data(), stamps.data(), errors.data());
+        }
+        for (DWORD k = 0; k < n; ++k) VariantClear(&values[k]);
+    }
+
+    static void deliver_write(GroupLink& g, const codec::WriteComplete& m) {
+        ComPtr<opc::IOPCDataCallback> sink;
+        opc::OPCHANDLE client_group = 0;
+        std::vector<opc::OPCHANDLE> clients;
+        std::vector<HRESULT> errors;
+        {
+            std::lock_guard<std::mutex> lock(g.mutex);
+            sink = g.sink;
+            client_group = g.client_group;
+            for (std::size_t i = 0; i < m.clients.size(); ++i) {
+                auto it = g.client_of.find(m.clients[i]);
+                if (it == g.client_of.end()) continue;
+                clients.push_back(it->second);
+                errors.push_back(static_cast<HRESULT>(i < m.errors.size() ? m.errors[i] : 0));
+            }
+        }
+        if (!sink) return;
+        const DWORD n = static_cast<DWORD>(clients.size());
+        if (n == 0) {
+            clients.push_back(0);
+            errors.push_back(S_OK);
+        }
+        sink->OnWriteComplete(m.transaction, client_group, static_cast<HRESULT>(m.master_error), n,
+                              clients.data(), errors.data());
+    }
+
     void post(std::function<void()> job) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -152,6 +296,7 @@ private:
     std::deque<std::function<void()>> jobs_;
     bool stopping_ = false;
     ComPtr<opc::IOPCShutdown> shutdown_;
+    std::map<opc::OPCHANDLE, std::weak_ptr<GroupLink>> groups_;
     std::thread thread_;
 };
 
@@ -239,6 +384,65 @@ T* co_alloc(std::size_t n) {
     return p;
 }
 
+// The group's connection point for IOPCDataCallback (4.5.7): one sink, kept
+// in the group link so that the session can reach it.
+class DataPoint : public IConnectionPoint {
+public:
+    DataPoint(IUnknown* owner, IConnectionPointContainer* container, std::shared_ptr<GroupLink> link)
+        : owner_(owner), container_(container), link_(std::move(link)) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IConnectionPoint) {
+            *ppv = static_cast<IConnectionPoint*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return owner_->AddRef(); }
+    STDMETHODIMP_(ULONG) Release() override { return owner_->Release(); }
+    STDMETHODIMP GetConnectionInterface(IID* iid) override {
+        if (iid == nullptr) return E_POINTER;
+        *iid = opc::IID_IOPCDataCallback;
+        return S_OK;
+    }
+    STDMETHODIMP GetConnectionPointContainer(IConnectionPointContainer** c) override {
+        if (c == nullptr) return E_POINTER;
+        *c = container_;
+        container_->AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP Advise(IUnknown* unk, DWORD* cookie) override {
+        if (unk == nullptr || cookie == nullptr) return E_POINTER;
+        ComPtr<opc::IOPCDataCallback> sink;
+        if (FAILED(unk->QueryInterface(opc::IID_IOPCDataCallback,
+                                       reinterpret_cast<void**>(sink.GetAddressOf())))) {
+            return CONNECT_E_CANNOTCONNECT;
+        }
+        std::lock_guard<std::mutex> lock(link_->mutex);
+        if (link_->sink) return CONNECT_E_ADVISELIMIT;
+        link_->sink = sink;
+        *cookie = 1;
+        return S_OK;
+    }
+    STDMETHODIMP Unadvise(DWORD cookie) override {
+        ComPtr<opc::IOPCDataCallback> old;
+        {
+            std::lock_guard<std::mutex> lock(link_->mutex);
+            if (cookie != 1 || !link_->sink) return CONNECT_E_NOCONNECTION;
+            old.Swap(link_->sink);
+        }
+        return S_OK;  // released outside the lock
+    }
+    STDMETHODIMP EnumConnections(IEnumConnections**) override { return E_NOTIMPL; }
+
+private:
+    IUnknown* owner_;                       // not owned: the point is part of it
+    IConnectionPointContainer* container_;  // not owned: the same object
+    std::shared_ptr<GroupLink> link_;
+};
+
 // The client's group (DA 2.05a 4.5): the required interfaces of a version
 // 2.0 group (4.2.1). Handles: the client sees the facade's own (Part 2, 5.4);
 // the remote server sees the facade's item handles as its client handles.
@@ -261,12 +465,22 @@ public:
     };
     FacadeGroup(std::shared_ptr<Facade> facade, std::shared_ptr<SessionCore> core,
                 std::shared_ptr<GroupRegistry> registry, const State& st)
-        : facade_(std::move(facade)), core_(std::move(core)), registry_(std::move(registry)),
-          st_(st) {}
+        : facade_(std::move(facade)),
+          core_(std::move(core)),
+          registry_(std::move(registry)),
+          st_(st),
+          link_(std::make_shared<GroupLink>()),
+          point_(static_cast<opc::IOPCItemMgt*>(this), static_cast<IConnectionPointContainer*>(this),
+                 link_) {
+        link_->client_group = st.client_group;
+        core_->add_group(st.handle, link_);
+    }
+    ~FacadeGroup() { core_->remove_group(st_.handle); }
 
     void mark_removed() {
         std::lock_guard<std::mutex> lock(mutex_);
         removed_ = true;
+        core_->remove_group(st_.handle);
     }
     std::uint32_t remote_group() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -311,6 +525,8 @@ public:
     STDMETHODIMP RemoveItems(DWORD n, opc::OPCHANDLE* h, HRESULT** errors) override {
         return per_item(n, h, errors, msg::kRemoveItems, false, [this](opc::OPCHANDLE x) {
             items_.erase(x);
+            std::lock_guard<std::mutex> lock(link_->mutex);
+            link_->client_of.erase(x);
         });
     }
     STDMETHODIMP SetActiveState(DWORD n, opc::OPCHANDLE* h, BOOL active, HRESULT** errors) override {
@@ -339,6 +555,8 @@ public:
                 all_ok = false;
             } else {
                 it->second.client = clients[i];
+                std::lock_guard<std::mutex> ll(link_->mutex);
+                link_->client_of[h[i]] = clients[i];
             }
         }
         return all_ok ? S_OK : S_FALSE;
@@ -400,7 +618,11 @@ public:
             if (bias) st_.time_bias = *bias;
             if (deadband) st_.deadband = *deadband;
             if (lcid) st_.lcid = *lcid;
-            if (client) st_.client_group = *client;
+            if (client) {
+                st_.client_group = *client;
+                std::lock_guard<std::mutex> ll(link_->mutex);
+                link_->client_group = *client;
+            }
         }
         if (revised) *revised = st_.rate;
         return hr;
@@ -495,20 +717,112 @@ public:
                             [](DWORD) {});
     }
 
-    // ---- IOPCAsyncIO2 (4.5.6) and callbacks (4.5.7): WP-2.4.
-    STDMETHODIMP Read(DWORD, opc::OPCHANDLE*, DWORD, DWORD*, HRESULT**) override { return E_NOTIMPL; }
-    STDMETHODIMP Write(DWORD, opc::OPCHANDLE*, VARIANT*, DWORD, DWORD*, HRESULT**) override {
-        return E_NOTIMPL;
+    // ---- IOPCAsyncIO2 (4.5.6). The client's transaction ID goes to the
+    // server unchanged (DA-005); the cancel ID is the facade's own.
+    STDMETHODIMP Read(DWORD n, opc::OPCHANDLE* h, DWORD transid, DWORD* cancel,
+                      HRESULT** errors) override {
+        if (n == 0 || h == nullptr || cancel == nullptr || errors == nullptr) return E_INVALIDARG;
+        *errors = nullptr;
+        if (!has_sink()) return CONNECT_E_NOCONNECTION;  // 4.5.6.1
+        codec::AsyncRead m;
+        std::vector<DWORD> known;
+        std::vector<HRESULT> local(n, S_OK);
+        if (!map_handles(n, h, &m.handles, &known, &local)) return E_FAIL;
+        m.server_group = st_.remote_group;
+        m.transaction = transid;
+        return start_async(msg::kAsyncRead, codec::encode(m), transid, n, known, local, cancel, errors);
     }
-    STDMETHODIMP Refresh2(opc::OPCDATASOURCE, DWORD, DWORD*) override { return E_NOTIMPL; }
-    STDMETHODIMP Cancel2(DWORD) override { return E_NOTIMPL; }
-    STDMETHODIMP SetEnable(BOOL) override { return E_NOTIMPL; }
-    STDMETHODIMP GetEnable(BOOL*) override { return E_NOTIMPL; }
+    STDMETHODIMP Write(DWORD n, opc::OPCHANDLE* h, VARIANT* v, DWORD transid, DWORD* cancel,
+                       HRESULT** errors) override {
+        if (n == 0 || h == nullptr || v == nullptr || cancel == nullptr || errors == nullptr) {
+            return E_INVALIDARG;
+        }
+        *errors = nullptr;
+        if (!has_sink()) return CONNECT_E_NOCONNECTION;
+        codec::AsyncWrite m;
+        std::vector<DWORD> known;
+        std::vector<HRESULT> local(n, S_OK);
+        std::vector<std::uint32_t> remote;
+        if (!map_handles(n, h, &remote, &known, &local)) return E_FAIL;
+        std::vector<DWORD> sendable;
+        for (std::size_t k = 0; k < known.size(); ++k) {
+            codec::Value x;
+            if (FAILED(codec::to_value(v[known[k]], &x))) {
+                local[known[k]] = static_cast<HRESULT>(codec::TUNNEL_E_TYPE_NOT_SUPPORTED);
+                continue;
+            }
+            sendable.push_back(known[k]);
+            m.handles.push_back(remote[k]);
+            m.values.push_back(x);
+        }
+        m.server_group = st_.remote_group;
+        m.transaction = transid;
+        return start_async(msg::kAsyncWrite, codec::encode(m), transid, n, sendable, local, cancel,
+                           errors);
+    }
+    STDMETHODIMP Refresh2(opc::OPCDATASOURCE source, DWORD transid, DWORD* cancel) override {
+        if (cancel == nullptr) return E_INVALIDARG;
+        if (source != opc::OPC_DS_CACHE && source != opc::OPC_DS_DEVICE) return E_INVALIDARG;
+        if (!has_sink()) return CONNECT_E_NOCONNECTION;  // 4.5.6.3
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (removed_) return E_FAIL;
+            bool any_active = false;
+            for (const auto& kv : items_) {
+                if (kv.second.active) any_active = true;
+            }
+            // 4.5.6.3: an inactive group, or one without active items.
+            if (!st_.active || !any_active) return E_FAIL;
+        }
+        codec::Refresh m;
+        m.server_group = st_.remote_group;
+        m.transaction = transid;
+        m.source = static_cast<std::uint8_t>(source);
+        const HRESULT hr = send_message(msg::kRefresh, codec::encode(m));
+        if (FAILED(hr)) return hr;
+        *cancel = new_cancel_id(transid);
+        return S_OK;
+    }
+    // The cancel is relayed; the server answers with OnCancelComplete, or,
+    // when it is too late, with the call's own completion (one completion per
+    // call either way).
+    STDMETHODIMP Cancel2(DWORD cancel) override {
+        DWORD transid = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = cancels_.find(cancel);
+            if (it == cancels_.end()) return E_FAIL;
+            transid = it->second;
+            cancels_.erase(it);
+        }
+        codec::Cancel m;
+        m.server_group = st_.remote_group;
+        m.transaction = transid;
+        return send_message(msg::kCancel, codec::encode(m));
+    }
+    STDMETHODIMP SetEnable(BOOL enable) override {
+        if (!has_sink()) return CONNECT_E_NOCONNECTION;  // 4.5.6.5
+        std::lock_guard<std::mutex> lock(link_->mutex);
+        link_->enabled = enable;
+        return S_OK;
+    }
+    STDMETHODIMP GetEnable(BOOL* enable) override {
+        if (enable == nullptr) return E_INVALIDARG;
+        if (!has_sink()) return CONNECT_E_NOCONNECTION;  // 4.5.6.6
+        std::lock_guard<std::mutex> lock(link_->mutex);
+        *enable = link_->enabled;
+        return S_OK;
+    }
+
+    // ---- IConnectionPointContainer (4.5.7): IOPCDataCallback.
     STDMETHODIMP EnumConnectionPoints(IEnumConnectionPoints**) override { return E_NOTIMPL; }
-    STDMETHODIMP FindConnectionPoint(REFIID, IConnectionPoint** cp) override {
+    STDMETHODIMP FindConnectionPoint(REFIID riid, IConnectionPoint** cp) override {
         if (cp == nullptr) return E_POINTER;
         *cp = nullptr;
-        return CONNECT_E_NOCONNECTION;
+        if (riid != opc::IID_IOPCDataCallback) return CONNECT_E_NOCONNECTION;
+        *cp = &point_;
+        point_.AddRef();
+        return S_OK;
     }
 
 private:
@@ -518,6 +832,52 @@ private:
         BOOL active = TRUE;
         VARTYPE requested = VT_EMPTY;
     };
+
+    bool has_sink() {
+        std::lock_guard<std::mutex> lock(link_->mutex);
+        return link_->sink != nullptr;
+    }
+
+    DWORD new_cancel_id(DWORD transid) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const DWORD id = next_cancel_++;
+        cancels_[id] = transid;
+        return id;
+    }
+
+    HRESULT send_message(std::uint16_t type, const std::string& body) {
+        std::shared_ptr<link::Mux> mux = facade_->mux();
+        if (!mux || !facade_->link_up()) return static_cast<HRESULT>(codec::TUNNEL_E_LINK_DOWN);
+        const Error e = mux->send(core_->channel(), type, body);
+        if (!e.ok()) {
+            return static_cast<HRESULT>(e.code() == ErrorCode::too_large ? codec::TUNNEL_E_BUSY
+                                                                        : codec::TUNNEL_E_LINK_DOWN);
+        }
+        return S_OK;
+    }
+
+    // Sends an asynchronous call for the known items; the local per-item
+    // errors (unknown handles) are returned now, the rest by the completion.
+    HRESULT start_async(std::uint16_t type, const std::string& body, DWORD transid, DWORD n,
+                        const std::vector<DWORD>& known, const std::vector<HRESULT>& local,
+                        DWORD* cancel, HRESULT** errors) {
+        *errors = co_alloc<HRESULT>(n);
+        if (*errors == nullptr) return E_OUTOFMEMORY;
+        bool all_ok = true;
+        for (DWORD i = 0; i < n; ++i) {
+            (*errors)[i] = local[i];
+            if (FAILED(local[i])) all_ok = false;
+        }
+        if (known.empty()) return S_FALSE;  // nothing to send; no completion follows
+        const HRESULT hr = send_message(type, body);
+        if (FAILED(hr)) {
+            CoTaskMemFree(*errors);
+            *errors = nullptr;
+            return hr;
+        }
+        *cancel = new_cancel_id(transid);
+        return all_ok ? S_OK : S_FALSE;
+    }
 
     template <typename Resp>
     HRESULT request(std::uint16_t type, const std::string& body, Resp* out) {
@@ -663,6 +1023,10 @@ private:
                 it.active = defs[i].bActive;
                 it.requested = defs[i].vtRequestedDataType;
                 items_[handles[i]] = it;
+                {
+                    std::lock_guard<std::mutex> ll(link_->mutex);
+                    link_->client_of[handles[i]] = defs[i].hClient;
+                }
                 out.hServer = handles[i];
             }
         }
@@ -678,6 +1042,10 @@ private:
     bool removed_ = false;
     std::map<opc::OPCHANDLE, Item> items_;
     opc::OPCHANDLE next_item_ = 1;
+    std::map<DWORD, DWORD> cancels_;  // cancel ID -> transaction
+    DWORD next_cancel_ = 1;
+    std::shared_ptr<GroupLink> link_;
+    DataPoint point_;
 };
 
 // ------------------------------------------------------------ server object

@@ -16,6 +16,9 @@
 //                         written (from any client), or for 60 s at most
 //   Control.ReleaseHang   write anything: releases one blocked read
 //   Control.Shutdown      write anything: the server sends IOPCShutdown
+//   Burst.Int4, Control.Burst   write N to Control.Burst (through a group):
+//                         that group sends N data changes 1..N on its
+//                         Burst.Int4 items, as fast as it can (TC-309)
 #include <windows.h>
 #include <ocidl.h>
 #include <olectl.h>
@@ -105,6 +108,8 @@ public:
         add(L"Hang.Read", VT_I4, false)->value.lVal = 0;
         add(L"Control.ReleaseHang", VT_BOOL, true)->value.boolVal = VARIANT_FALSE;
         add(L"Control.Shutdown", VT_BOOL, true)->value.boolVal = VARIANT_FALSE;
+        add(L"Burst.Int4", VT_I4, false)->value.lVal = 0;
+        add(L"Control.Burst", VT_I4, true)->value.lVal = 0;
         start_ = GetTickCount64();
     }
     ~AddressSpace() {
@@ -493,13 +498,50 @@ public:
         *errors = co_array<HRESULT>(n);
         if (*errors == nullptr) return E_OUTOFMEMORY;
         bool all_ok = true;
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (DWORD i = 0; i < n; ++i) {
-            auto it = items_.find(h[i]);
-            const HRESULT e =
-                it == items_.end() ? OPC_E_INVALIDHANDLE : space_->write(it->second.id, v[i]);
-            (*errors)[i] = e;
-            if (FAILED(e)) all_ok = false;
+        LONG burst = 0;
+        std::vector<OPCHANDLE> burst_clients;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (DWORD i = 0; i < n; ++i) {
+                auto it = items_.find(h[i]);
+                const HRESULT e =
+                    it == items_.end() ? OPC_E_INVALIDHANDLE : space_->write(it->second.id, v[i]);
+                (*errors)[i] = e;
+                if (FAILED(e)) all_ok = false;
+                if (SUCCEEDED(e) && it->second.id == L"Control.Burst") {
+                    VARIANT c;
+                    VariantInit(&c);
+                    if (SUCCEEDED(VariantChangeType(&c, &v[i], 0, VT_I4))) burst = c.lVal;
+                }
+            }
+            if (burst > 0) {
+                for (const auto& kv : items_) {
+                    if (kv.second.id == L"Burst.Int4") burst_clients.push_back(kv.second.client);
+                }
+            }
+        }
+        if (burst > 0 && !burst_clients.empty()) {
+            const OPCHANDLE group = client_handle_;
+            post([burst, burst_clients, group](IOPCDataCallback* cb) {
+                if (cb == nullptr) return;
+                const DWORD k = static_cast<DWORD>(burst_clients.size());
+                std::vector<OPCHANDLE> clients = burst_clients;
+                std::vector<VARIANT> values(k);
+                std::vector<WORD> qualities(k, OPC_QUALITY_GOOD);
+                std::vector<FILETIME> stamps(k);
+                std::vector<HRESULT> errs(k, S_OK);
+                for (LONG i = 1; i <= burst; ++i) {
+                    const FILETIME ft = now_ft();
+                    for (DWORD j = 0; j < k; ++j) {
+                        VariantInit(&values[j]);
+                        values[j].vt = VT_I4;
+                        values[j].lVal = i;
+                        stamps[j] = ft;
+                    }
+                    cb->OnDataChange(0, group, S_OK, S_OK, k, clients.data(), values.data(),
+                                     qualities.data(), stamps.data(), errs.data());
+                }
+            });
         }
         return all_ok ? S_OK : S_FALSE;
     }

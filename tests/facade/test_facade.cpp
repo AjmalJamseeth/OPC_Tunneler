@@ -7,6 +7,7 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <cstdio>
 #include <mutex>
@@ -24,6 +25,7 @@
 #include "link/mux.h"
 #include "link/timer.h"
 #include "opc/opc_da.h"
+#include "opc/opc_error.h"
 #include "security/identity.h"
 #include "testrunner.h"
 #include "transport/io_service.h"
@@ -570,6 +572,307 @@ TEST_CASE("facade.tc307_50000_items_two_sessions") {
             items.Reset();
             s->RemoveGroup(hg, FALSE);
         }
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// The client's IOPCDataCallback: records completions and data changes.
+class DataSink : public opc::IOPCDataCallback {
+public:
+    struct Event {
+        char kind;  // 'D' data change, 'R' read, 'W' write, 'C' cancel
+        DWORD transid;
+        opc::OPCHANDLE group;
+        HRESULT master;
+        std::vector<opc::OPCHANDLE> clients;
+        std::vector<LONG> values;
+        std::vector<HRESULT> errors;
+    };
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == opc::IID_IOPCDataCallback) {
+            *ppv = static_cast<opc::IOPCDataCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP OnDataChange(DWORD t, opc::OPCHANDLE g, HRESULT, HRESULT err, DWORD n,
+                              opc::OPCHANDLE* c, VARIANT* v, WORD*, FILETIME*, HRESULT* e) override {
+        record('D', t, g, err, n, c, v, e);
+        return S_OK;
+    }
+    STDMETHODIMP OnReadComplete(DWORD t, opc::OPCHANDLE g, HRESULT, HRESULT err, DWORD n,
+                                opc::OPCHANDLE* c, VARIANT* v, WORD*, FILETIME*, HRESULT* e) override {
+        record('R', t, g, err, n, c, v, e);
+        return S_OK;
+    }
+    STDMETHODIMP OnWriteComplete(DWORD t, opc::OPCHANDLE g, HRESULT err, DWORD n,
+                                 opc::OPCHANDLE* c, HRESULT* e) override {
+        record('W', t, g, err, n, c, nullptr, e);
+        return S_OK;
+    }
+    STDMETHODIMP OnCancelComplete(DWORD t, opc::OPCHANDLE g) override {
+        record('C', t, g, S_OK, 0, nullptr, nullptr, nullptr);
+        return S_OK;
+    }
+    std::vector<Event> events() {
+        std::lock_guard<std::mutex> lock(m_);
+        return events_;
+    }
+    std::size_t count(char kind, DWORD transid) {
+        std::lock_guard<std::mutex> lock(m_);
+        std::size_t n = 0;
+        for (const Event& e : events_) {
+            if (e.kind == kind && e.transid == transid) ++n;
+        }
+        return n;
+    }
+
+private:
+    void record(char k, DWORD t, opc::OPCHANDLE g, HRESULT err, DWORD n, opc::OPCHANDLE* c,
+                VARIANT* v, HRESULT* e) {
+        Event ev;
+        ev.kind = k;
+        ev.transid = t;
+        ev.group = g;
+        ev.master = err;
+        for (DWORD i = 0; i < n; ++i) {
+            ev.clients.push_back(c[i]);
+            ev.values.push_back(v != nullptr && v[i].vt == VT_I4 ? v[i].lVal : 0);
+            ev.errors.push_back(e != nullptr ? e[i] : S_OK);
+        }
+        std::lock_guard<std::mutex> lock(m_);
+        events_.push_back(ev);
+    }
+    std::atomic<ULONG> refs_{0};
+    std::mutex m_;
+    std::vector<Event> events_;
+};
+
+bool wait_until(const std::function<bool()>& pred, unsigned ms) {
+    const ULONGLONG end = GetTickCount64() + ms;
+    while (GetTickCount64() < end) {
+        if (pred()) return true;
+        Sleep(20);
+    }
+    return pred();
+}
+
+}  // namespace
+
+TEST_CASE("facade.tc308_async_calls") {
+    // TC-308: asynchronous read, write, refresh and cancel through the
+    // tunnel; transaction identifiers preserved; one completion per call
+    // (DA 2.05a 4.5.6, 4.6.1; DA-005).
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> server;
+        CHECK(SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                reinterpret_cast<void**>(server.GetAddressOf()))));
+        if (!server) {
+            bench.stop();
+            run_sim(L"-unregserver");
+            return;
+        }
+        opc::OPCHANDLE hg = 0;
+        DWORD revised = 0;
+        ComPtr<opc::IOPCItemMgt> items;
+        CHECK(server->AddGroup(L"async", TRUE, 60000, 33, nullptr, nullptr, 0, &hg, &revised,
+                               opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf())) == S_OK);
+        wchar_t i0[] = L"Static.Int4";
+        wchar_t i1[] = L"Writable.Int4";
+        opc::OPCITEMDEF defs[2] = {};
+        defs[0].szItemID = i0;
+        defs[0].bActive = TRUE;
+        defs[0].hClient = 501;
+        defs[1].szItemID = i1;
+        defs[1].bActive = TRUE;
+        defs[1].hClient = 502;
+        opc::OPCITEMRESULT* res = nullptr;
+        HRESULT* err = nullptr;
+        CHECK(items->AddItems(2, defs, &res, &err) == S_OK);
+        opc::OPCHANDLE h[2] = {res ? res[0].hServer : 0, res ? res[1].hServer : 0};
+        CoTaskMemFree(res);
+        CoTaskMemFree(err);
+        ComPtr<opc::IOPCAsyncIO2> async;
+        CHECK(SUCCEEDED(items.As(&async)));
+        // Without a callback connection: CONNECT_E_NOCONNECTION (4.5.6.1).
+        DWORD cancel = 0;
+        HRESULT* e = nullptr;
+        CHECK(async->Read(1, h, 1, &cancel, &e) == CONNECT_E_NOCONNECTION);
+        ComPtr<IConnectionPointContainer> cpc;
+        CHECK(SUCCEEDED(items.As(&cpc)));
+        ComPtr<IConnectionPoint> cp;
+        CHECK(SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<DataSink> sink(new DataSink);
+        DWORD cookie = 0;
+        CHECK(SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+
+        // Read, transaction 7001.
+        CHECK(async->Read(2, h, 7001, &cancel, &e) == S_OK);
+        CoTaskMemFree(e);
+        // Write, transaction 7002.
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_I4;
+        v.lVal = 4242;
+        CHECK(async->Write(1, &h[1], &v, 7002, &cancel, &e) == S_OK);
+        CoTaskMemFree(e);
+        // Refresh, transaction 7003.
+        CHECK(async->Refresh2(opc::OPC_DS_DEVICE, 7003, &cancel) == S_OK);
+        // A read with one invalid handle: the item fails now, the other
+        // completes (transaction 7004).
+        opc::OPCHANDLE mixed[2] = {h[0], 0xBADu};
+        CHECK(async->Read(2, mixed, 7004, &cancel, &e) == S_FALSE);
+        if (e != nullptr) CHECK(e[1] == opc::OPC_E_INVALIDHANDLE);
+        CoTaskMemFree(e);
+        // Cancel, transaction 7005: either the cancel or the read completes,
+        // never both, never neither.
+        DWORD cancel5 = 0;
+        CHECK(async->Read(1, h, 7005, &cancel5, &e) == S_OK);
+        CoTaskMemFree(e);
+        CHECK(async->Cancel2(cancel5) == S_OK);
+        CHECK(async->Cancel2(cancel5) == E_FAIL);  // the cancel ID is used up
+
+        CHECK(wait_until([&] {
+            return sink->count('R', 7001) == 1 && sink->count('W', 7002) == 1 &&
+                   sink->count('D', 7003) == 1 && sink->count('R', 7004) == 1 &&
+                   sink->count('R', 7005) + sink->count('C', 7005) == 1;
+        }, 10000));
+        Sleep(500);  // nothing more must arrive
+        const std::vector<DataSink::Event> ev = sink->events();
+        for (const DataSink::Event& x : ev) {
+            if (x.transid == 0) continue;  // subscription updates
+            std::printf("    %c transaction %lu: group %lu, %u item(s)", x.kind, x.transid, x.group,
+                        static_cast<unsigned>(x.clients.size()));
+            for (std::size_t i = 0; i < x.clients.size(); ++i) {
+                std::printf(" [client %lu value %ld]", x.clients[i], x.values[i]);
+            }
+            std::printf("\n");
+            CHECK(x.group == 33);  // the client's group handle
+        }
+        CHECK(sink->count('R', 7001) == 1 && sink->count('W', 7002) == 1);
+        CHECK(sink->count('D', 7003) == 1 && sink->count('R', 7004) == 1);
+        CHECK(sink->count('R', 7005) + sink->count('C', 7005) == 1);
+        for (const DataSink::Event& x : ev) {
+            if (x.kind == 'R' && x.transid == 7001) {
+                CHECK(x.clients.size() == 2 && x.clients[0] == 501 && x.values[0] == 1234);
+            }
+            if (x.kind == 'D' && x.transid == 7003) CHECK(x.clients.size() == 2);
+            if (x.kind == 'R' && x.transid == 7004) CHECK(x.clients.size() == 1 && x.clients[0] == 501);
+        }
+        cp->Unadvise(cookie);
+        cp.Reset();
+        cpc.Reset();
+        async.Reset();
+        items.Reset();
+        server->RemoveGroup(hg, FALSE);
+        server.Reset();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("facade.tc309_callback_order") {
+    // TC-309 (DA-005): the server issues 10 000 updates on one item; the
+    // client receives them in the same order.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> server;
+        CHECK(SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                reinterpret_cast<void**>(server.GetAddressOf()))));
+        if (!server) {
+            bench.stop();
+            run_sim(L"-unregserver");
+            return;
+        }
+        opc::OPCHANDLE hg = 0;
+        DWORD revised = 0;
+        ComPtr<opc::IOPCItemMgt> items;
+        CHECK(server->AddGroup(L"order", TRUE, 60000, 44, nullptr, nullptr, 0, &hg, &revised,
+                               opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf())) == S_OK);
+        wchar_t i0[] = L"Burst.Int4";
+        wchar_t i1[] = L"Control.Burst";
+        opc::OPCITEMDEF defs[2] = {};
+        defs[0].szItemID = i0;
+        defs[0].bActive = TRUE;
+        defs[0].hClient = 900;
+        defs[1].szItemID = i1;
+        defs[1].bActive = TRUE;
+        defs[1].hClient = 901;
+        opc::OPCITEMRESULT* res = nullptr;
+        HRESULT* err = nullptr;
+        CHECK(items->AddItems(2, defs, &res, &err) == S_OK);
+        opc::OPCHANDLE control = res ? res[1].hServer : 0;
+        CoTaskMemFree(res);
+        CoTaskMemFree(err);
+        ComPtr<IConnectionPointContainer> cpc;
+        items.As(&cpc);
+        ComPtr<IConnectionPoint> cp;
+        CHECK(SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<DataSink> sink(new DataSink);
+        DWORD cookie = 0;
+        CHECK(SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+        Sleep(300);  // the initial update first
+        ComPtr<opc::IOPCSyncIO> sync;
+        items.As(&sync);
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_I4;
+        v.lVal = 10000;
+        HRESULT* we = nullptr;
+        const ULONGLONG t0 = GetTickCount64();
+        CHECK(sync->Write(1, &control, &v, &we) == S_OK);
+        CoTaskMemFree(we);
+        auto burst_values = [&] {
+            std::vector<LONG> out;
+            for (const DataSink::Event& x : sink->events()) {
+                for (std::size_t i = 0; i < x.clients.size(); ++i) {
+                    if (x.kind == 'D' && x.clients[i] == 900 && x.values[i] > 0) out.push_back(x.values[i]);
+                }
+            }
+            return out;
+        };
+        CHECK(wait_until([&] { return burst_values().size() >= 10000; }, 60000));
+        const std::vector<LONG> got = burst_values();
+        std::size_t out_of_order = 0;
+        for (std::size_t i = 0; i < got.size(); ++i) {
+            if (got[i] != static_cast<LONG>(i + 1)) ++out_of_order;
+        }
+        std::printf("    %u updates received in %llu ms; first %ld, last %ld; out of order or missing: %u\n",
+                    static_cast<unsigned>(got.size()), GetTickCount64() - t0,
+                    got.empty() ? 0L : got.front(), got.empty() ? 0L : got.back(),
+                    static_cast<unsigned>(out_of_order));
+        CHECK(got.size() == 10000);
+        CHECK(out_of_order == 0);
+        cp->Unadvise(cookie);
+        cp.Reset();
+        cpc.Reset();
+        sync.Reset();
+        items.Reset();
+        server->RemoveGroup(hg, FALSE);
+        server.Reset();
         bench.stop();
     }
     run_sim(L"-unregserver");
