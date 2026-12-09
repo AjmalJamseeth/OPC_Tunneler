@@ -4,7 +4,12 @@
 
 **9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 and WP-2.2 merged.**
 
-- **Next:** WP-2.3, groups, items and synchronous I/O in the facade. Brief to be written: `docs/wp/WP-2.3.md`. Branch: `wp/2.3-groups-items`.
+- **Working on:** WP-2.3, groups, items and synchronous I/O in the facade. Brief: `docs/wp/WP-2.3.md`. **Branch:** `wp/2.3-groups-items`.
+  - [x] 1. Brief and progress
+  - [ ] 2. Connector VALIDATE_ITEMS; facade group object, handle maps, synchronous read and write
+  - [ ] 3. Equality tests TC-303 to TC-306; TC-307
+  - [ ] 4. Full run; merge
+- **Parked by the owner (9 December 2026):** WP-2.6 (DA 3.0), until he has borrowed the specification. Every other package continues.
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1;
   - the allow-list fix;
@@ -42,7 +47,7 @@
   - **Simulation server:** none of the common free simulators is registered on this laptop. DA servers found: Industrial Gateway OPC Server 7.615 (DA 2 + 3; has a Simulator driver), National Instruments Variable Engine OPC Server (DA 2 + 3), and gateways to real devices (PCM600 SPA / LON / IEC 61850 instances, RSLinx) — **never use the gateways to real devices as test partners.** Recommendation: a Simulator channel in the Industrial Gateway Server (owner configures it), or a free simulator installed by the owner.
 - **Third-party test server (not urgent; 2 minutes).** "National Instruments.OPCDemo" is registered on the laptop and looks like a demonstration server. Reply "OPCDemo is safe to test against" (or name another simulator) and the WP-2.1 acceptance is repeated with it. Under your rule, no device gateway is ever used.
 - **OPC DA 3.0 specification and third-party simulation servers (not urgent).**
-  - Put the DA 3.0 specification next to the 2.05a one in `D:\Dev\OPC_Specs` (needed for WP-2.6).
+  - Put the DA 3.0 specification next to the 2.05a one in `D:\Dev\OPC_Specs` when you have borrowed it. WP-2.6 is parked until then (owner, 9 December 2026).
   - Install one or two third-party OPC DA simulation servers when convenient. WP-2.1 uses its own test server for now; the acceptance is repeated with third-party servers once they are installed.
 - **Service-mode run, WP-2.11 (weekend; about 5 minutes; needs administrator rights).**
   1. Run `build.cmd` and check that it ends with `ALL STEPS PASSED`.
