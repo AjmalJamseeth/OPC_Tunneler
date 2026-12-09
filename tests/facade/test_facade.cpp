@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -2548,22 +2549,38 @@ std::vector<std::string> script_mixed(opc::IOPCServer* server, std::uint32_t see
 std::size_t equality_run(Bench& bench, std::uint32_t seed, int ops, std::size_t* lines) {
     // A server object that cannot be created leaves its list empty, which
     // counts as a difference below.
+    // Starting a copy of the test server can fail when the machine is slow
+    // (COM's start time limit, or the tunnel's call time-out while the server
+    // starts): as a client would, try again, up to three times, and log it.
+    // A script that still cannot start counts as a difference.
     ComPtr<opc::IOPCServer> direct;
     std::vector<std::string> a;
-    if (SUCCEEDED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER, opc::IID_IOPCServer,
-                                   reinterpret_cast<void**>(direct.GetAddressOf()))) &&
-        direct) {
-        a = script_mixed(direct.Get(), seed, ops);
+    for (int attempt = 1; attempt <= 3 && !direct; ++attempt) {
+        const HRESULT dh = CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                            opc::IID_IOPCServer, reinterpret_cast<void**>(direct.GetAddressOf()));
+        if (FAILED(dh)) {
+            direct.Reset();
+            std::printf("    seed %u: direct server object not created (attempt %d): 0x%08lX\n", seed, attempt,
+                        static_cast<unsigned long>(dh));
+        }
     }
+    if (direct) a = script_mixed(direct.Get(), seed, ops);
     direct.Reset();
     ComPtr<IClassFactory> factory;
     ComPtr<opc::IOPCServer> tunnel;
     std::vector<std::string> b;
-    if (SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)) && factory &&
-        SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer, reinterpret_cast<void**>(tunnel.GetAddressOf()))) &&
-        tunnel) {
-        b = script_mixed(tunnel.Get(), seed, ops);
+    if (SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)) && factory) {
+        for (int attempt = 1; attempt <= 3 && !tunnel; ++attempt) {
+            const HRESULT th =
+                factory->CreateInstance(nullptr, opc::IID_IOPCServer, reinterpret_cast<void**>(tunnel.GetAddressOf()));
+            if (FAILED(th)) {
+                tunnel.Reset();
+                std::printf("    seed %u: tunnel server object not created (attempt %d): 0x%08lX\n", seed, attempt,
+                            static_cast<unsigned long>(th));
+            }
+        }
     }
+    if (tunnel) b = script_mixed(tunnel.Get(), seed, ops);
     tunnel.Reset();
     std::size_t diffs = 0;
     for (std::size_t i = 0; i < a.size() || i < b.size(); ++i) {
@@ -2618,14 +2635,18 @@ TEST_CASE("manual.tc315_equality_one_hour") {
         std::size_t total = 0;
         std::size_t diffs = 0;
         std::uint32_t seed = 1000;
-        const ULONGLONG end = GetTickCount64() + 3600ull * 1000ull;
+        // SPANCOM_TC315_MINUTES shortens the run for diagnosis; 60 by default.
+        unsigned minutes = 60;
+        char env[16] = {};
+        if (GetEnvironmentVariableA("SPANCOM_TC315_MINUTES", env, sizeof env) > 0) minutes = static_cast<unsigned>(std::atoi(env));
+        const ULONGLONG end = GetTickCount64() + minutes * 60ull * 1000ull;
         while (GetTickCount64() < end) {
             std::size_t lines = 0;
             diffs += equality_run(bench, seed++, 1000, &lines);
             total += lines;
         }
-        std::printf("    TC-315 (one hour): %u scripts of 1000 operations, %zu result lines, %zu differences\n",
-                    seed - 1000, total, diffs);
+        std::printf("    TC-315 (%u minutes): %u scripts of 1000 operations, %zu result lines, %zu differences\n",
+                    minutes, seed - 1000, total, diffs);
         CHECK(diffs == 0);
         bench.stop();
     }
