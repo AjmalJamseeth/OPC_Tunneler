@@ -58,3 +58,47 @@ DA 2.05a 6.7.5 defines five server states: running, failed, no configuration, su
 3. Replay; TC-404, TC-405.
 4. Clock difference in status, TC-406.
 5. Full run; merge.
+
+## Result (9 December 2026)
+
+`build.cmd full`, first run after the last change:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 262
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 262
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 262
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+Measured lines (modern build, single runs on the build laptop; the bench detects link loss through keep-alives every 500 ms):
+
+- **TC-401:** `link loss detected after 1625 ms; 1001 of 1001 items reported bad (0x18) exactly once, all within 1625 ms of the cut`.
+- An asynchronous read outstanding at the cut: `completed with TUNNEL_E_INTERRUPTED: yes`.
+- **TC-402:** `GetStatus during the cut: state 4 (suspended = 4), groups 1`; GetState succeeded.
+- **TC-403:**
+  - `write during the cut: 0xA0A50001 after 0 ms` (TUNNEL_E_LINK_DOWN);
+  - `Writable.Int4 before the cut 0, after the reconnection 0` (the refused write never arrived);
+  - a write after the reconnection worked.
+- **TC-404:** `cable restored; all 1001 items good again after 2125 ms, with no call by the client`; the client's handles worked unchanged.
+- **TC-405:** `50000 items in two sessions rebuilt, all good again` after between 593 and 8625 ms across runs, including the reconnection. The target is 30 s on the lab LAN.
+  - In the AddressSanitizer build the test runs with 10 000 items and the time is not judged: that build is many times slower.
+- **TC-406:** `clock difference measured by the client node: 600000 ms (server announced +600000)`. Timestamps through the tunnel were 7 ms from the direct ones (two copies of the test server), not shifted.
+  - `status.json` shows `clock_offset_ms` per link (0 on one machine, in `service.host_two_nodes_link_up`).
+
+**Test settings and corrections while writing the new tests (before they were first committed):**
+- The relay bench gives up on a handshake after 2 s instead of the product's 15 s. A dial made while the cable is cut otherwise waits 15 s, and the tests would measure that instead of the rebuild.
+- The tests ask for a refresh after connecting their callback. The server's first data change can come before the callback is connected, and the static items never change again.
+- TC-401 waits for that refresh to complete before cutting. A refresh outstanding at the cut is completed with a failure too (Part 2, 5.4), which the test would otherwise count as a second report.
+- TC-406 first compared timestamps for exact equality. That assumed one copy of the test server, which is not the case. It now checks that they agree to within seconds.
+
+**As built:**
+- On link loss the facade's per-client callback threads report every active item of every active group once, and complete outstanding asynchronous calls with TUNNEL_E_INTERRUPTED per item.
+- One worker thread of the facade rebuilds sessions after a reconnection, on their old channels, reusing the facade's handles. A session's calls fail with TUNNEL_E_LINK_DOWN until it is rebuilt.
+- A link break during a rebuild abandons it; the next reconnection starts again.
+- No lock is held across a network call.
+- `LinkSettings::test_clock_skew_ms` is a test setting only; the configuration cannot set it.
