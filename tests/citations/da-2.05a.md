@@ -18,6 +18,15 @@
 
 **Extraction note:** the PDF's text was read with two extraction modes, column layout and reading order. Page breaks displace lines in the reading-order mode, and the column layout mixes up aligned columns, so every transcribed block was checked in both.
 
+## Interface set and registration (WP-2.2)
+
+| Place | Pages | What it establishes |
+|---|---|---|
+| 4.2.1 Version Interoperability, table "Data Access Server — Required Interfaces" | 17 | For a version 2.0 server object: IOPCServer, IOPCCommon, IConnectionPointContainer and IOPCItemProperties required; IOPCServerPublicGroups and IOPCBrowseServerAddressSpace optional. For the group object: IOPCItemMgt, IOPCGroupStateMgt, IOPCSyncIO, IOPCAsyncIO2 and IConnectionPointContainer required; IOPCPublicGroupStateMgt optional; IOPCAsyncIO and IDataObject version 1.0 only. (Read in reading order: the column layout mixes the group rows) |
+| 4.4.1 OPCServer Overview | 29 | The interfaces of the server object, and that a group enumerator is obtained through CreateGroupEnumerator, not QueryInterface |
+| 5.1 Component Categories | 148 | A server creates the categories it uses, registers for them, and is removed from them when unregistered |
+| 5.2 Registry Entries for Custom Interface | 148–149 | Minimum entries: ProgID key with description, `CLSID` and `OPC` subkeys (`OPC\Vendor` optional); CLSID key with description and `ProgID`; at least one of `InprocServer32`, `LocalServer32`, `InprocHandler32` |
+
 ## Behaviour (expected results)
 
 Entries are added here by the sub-tasks that use them, each with section and page.

@@ -4,7 +4,12 @@
 
 **9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11 and WP-2.1 merged.**
 
-- **Next:** WP-2.2, the facade skeleton (M-06). Brief to be written: `docs/wp/WP-2.2.md`. Branch: `wp/2.2-facade-skeleton`.
+- **Working on:** WP-2.2, the facade skeleton. Brief: `docs/wp/WP-2.2.md`. **Branch:** `wp/2.2-facade-skeleton`.
+  - [x] 1. Brief, citations, progress (DA-001's interface set confirmed from DA 2.05a 4.2.1)
+  - [ ] 2. Registration and its tests
+  - [ ] 3. Facade server object, class factory, session over the link
+  - [ ] 4. Roles in the host; end-to-end test with two console processes
+  - [ ] 5. Administrator script (TC-301, TC-302); full run; merge
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11;
   - the allow-list fix (owner decision);
