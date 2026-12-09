@@ -2,19 +2,16 @@
 
 ## Current position
 
-**9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11 and WP-2.1 to WP-2.5 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
+**9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5 and WP-2.7 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
-- **Working on:** WP-2.7, discovery of installed OPC servers. Brief: `docs/wp/WP-2.7.md`. **Branch:** `wp/2.7-discovery`.
-  - [x] 1. Brief and progress
-  - [ ] 2. Discovery, LIST_SERVERS, `spancom servers`; tests; full run; merge
-- **After WP-2.7:** WP-2.9 and WP-2.10, then WP-2.8 and WP-2.12 (Part 3, 5.4).
+- **Next:** WP-2.9, supervision of real servers (hang guard, shutdown notice, automatic reconnect; TC-407, TC-408). Then WP-2.10, WP-2.8 and WP-2.12 (Part 3, 5.4).
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; the allow-list fix;
-  - the facade now carries groups, items, synchronous and asynchronous I/O, callbacks, browsing and properties, equal to a direct connection in every comparison so far.
-- **Last full run (`build.cmd full`, WP-2.5 merge):** `100% tests passed, 0 tests failed out of 256` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; the allow-list fix.
+- **Last full run (`build.cmd full`, WP-2.7 merge):** `100% tests passed, 0 tests failed out of 257` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
+  - the discovery comparison (WP-2.7);
   - the legacy lab run;
   - the 24-hour fuzz run.
 
@@ -54,6 +51,7 @@
   1. In a command prompt opened with "Run as administrator", in `D:\Dev\OPC_Tunneler`, run `tests\facade\run-as-admin.cmd`.
   2. It installs a test service, checks that its OPC server is registered machine-wide (TC-301), stops the service and connects a client, which must make Windows start it (TC-302), removes the registration again, and uninstalls. `RESULT: PASS` at the end; paste the output to the next session.
   3. Optional: while a client-side node runs as a service, check that its OPC server appears in your reference OPC client's server list (the other half of TC-301).
+- **Discovery comparison, WP-2.7 (2 minutes, any time).** In a command prompt in `D:\Dev\OPC_Tunneler`, run `build\modern\src\service\Release\spancom.exe servers`, and compare its list with the server list of the OPC client you use for testing on the same computer. They should name the same servers. Any 64-bit server appears in our list marked "64-bit"; a 32-bit client may not show it. Tell the next session about any difference.
 - **TC-108 intermittent (for information).** The reconnect-timing test failed twice in 4 full runs on the build laptop during a working day (a few hundred milliseconds late), and passed in every run alone. Nothing changed in the link. Proposal: leave the test as specified and watch it on the lab machines.
 - **24-hour fuzz run (TC-114; needed for gate G-1; start it when the laptop can run for a day untouched).**
   1. Run `build.cmd full` and check that it ends with `ALL STEPS PASSED (full)`.
@@ -88,6 +86,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 2.7 | Done (owner comparison open) | 9 Dec 2026 | Discovery of installed DA servers from the category registrations in both registry views (TUN-005); LIST_SERVERS over the link with the exposed flag; `spancom servers`. Full run 257/257 in all three builds |
 | 2.5 | Done | 9 Dec 2026 | Browse and item properties through the tunnel: TC-310, 83 lines identical to a direct connection, vendor property included; browsing offered only when the real server has it. Found and fixed a late COM release in the connector (crash). Full run 256/256 in all three builds |
 | 2.4 | Done | 9 Dec 2026 | Facade asynchronous read, write, refresh, cancel; callbacks on the client's own thread. TC-308: one completion per call, transaction IDs preserved; TC-309: 10 000 updates in order. Full run 254/254 in all three builds |
 | 2.3 | Done | 9 Dec 2026 | Facade groups, items, synchronous read and write through the tunnel: TC-303 to TC-306 equal to a direct connection line by line; TC-307 with 50 000 items, no handle confused. Found and fixed: the connector decoded requests on the link thread. Full run 252/252 in all three builds |
