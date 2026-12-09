@@ -32,6 +32,7 @@
 #include "testrunner.h"
 #include "transport/io_service.h"
 #include "transport/tls.h"
+#include "../link/fault_relay.h"
 
 using Microsoft::WRL::ComPtr;
 namespace codec = spancom::codec;
@@ -75,6 +76,9 @@ struct Bench {
     std::shared_ptr<fac::Facade> facade;
     conn::ConnectorSettings connector_settings;  // supervision (WP-2.9)
     std::uint32_t facade_timeout_ms = 30000;      // the product default (Part 2, 5.6)
+    // WP-2.8: the client dials through a relay that can cut the cable.
+    bool use_relay = false;
+    std::unique_ptr<spancom::test::FaultRelay> relay;
 
     static link::LinkSettings settings(const char* name, spancom::config::LinkMode mode) {
         link::LinkSettings s;
@@ -130,6 +134,12 @@ struct Bench {
         link::LinkSettings ds = settings("client", spancom::config::LinkMode::dial);
         ds.address = "127.0.0.1";
         ds.port = server_link->listen_port();
+        if (use_relay) {
+            relay.reset(new spancom::test::FaultRelay(ds.port));
+            ds.port = relay->port();
+            ds.reconnect_first_ms = 100;
+            ds.reconnect_max_ms = 500;
+        }
         ds.peer_check = transport::pin_fingerprint(server_id->fingerprint());
         client_link = link::Link::create(io, timers, client_id, ds, client_mux->link_handlers());
         client_mux->attach(client_link, true);
@@ -141,6 +151,7 @@ struct Bench {
     void stop() {
         if (client_link) client_link->stop();
         if (server_link) server_link->stop();
+        if (relay) relay->stop();
         if (client_mux) client_mux->detach();
         if (server_mux) server_mux->detach();
         if (connector) connector->close_all();
@@ -1196,8 +1207,17 @@ public:
         for (DWORD i = 0; i < n; ++i) seen_.push_back(std::make_pair(c[i], q[i]));
         return S_OK;
     }
-    STDMETHODIMP OnReadComplete(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD, opc::OPCHANDLE*,
-                                VARIANT*, WORD*, FILETIME*, HRESULT*) override { return S_OK; }
+    STDMETHODIMP OnReadComplete(DWORD transid, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n, opc::OPCHANDLE*,
+                                VARIANT*, WORD*, FILETIME*, HRESULT* e) override {
+        std::lock_guard<std::mutex> lock(m_);
+        reads_.push_back(std::make_pair(transid, n > 0 && e != nullptr ? e[0] : S_OK));
+        return S_OK;
+    }
+    // The completions of asynchronous reads: transaction, first item's error.
+    std::vector<std::pair<DWORD, HRESULT>> reads() {
+        std::lock_guard<std::mutex> lock(m_);
+        return reads_;
+    }
     STDMETHODIMP OnWriteComplete(DWORD, opc::OPCHANDLE, HRESULT, DWORD, opc::OPCHANDLE*,
                                  HRESULT*) override { return S_OK; }
     STDMETHODIMP OnCancelComplete(DWORD, opc::OPCHANDLE) override { return S_OK; }
@@ -1219,6 +1239,7 @@ private:
     std::atomic<ULONG> refs_{0};
     std::mutex m_;
     std::vector<std::pair<opc::OPCHANDLE, WORD>> seen_;
+    std::vector<std::pair<DWORD, HRESULT>> reads_;
 };
 
 bool contains(const std::vector<WORD>& v, WORD q) {
@@ -1338,6 +1359,137 @@ TEST_CASE("facade.tc408_server_restart") {
         cp->Unadvise(cookie);
         cp.Reset();
         cpc.Reset();
+        a = Session();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+std::size_t count_of(const std::vector<WORD>& v, WORD q) {
+    std::size_t n = 0;
+    for (WORD x : v) {
+        if (x == q) ++n;
+    }
+    return n;
+}
+
+// Every client handle from first to first + n - 1 has quality q at least once
+// from position "from" on.
+bool all_have(QualitySink& sink, opc::OPCHANDLE first, std::size_t n, WORD q, std::size_t from) {
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!contains(sink.qualities(static_cast<opc::OPCHANDLE>(first + i), from), q)) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("facade.tc401_tc402_tc403_link_cut") {
+    // TC-401 (REL-002): with 1 000 subscribed items the cable is cut. Every
+    // item is reported once as bad, communication failure (0x18).
+    // TC-402: the client's objects stay valid during the cut.
+    // TC-403 (REL-004): a write during the cut fails at once with the tunnel
+    // code. An asynchronous read outstanding at the cut completes with a
+    // failure (Part 2, 5.4).
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        bench.use_relay = true;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        const std::size_t kItems = 1000;
+        std::vector<std::wstring> ids(kItems, L"Static.Int4");
+        ids.push_back(L"Writable.Int4");  // client handle 700 + 1000
+        Session a;
+        CHECK(open_session(factory.Get(), ids, 81, 100, &a));
+        ComPtr<IConnectionPointContainer> cpc;
+        a.items.As(&cpc);
+        ComPtr<IConnectionPoint> cp;
+        CHECK(cpc && SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<QualitySink> sink(new QualitySink);
+        DWORD cookie = 0;
+        CHECK(cp && SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+        CHECK(wait_until([&] { return all_have(*sink.Get(), 700, kItems + 1, opc::OPC_QUALITY_GOOD, 0); }, 10000));
+        LONG before = 0;
+        CHECK(read_one(a, kItems, &before) == S_OK);
+
+        const std::size_t mark = sink->size();
+        const ULONGLONG t0 = GetTickCount64();
+        bench.relay->cut();
+        // Sent into the cut cable: no answer can come.
+        ComPtr<opc::IOPCAsyncIO2> async;
+        a.items.As(&async);
+        DWORD cancel = 0;
+        HRESULT* ae = nullptr;
+        opc::OPCHANDLE h0 = a.h[0];
+        CHECK(async && async->Read(1, &h0, 555, &cancel, &ae) == S_OK);
+        CoTaskMemFree(ae);
+        CHECK(wait_until([&] { return !bench.facade->link_up(); }, 10000));
+        const ULONGLONG detect_ms = GetTickCount64() - t0;
+        CHECK(wait_until([&] { return all_have(*sink.Get(), 700, kItems + 1, opc::OPC_QUALITY_COMM_FAILURE, mark); },
+                         5000));
+        const ULONGLONG bad_ms = GetTickCount64() - t0;
+        Sleep(500);  // nothing more may follow
+        std::size_t once = 0;
+        for (std::size_t i = 0; i <= kItems; ++i) {
+            if (count_of(sink->qualities(static_cast<opc::OPCHANDLE>(700 + i), mark), opc::OPC_QUALITY_COMM_FAILURE) == 1) {
+                ++once;
+            }
+        }
+        std::printf("    TC-401: link loss detected after %llu ms; %zu of %zu items reported bad (0x18) exactly once, "
+                    "all within %llu ms of the cut\n",
+                    detect_ms, once, kItems + 1, bad_ms);
+        CHECK(once == kItems + 1);
+        bool interrupted = false;
+        for (const auto& r : sink->reads()) {
+            if (r.first == 555 && r.second == static_cast<HRESULT>(spancom::codec::TUNNEL_E_INTERRUPTED)) interrupted = true;
+        }
+        std::printf("    outstanding asynchronous read completed with TUNNEL_E_INTERRUPTED: %s\n",
+                    interrupted ? "yes" : "no");
+        CHECK(interrupted);
+
+        // TC-402: the objects stay valid.
+        opc::OPCSERVERSTATUS* st = nullptr;
+        CHECK(a.server->GetStatus(&st) == S_OK);
+        if (st != nullptr) {
+            std::printf("    TC-402: GetStatus during the cut: state %d (suspended = 4), groups %lu\n",
+                        static_cast<int>(st->dwServerState), static_cast<unsigned long>(st->dwGroupCount));
+            CHECK(st->dwServerState == opc::OPC_STATUS_SUSPENDED);
+            CHECK(st->dwGroupCount == 1);
+            CoTaskMemFree(st->szVendorInfo);
+            CoTaskMemFree(st);
+        }
+        ComPtr<opc::IOPCGroupStateMgt> state;
+        a.items.As(&state);
+        DWORD rate = 0;
+        CHECK(state && state->GetState(&rate, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) == S_OK);
+        CHECK(rate == 100);
+
+        // TC-403: a write fails at once.
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_I4;
+        v.lVal = before + 4242;
+        HRESULT* we = nullptr;
+        opc::OPCHANDLE hw = a.h[kItems];
+        const ULONGLONG w0 = GetTickCount64();
+        const HRESULT wr = a.sync->Write(1, &hw, &v, &we);
+        const ULONGLONG w_ms = GetTickCount64() - w0;
+        CoTaskMemFree(we);
+        std::printf("    TC-403: write during the cut: 0x%08lX after %llu ms\n", static_cast<unsigned long>(wr), w_ms);
+        CHECK(wr == static_cast<HRESULT>(spancom::codec::TUNNEL_E_LINK_DOWN));
+        CHECK(w_ms < 100);
+
+        bench.relay->restore();
+        cp->Unadvise(cookie);
+        cp.Reset();
+        cpc.Reset();
+        state.Reset();
+        async.Reset();
         a = Session();
         bench.stop();
     }

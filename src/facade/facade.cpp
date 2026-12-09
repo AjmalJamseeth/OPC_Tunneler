@@ -7,6 +7,9 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <iterator>
+#include <list>
+#include <set>
 #include <thread>
 
 #include "codec/com_variant.h"
@@ -78,11 +81,35 @@ HRESULT call(link::Mux& mux, std::uint32_t channel, std::uint16_t type, const st
 // client's handle for each of the facade's item handles. Shared between the
 // group object and the session, so either may go first.
 struct GroupLink {
+    // An asynchronous call sent and not yet completed (Part 2, 5.4: a link
+    // break completes it with a failure per item).
+    struct Pending {
+        std::uint16_t type = 0;  // kAsyncRead, kAsyncWrite or kRefresh
+        DWORD transaction = 0;
+        std::vector<opc::OPCHANDLE> items;  // the facade's item handles
+    };
     std::mutex mutex;
     ComPtr<opc::IOPCDataCallback> sink;
     opc::OPCHANDLE client_group = 0;
     BOOL enabled = TRUE;
     std::map<opc::OPCHANDLE, opc::OPCHANDLE> client_of;
+    // For the report on link loss (REL-002): the group's and items' active
+    // state, and the last value the server sent per item.
+    bool active = true;
+    std::set<opc::OPCHANDLE> inactive;
+    std::map<opc::OPCHANDLE, codec::ItemValue> last;
+    std::list<Pending> pending;
+
+    // Removes the first outstanding call of that type and transaction (0:
+    // any type, for a cancel).
+    void complete(std::uint16_t type, DWORD transaction) {
+        for (auto it = pending.begin(); it != pending.end(); ++it) {
+            if (it->transaction == transaction && (type == 0 || it->type == type)) {
+                pending.erase(it);
+                return;
+            }
+        }
+    }
 };
 
 // ------------------------------------------------------------ session core
@@ -150,6 +177,7 @@ public:
                 opc::OPCHANDLE client_group = 0;
                 {
                     std::lock_guard<std::mutex> lock(g->mutex);
+                    g->complete(0, m.transaction);
                     sink = g->sink;
                     client_group = g->client_group;
                 }
@@ -172,6 +200,27 @@ public:
         }
     }
 
+    // The link has gone (REL-002; Part 2, 5.4): queued behind everything
+    // already received, each group reports its active items once as bad,
+    // communication failure, with the last value and the time of detection,
+    // and its outstanding asynchronous calls complete with a failure.
+    void link_lost() {
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        const std::uint64_t stamp =
+            (static_cast<std::uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+        std::vector<std::shared_ptr<GroupLink>> all;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto& kv : groups_) {
+                if (auto g = kv.second.lock()) all.push_back(g);
+            }
+        }
+        for (const auto& g : all) {
+            post([g, stamp] { report_link_lost(*g, stamp); });
+        }
+    }
+
     void stop() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -189,6 +238,55 @@ private:
         return it == groups_.end() ? nullptr : it->second.lock();
     }
 
+    static void report_link_lost(GroupLink& g, std::uint64_t stamp) {
+        std::list<GroupLink::Pending> pending;
+        codec::ItemValues bad;
+        {
+            std::lock_guard<std::mutex> lock(g.mutex);
+            pending.swap(g.pending);
+            bad.master_quality = static_cast<std::uint32_t>(S_FALSE);
+            if (g.active) {
+                for (const auto& kv : g.client_of) {
+                    if (g.inactive.count(kv.first) != 0) continue;
+                    codec::ItemValue v;
+                    auto it = g.last.find(kv.first);
+                    if (it != g.last.end()) v = it->second;
+                    v.client = kv.first;
+                    v.quality = opc::OPC_QUALITY_COMM_FAILURE;
+                    v.timestamp = stamp;
+                    v.error = 0;
+                    bad.items.push_back(v);
+                }
+            }
+        }
+        if (!bad.items.empty()) deliver_values(g, bad, false);
+        const std::uint32_t failed = codec::TUNNEL_E_INTERRUPTED;
+        for (const GroupLink::Pending& p : pending) {
+            if (p.type == msg::kAsyncWrite) {
+                codec::WriteComplete w;
+                w.transaction = p.transaction;
+                w.master_error = static_cast<std::uint32_t>(S_FALSE);
+                w.clients.assign(p.items.begin(), p.items.end());
+                w.errors.assign(p.items.size(), failed);
+                deliver_write(g, w);
+                continue;
+            }
+            codec::ItemValues c;
+            c.transaction = p.transaction;
+            c.master_quality = static_cast<std::uint32_t>(S_FALSE);
+            c.master_error = static_cast<std::uint32_t>(S_FALSE);
+            for (opc::OPCHANDLE h : p.items) {
+                codec::ItemValue v;
+                v.client = h;
+                v.quality = opc::OPC_QUALITY_COMM_FAILURE;
+                v.timestamp = stamp;
+                v.error = failed;
+                c.items.push_back(v);
+            }
+            deliver_values(g, c, p.type == msg::kAsyncRead);
+        }
+    }
+
     // OnDataChange or OnReadComplete with the client's handles. Items the
     // client has removed meanwhile are left out.
     static void deliver_values(GroupLink& g, const codec::ItemValues& m, bool read) {
@@ -199,6 +297,17 @@ private:
         std::vector<std::size_t> index;
         {
             std::lock_guard<std::mutex> lock(g.mutex);
+            if (read) {
+                g.complete(msg::kAsyncRead, m.transaction);
+            } else if (m.transaction != 0) {
+                g.complete(msg::kRefresh, m.transaction);
+            }
+            for (const codec::ItemValue& v : m.items) {
+                if (SUCCEEDED(static_cast<HRESULT>(v.error)) && v.quality != opc::OPC_QUALITY_COMM_FAILURE &&
+                    g.client_of.count(v.client) != 0) {
+                    g.last[v.client] = v;
+                }
+            }
             sink = g.sink;
             client_group = g.client_group;
             enabled = g.enabled;
@@ -247,6 +356,7 @@ private:
         std::vector<HRESULT> errors;
         {
             std::lock_guard<std::mutex> lock(g.mutex);
+            g.complete(msg::kAsyncWrite, m.transaction);
             sink = g.sink;
             client_group = g.client_group;
             for (std::size_t i = 0; i < m.clients.size(); ++i) {
@@ -473,6 +583,7 @@ public:
           point_(static_cast<opc::IOPCItemMgt*>(this), static_cast<IConnectionPointContainer*>(this),
                  link_) {
         link_->client_group = st.client_group;
+        link_->active = st.active != FALSE;
         core_->add_group(st.handle, link_);
     }
     ~FacadeGroup() { core_->remove_group(st_.handle); }
@@ -527,11 +638,19 @@ public:
             items_.erase(x);
             std::lock_guard<std::mutex> lock(link_->mutex);
             link_->client_of.erase(x);
+            link_->inactive.erase(x);
+            link_->last.erase(x);
         });
     }
     STDMETHODIMP SetActiveState(DWORD n, opc::OPCHANDLE* h, BOOL active, HRESULT** errors) override {
         return per_item(n, h, errors, msg::kSetActive, active != FALSE, [this, active](opc::OPCHANDLE x) {
             items_[x].active = active;
+            std::lock_guard<std::mutex> lock(link_->mutex);
+            if (active) {
+                link_->inactive.erase(x);
+            } else {
+                link_->inactive.insert(x);
+            }
         });
     }
     // Client handles stay in the facade: the remote server knows only the
@@ -614,7 +733,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (SUCCEEDED(hr)) {
             st_.rate = r.revised_rate;
-            if (active) st_.active = *active;
+            if (active) {
+                st_.active = *active;
+                std::lock_guard<std::mutex> ll(link_->mutex);
+                link_->active = *active != FALSE;
+            }
             if (bias) st_.time_bias = *bias;
             if (deadband) st_.deadband = *deadband;
             if (lcid) st_.lcid = *lcid;
@@ -730,7 +853,8 @@ public:
         if (!map_handles(n, h, &m.handles, &known, &local)) return E_FAIL;
         m.server_group = st_.remote_group;
         m.transaction = transid;
-        return start_async(msg::kAsyncRead, codec::encode(m), transid, n, known, local, cancel, errors);
+        return start_async(msg::kAsyncRead, codec::encode(m), transid, n, h, known, local, cancel,
+                           errors);
     }
     STDMETHODIMP Write(DWORD n, opc::OPCHANDLE* h, VARIANT* v, DWORD transid, DWORD* cancel,
                        HRESULT** errors) override {
@@ -757,7 +881,7 @@ public:
         }
         m.server_group = st_.remote_group;
         m.transaction = transid;
-        return start_async(msg::kAsyncWrite, codec::encode(m), transid, n, sendable, local, cancel,
+        return start_async(msg::kAsyncWrite, codec::encode(m), transid, n, h, sendable, local, cancel,
                            errors);
     }
     STDMETHODIMP Refresh2(opc::OPCDATASOURCE source, DWORD transid, DWORD* cancel) override {
@@ -775,11 +899,24 @@ public:
             if (!st_.active || !any_active) return E_FAIL;
         }
         codec::Refresh m;
-        m.server_group = st_.remote_group;
+        GroupLink::Pending p;
+        p.type = msg::kRefresh;
+        p.transaction = transid;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            m.server_group = st_.remote_group;
+            for (const auto& kv : items_) {
+                if (kv.second.active) p.items.push_back(kv.first);
+            }
+        }
         m.transaction = transid;
         m.source = static_cast<std::uint8_t>(source);
+        add_pending(p);
         const HRESULT hr = send_message(msg::kRefresh, codec::encode(m));
-        if (FAILED(hr)) return hr;
+        if (FAILED(hr)) {
+            remove_pending(msg::kRefresh, transid);
+            return hr;
+        }
         *cancel = new_cancel_id(transid);
         return S_OK;
     }
@@ -838,6 +975,21 @@ private:
         return link_->sink != nullptr;
     }
 
+    void add_pending(const GroupLink::Pending& p) {
+        std::lock_guard<std::mutex> lock(link_->mutex);
+        link_->pending.push_back(p);
+    }
+    // The last one recorded of that call (the one just added).
+    void remove_pending(std::uint16_t type, DWORD transid) {
+        std::lock_guard<std::mutex> lock(link_->mutex);
+        for (auto it = link_->pending.rbegin(); it != link_->pending.rend(); ++it) {
+            if (it->type == type && it->transaction == transid) {
+                link_->pending.erase(std::next(it).base());
+                return;
+            }
+        }
+    }
+
     DWORD new_cancel_id(DWORD transid) {
         std::lock_guard<std::mutex> lock(mutex_);
         const DWORD id = next_cancel_++;
@@ -859,8 +1011,8 @@ private:
     // Sends an asynchronous call for the known items; the local per-item
     // errors (unknown handles) are returned now, the rest by the completion.
     HRESULT start_async(std::uint16_t type, const std::string& body, DWORD transid, DWORD n,
-                        const std::vector<DWORD>& known, const std::vector<HRESULT>& local,
-                        DWORD* cancel, HRESULT** errors) {
+                        const opc::OPCHANDLE* h, const std::vector<DWORD>& known,
+                        const std::vector<HRESULT>& local, DWORD* cancel, HRESULT** errors) {
         *errors = co_alloc<HRESULT>(n);
         if (*errors == nullptr) return E_OUTOFMEMORY;
         bool all_ok = true;
@@ -869,8 +1021,15 @@ private:
             if (FAILED(local[i])) all_ok = false;
         }
         if (known.empty()) return S_FALSE;  // nothing to send; no completion follows
+        // Recorded before sending, so that the completion always finds it.
+        GroupLink::Pending p;
+        p.type = type;
+        p.transaction = transid;
+        for (DWORD i : known) p.items.push_back(h[i]);
+        add_pending(p);
         const HRESULT hr = send_message(type, body);
         if (FAILED(hr)) {
+            remove_pending(type, transid);
             CoTaskMemFree(*errors);
             *errors = nullptr;
             return hr;
@@ -1026,6 +1185,7 @@ private:
                 {
                     std::lock_guard<std::mutex> ll(link_->mutex);
                     link_->client_of[handles[i]] = defs[i].hClient;
+                    if (defs[i].bActive == FALSE) link_->inactive.insert(handles[i]);
                 }
                 out.hServer = handles[i];
             }
@@ -1152,6 +1312,8 @@ public:
             hr = codec::decode(body, &ack, &e) ? static_cast<HRESULT>(ack.result)
                                                : static_cast<HRESULT>(codec::TUNNEL_E_PROTOCOL);
             interfaces_ = ack.interfaces;
+            std::lock_guard<std::mutex> lock(status_mutex_);
+            last_status_ = ack.status;
         }
         if (FAILED(hr)) {
             // The remote side ends a failed session itself; CLOSE_SESSION
@@ -1286,14 +1448,33 @@ public:
         *out = nullptr;
         std::shared_ptr<link::Mux> mux = facade_->mux();
         if (!core_ || !mux) return E_FAIL;
-        std::string body;
-        HRESULT hr = call(*mux, core_->channel(), msg::kGetStatus, std::string(),
-                          facade_->call_timeout_ms(), &body);
-        if (FAILED(hr)) return hr;
         codec::StatusResult st;
-        codec::CodecError e;
-        if (!codec::decode(body, &st, &e)) return static_cast<HRESULT>(codec::TUNNEL_E_PROTOCOL);
-        if (FAILED(static_cast<HRESULT>(st.result))) return static_cast<HRESULT>(st.result);
+        if (!facade_->link_up()) {
+            // During a link break (Part 2, 5.4; ADR-0022): suspended, with
+            // the last status received, the local time and the client's
+            // own group count.
+            {
+                std::lock_guard<std::mutex> lock(status_mutex_);
+                st.status = last_status_;
+            }
+            FILETIME now;
+            GetSystemTimeAsFileTime(&now);
+            st.status.current_time =
+                (static_cast<std::uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+            st.status.state = opc::OPC_STATUS_SUSPENDED;
+            std::lock_guard<std::mutex> lock(groups_mutex_);
+            st.status.group_count = static_cast<std::uint32_t>(groups_.size());
+        } else {
+            std::string body;
+            HRESULT hr = call(*mux, core_->channel(), msg::kGetStatus, std::string(),
+                              facade_->call_timeout_ms(), &body);
+            if (FAILED(hr)) return hr;
+            codec::CodecError e;
+            if (!codec::decode(body, &st, &e)) return static_cast<HRESULT>(codec::TUNNEL_E_PROTOCOL);
+            if (FAILED(static_cast<HRESULT>(st.result))) return static_cast<HRESULT>(st.result);
+            std::lock_guard<std::mutex> lock(status_mutex_);
+            last_status_ = st.status;
+        }
         opc::OPCSERVERSTATUS* s =
             static_cast<opc::OPCSERVERSTATUS*>(CoTaskMemAlloc(sizeof(opc::OPCSERVERSTATUS)));
         if (s == nullptr) return E_OUTOFMEMORY;
@@ -1557,6 +1738,8 @@ private:
     LCID lcid_ = LOCALE_SYSTEM_DEFAULT;
     std::shared_ptr<SessionCore> core_;
     std::uint32_t interfaces_ = 0;  // the real server's optional interfaces (OPEN_ACK)
+    std::mutex status_mutex_;
+    codec::ServerStatus last_status_;  // the last one received, for a link break
     ShutdownPoint point_;
 };
 
@@ -1711,9 +1894,19 @@ void Facade::on_message(std::uint32_t channel, std::uint16_t type, const std::st
 }
 
 void Facade::on_link(bool up) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    up_ = up;
-    // Link loss and the rebuilding of sessions are WP-2.8 (REL-002, TUN-006).
+    std::vector<std::shared_ptr<SessionCore>> cores;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const bool was = up_;
+        up_ = up;
+        if (up || !was) return;
+        for (const auto& kv : sessions_) {
+            if (auto c = kv.second.lock()) cores.push_back(c);
+        }
+    }
+    // Each session's callback thread reports it (REL-002); nothing here
+    // blocks the link's thread.
+    for (const auto& c : cores) c->link_lost();
 }
 
 }  // namespace facade
