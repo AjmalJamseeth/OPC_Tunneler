@@ -2546,18 +2546,24 @@ std::vector<std::string> script_mixed(opc::IOPCServer* server, std::uint32_t see
 // Runs the script directly and through the tunnel; the number of differing
 // lines, with the first ones printed.
 std::size_t equality_run(Bench& bench, std::uint32_t seed, int ops, std::size_t* lines) {
+    // A server object that cannot be created leaves its list empty, which
+    // counts as a difference below.
     ComPtr<opc::IOPCServer> direct;
-    CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER, opc::IID_IOPCServer,
-                     reinterpret_cast<void**>(direct.GetAddressOf()));
     std::vector<std::string> a;
-    if (direct) a = script_mixed(direct.Get(), seed, ops);
+    if (SUCCEEDED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER, opc::IID_IOPCServer,
+                                   reinterpret_cast<void**>(direct.GetAddressOf()))) &&
+        direct) {
+        a = script_mixed(direct.Get(), seed, ops);
+    }
     direct.Reset();
     ComPtr<IClassFactory> factory;
-    bench.facade->create_factory(L"Plant.Sim", &factory);
     ComPtr<opc::IOPCServer> tunnel;
-    if (factory) factory->CreateInstance(nullptr, opc::IID_IOPCServer, reinterpret_cast<void**>(tunnel.GetAddressOf()));
     std::vector<std::string> b;
-    if (tunnel) b = script_mixed(tunnel.Get(), seed, ops);
+    if (SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)) && factory &&
+        SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer, reinterpret_cast<void**>(tunnel.GetAddressOf()))) &&
+        tunnel) {
+        b = script_mixed(tunnel.Get(), seed, ops);
+    }
     tunnel.Reset();
     std::size_t diffs = 0;
     for (std::size_t i = 0; i < a.size() || i < b.size(); ++i) {
