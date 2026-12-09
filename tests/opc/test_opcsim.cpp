@@ -547,3 +547,177 @@ TEST_CASE("opc.sim_hang_on_command") {
     a->RemoveGroup(ga.handle, FALSE);
     b->RemoveGroup(gb.handle, FALSE);
 }
+
+namespace {
+
+// Every attribute of an item enumerator from its current position, freed.
+std::vector<std::pair<std::wstring, opc::OPCHANDLE>> drain(opc::IEnumOPCItemAttributes* e,
+                                                          std::vector<opc::OPCHANDLE>* servers,
+                                                          std::vector<VARTYPE>* canonical) {
+    std::vector<std::pair<std::wstring, opc::OPCHANDLE>> out;
+    for (;;) {
+        opc::OPCITEMATTRIBUTES* a = nullptr;
+        ULONG got = 0;
+        const HRESULT hr = e->Next(1, &a, &got);
+        for (ULONG i = 0; i < got; ++i) {
+            out.push_back(std::make_pair(std::wstring(a[i].szItemID), a[i].hClient));
+            if (servers) servers->push_back(a[i].hServer);
+            if (canonical) canonical->push_back(a[i].vtCanonicalDataType);
+            CoTaskMemFree(a[i].szItemID);
+            CoTaskMemFree(a[i].szAccessPath);
+            CoTaskMemFree(a[i].pBlob);
+            VariantClear(&a[i].vEUInfo);
+        }
+        CoTaskMemFree(a);
+        if (hr != S_OK || got == 0) break;
+    }
+    return out;
+}
+
+std::vector<std::wstring> names_of(IEnumString* e) {
+    std::vector<std::wstring> out;
+    LPOLESTR s = nullptr;
+    ULONG got = 0;
+    while (e->Next(1, &s, &got) == S_OK && got == 1) {
+        out.push_back(s);
+        CoTaskMemFree(s);
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("opc.sim_enumerators_clone_setname") {
+    // The test simulation server's group enumerator (DA 2.05a 4.4.4.6), item
+    // enumerator (4.5.2.7, 4.5.8, 6.7.4), SetName (4.5.3.3) and CloneGroup
+    // (4.5.3.4); expected results in tests/citations/da-2.05a.md.
+    ComScope com;
+    SimRegistration reg;
+    CHECK(reg.ok);
+    ComPtr<opc::IOPCServer> s = connect_sim();
+    CHECK(s);
+    if (!s) return;
+    Group g;
+    CHECK(add_group(s.Get(), L"g1", 1000, {L"Static.Int4", L"Writable.Int4"}, &g));
+    if (!g.items) return;
+
+    // Group enumerator: private groups by name and as objects.
+    ComPtr<IEnumString> names;
+    CHECK(s->CreateGroupEnumerator(opc::OPC_ENUM_PRIVATE, IID_IEnumString,
+                                   reinterpret_cast<LPUNKNOWN*>(names.GetAddressOf())) == S_OK);
+    std::vector<std::wstring> n = names ? names_of(names.Get()) : std::vector<std::wstring>();
+    CHECK(n.size() == 1 && n[0] == L"g1");
+    ComPtr<IEnumUnknown> objects;
+    CHECK(s->CreateGroupEnumerator(opc::OPC_ENUM_ALL, IID_IEnumUnknown,
+                                   reinterpret_cast<LPUNKNOWN*>(objects.GetAddressOf())) == S_OK);
+    IUnknown* first = nullptr;
+    ULONG got = 0;
+    CHECK(objects && objects->Next(1, &first, &got) == S_OK && got == 1);
+    if (first != nullptr) {
+        ComPtr<opc::IOPCItemMgt> im;
+        CHECK(SUCCEEDED(first->QueryInterface(opc::IID_IOPCItemMgt, reinterpret_cast<void**>(im.GetAddressOf()))));
+        first->Release();
+    }
+    // Public groups: nothing to enumerate, an empty enumerator all the same.
+    ComPtr<IEnumString> pub;
+    CHECK(s->CreateGroupEnumerator(opc::OPC_ENUM_PUBLIC, IID_IEnumString,
+                                   reinterpret_cast<LPUNKNOWN*>(pub.GetAddressOf())) == S_FALSE);
+    CHECK(pub && names_of(pub.Get()).empty());
+    ComPtr<IUnknown> bad;
+    CHECK(s->CreateGroupEnumerator(opc::OPC_ENUM_ALL, opc::IID_IOPCServer, bad.GetAddressOf()) == E_NOINTERFACE);
+
+    // Item enumerator.
+    ComPtr<IUnknown> eu;
+    CHECK(g.items->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, eu.GetAddressOf()) == S_OK);
+    ComPtr<opc::IEnumOPCItemAttributes> e;
+    CHECK(eu && SUCCEEDED(eu.As(&e)));
+    if (!e) return;
+    std::vector<opc::OPCHANDLE> servers;
+    std::vector<VARTYPE> canonical;
+    auto items = drain(e.Get(), &servers, &canonical);
+    CHECK(items.size() == 2);
+    if (items.size() == 2) {
+        CHECK(items[0].first == L"Static.Int4" && items[0].second == 1);
+        CHECK(items[1].first == L"Writable.Int4" && items[1].second == 2);
+        CHECK(servers[0] == g.server_handles[0] && servers[1] == g.server_handles[1]);
+        CHECK(canonical[0] == VT_I4);
+    }
+    CHECK(e->Reset() == S_OK);
+    CHECK(e->Skip(1) == S_OK);
+    ComPtr<opc::IEnumOPCItemAttributes> copy;
+    CHECK(e->Clone(&copy) == S_OK);
+    CHECK(copy && drain(copy.Get(), nullptr, nullptr).size() == 1);  // the clone keeps the position
+    CHECK(drain(e.Get(), nullptr, nullptr).size() == 1);
+    ComPtr<IUnknown> none;
+    CHECK(g.items->CreateEnumerator(opc::IID_IOPCItemMgt, none.GetAddressOf()) == E_INVALIDARG);
+    Group empty;
+    CHECK(add_group(s.Get(), L"empty", 1000, {}, &empty) || empty.items);
+    if (empty.items) {
+        ComPtr<IUnknown> ee;
+        CHECK(empty.items->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, ee.GetAddressOf()) == S_FALSE);
+        CHECK(!ee);
+    }
+
+    // SetName.
+    ComPtr<opc::IOPCGroupStateMgt> st;
+    CHECK(SUCCEEDED(g.items.As(&st)));
+    if (!st) return;
+    CHECK(st->SetName(L"empty") == opc::OPC_E_DUPLICATENAME);
+    CHECK(st->SetName(L"renamed") == S_OK);
+    // Every [out] pointer given: across processes COM refuses null ones.
+    DWORD r0 = 0;
+    BOOL a0 = FALSE;
+    LPWSTR nm = nullptr;
+    LONG b0 = 0;
+    FLOAT d0 = 0.0f;
+    DWORD l0 = 0;
+    opc::OPCHANDLE c0 = 0;
+    opc::OPCHANDLE s0 = 0;
+    CHECK(st->GetState(&r0, &a0, &nm, &b0, &d0, &l0, &c0, &s0) == S_OK);
+    CHECK(nm != nullptr && std::wstring(nm) == L"renamed");
+    CoTaskMemFree(nm);
+
+    // CloneGroup.
+    CHECK(st->CloneGroup(L"empty", opc::IID_IOPCItemMgt, bad.ReleaseAndGetAddressOf()) == opc::OPC_E_DUPLICATENAME);
+    ComPtr<opc::IOPCItemMgt> clone;
+    CHECK(st->CloneGroup(L"copy", opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(clone.GetAddressOf())) == S_OK);
+    if (!clone) return;
+    ComPtr<opc::IOPCGroupStateMgt> cst;
+    CHECK(SUCCEEDED(clone.As(&cst)));
+    DWORD rate = 0;
+    BOOL active = TRUE;
+    opc::OPCHANDLE client = 0;
+    opc::OPCHANDLE server = 0;
+    LPWSTR cname = nullptr;
+    CHECK(cst && cst->GetState(&rate, &active, &cname, &b0, &d0, &l0, &client, &server) == S_OK);
+    CHECK(cname != nullptr && std::wstring(cname) == L"copy");
+    CoTaskMemFree(cname);
+    CHECK(rate == 1000 && active == FALSE && client == 50 && server != g.handle);
+    ComPtr<IUnknown> ceu;
+    CHECK(clone->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, ceu.GetAddressOf()) == S_OK);
+    ComPtr<opc::IEnumOPCItemAttributes> ce;
+    if (ceu) ceu.As(&ce);
+    CHECK(ce && drain(ce.Get(), nullptr, nullptr) == items);  // same item IDs and client handles
+    ComPtr<opc::IOPCItemMgt> clone2;
+    CHECK(st->CloneGroup(L"", opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(clone2.GetAddressOf())) == S_OK);
+    // Independent: removing an item from the clone leaves the original alone.
+    opc::OPCHANDLE h0 = 0;
+    {
+        std::vector<opc::OPCHANDLE> cs;
+        ComPtr<IUnknown> x;
+        clone->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, x.GetAddressOf());
+        ComPtr<opc::IEnumOPCItemAttributes> xe;
+        if (x) x.As(&xe);
+        if (xe) drain(xe.Get(), &cs, nullptr);
+        if (!cs.empty()) h0 = cs[0];
+    }
+    HRESULT* re = nullptr;
+    CHECK(clone->RemoveItems(1, &h0, &re) == S_OK);
+    CoTaskMemFree(re);
+    ComPtr<IUnknown> oeu;
+    CHECK(g.items->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, oeu.GetAddressOf()) == S_OK);
+    ComPtr<opc::IEnumOPCItemAttributes> oe;
+    if (oeu) oeu.As(&oe);
+    CHECK(oe && drain(oe.Get(), nullptr, nullptr).size() == 2);
+    std::printf("    group and item enumerators, SetName and CloneGroup as cited\n");
+}

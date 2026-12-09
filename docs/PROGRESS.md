@@ -6,7 +6,7 @@
 
 - **Now:** WP-2.12, conformance and equality, branch `wp/2.12-conformance`.
   - [x] 1. Brief, ADR-0023 (public groups: interfaces absent, provisional), progress
-  - [ ] 2. Test simulation server: group enumerator, item enumerator, CloneGroup; citations; tests
+  - [x] 2. Test simulation server: group enumerator, item enumerator, CloneGroup, SetName; citations; tests pass in all three builds
   - [ ] 3. Facade: enumerators, ITEM_ATTRIBUTES, CloneGroup, connection point enumerators; TC-313; equality tests
   - [ ] 4. TC-315 equality run (short in the suite, one hour manual)
   - [ ] 5. Full run; merge
