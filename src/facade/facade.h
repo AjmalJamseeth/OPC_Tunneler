@@ -44,6 +44,11 @@ public:
     // exposure name sent in OPEN).
     HRESULT create_factory(const std::wstring& remote_server, IClassFactory** out);
 
+    // The DA servers installed on the paired node (LIST_SERVERS, TUN-005).
+    // Waits for the answer, at most the call time-out.
+    HRESULT list_remote_servers(std::vector<std::wstring>* prog_ids,
+                                std::vector<bool>* exposed) const;
+
     bool link_up() const;
     std::uint32_t call_timeout_ms() const { return call_timeout_ms_; }
     std::size_t session_count() const;

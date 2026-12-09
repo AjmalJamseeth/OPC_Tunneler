@@ -1650,6 +1650,24 @@ HRESULT Facade::create_factory(const std::wstring& remote_server, IClassFactory*
     return S_OK;
 }
 
+HRESULT Facade::list_remote_servers(std::vector<std::wstring>* prog_ids,
+                                    std::vector<bool>* exposed) const {
+    std::shared_ptr<link::Mux> m = mux();
+    if (!m || !link_up()) return static_cast<HRESULT>(codec::TUNNEL_E_LINK_DOWN);
+    std::string body;
+    const HRESULT hr = call(*m, m->open_channel(), msg::kListServers, std::string(),
+                            call_timeout_ms_, &body);
+    if (FAILED(hr)) return hr;
+    codec::ServerList list;
+    codec::CodecError e;
+    if (!codec::decode(body, &list, &e)) return static_cast<HRESULT>(codec::TUNNEL_E_PROTOCOL);
+    for (const codec::ServerEntry& s : list.servers) {
+        prog_ids->push_back(s.prog_id);
+        exposed->push_back(s.exposed);
+    }
+    return static_cast<HRESULT>(list.result);
+}
+
 bool Facade::link_up() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return up_ && mux_ != nullptr;

@@ -5,10 +5,12 @@
 //   spancom service   [--data <folder>]       entered by the Service Control Manager
 //   spancom install   [--data <folder>] [--account <name> [--password <pw>]] [--name <service>]
 //   spancom uninstall [--name <service>]
+//   spancom servers                          the OPC DA servers installed here
 //
 // install and uninstall need administrator rights. The full command line
 // (WP-4.1) adds the commands of the tools.
 #include <windows.h>
+#include <objbase.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +20,7 @@
 
 #include "core/text.h"
 #include "core/version.h"
+#include "discovery/discovery.h"
 #include "security/crypto.h"
 #include "service/host.h"
 #include "service/service_control.h"
@@ -70,7 +73,8 @@ int usage() {
         "  spancom service   [--data <folder>]   (started by Windows)\n"
         "  spancom install   [--data <folder>] [--account <name> [--password <pw>]] "
         "[--name <service>]\n"
-        "  spancom uninstall [--name <service>]\n");
+        "  spancom uninstall [--name <service>]\n"
+        "  spancom servers\n");
     return 2;
 }
 
@@ -160,6 +164,38 @@ int wmain(int argc, wchar_t** argv) {
         const spancom::Error e = svc::install_service(a.name, a.data, a.account, a.password);
         std::printf("%s\n", e.ok() ? "installed" : e.to_string().c_str());
         return e.ok() ? 0 : 1;
+    }
+    if (a.command == L"servers") {
+        // TUN-005: the installed DA servers, as the component categories list
+        // them (DA 2.05a 5.1). No server is started.
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(com)) {
+            std::printf("COM cannot be started (0x%08lX)\n", static_cast<unsigned long>(com));
+            return 1;
+        }
+        spancom::Result<std::vector<spancom::discovery::ServerInfo>> found =
+            spancom::discovery::list_da_servers();
+        if (!found.ok()) {
+            std::printf("%s\n", found.error().to_string().c_str());
+            CoUninitialize();
+            return 1;
+        }
+        for (const spancom::discovery::ServerInfo& s : found.value()) {
+            const bool v1 = (s.versions & spancom::discovery::kDa10) != 0;
+            const bool v2 = (s.versions & spancom::discovery::kDa20) != 0;
+            const std::uint32_t views = s.versions & (spancom::discovery::kView32 |
+                                                      spancom::discovery::kView64 |
+                                                      spancom::discovery::kViewUser);
+            const char* view = views == spancom::discovery::kViewUser ? "user"
+                               : views == spancom::discovery::kView32 ? "32-bit"
+                               : views == spancom::discovery::kView64 ? "64-bit"
+                                                                      : "several";
+            std::printf("%-50ls DA %s%s%-3s %-7s %ls\n", s.prog_id.c_str(), v1 ? "1.0" : "",
+                        v1 && v2 ? "," : "", v2 ? "2.0" : "", view, s.description.c_str());
+        }
+        std::printf("%u server(s)\n", static_cast<unsigned>(found.value().size()));
+        CoUninitialize();
+        return 0;
     }
     if (a.command == L"uninstall") {
         const spancom::Error e = svc::uninstall_service(a.name);

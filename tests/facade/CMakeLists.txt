@@ -4,7 +4,7 @@ set(_sources test_registration.cpp test_facade.cpp)
 add_executable(spancom_facade_tests ../link/link_main.cpp ${_sources})
 target_include_directories(spancom_facade_tests PRIVATE ../unit)
 target_link_libraries(spancom_facade_tests PRIVATE
-  spancom_facade spancom_connector spancom_build_flags dbghelp ole32 oleaut32 advapi32)
+  spancom_facade spancom_connector spancom_discovery spancom_build_flags dbghelp ole32 oleaut32 advapi32)
 target_compile_definitions(spancom_facade_tests PRIVATE
   SPANCOM_OPCSIM_PATH=L"$<TARGET_FILE:spancom_opcsim>")
 add_dependencies(spancom_facade_tests spancom_opcsim)
