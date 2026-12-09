@@ -4,7 +4,7 @@
 
 **9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5, WP-2.7 and WP-2.9 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
-- **Next:** WP-2.10, the 32-bit helper for in-process servers (modern build). Then WP-2.8 (link-loss behaviour, session replay) and WP-2.12 (conformance and equality run), then the WP-2.13 review (Part 3, 5.4).
+- **Next:** WP-2.8, link-loss behaviour and session replay (TC-401 to TC-406). Then WP-2.12 (conformance and equality run) and the WP-2.13 review; WP-2.10 (32-bit helper) comes after the review, with Phase 3 (Part 3, 5.4).
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.9; the allow-list fix.
 - **Last full run (`build.cmd full`, WP-2.9 merge):** `100% tests passed, 0 tests failed out of 259` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
