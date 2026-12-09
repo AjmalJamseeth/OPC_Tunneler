@@ -1,0 +1,9 @@
+# M-07 DA connector (WP-2.1): the COM client of the real OPC servers.
+add_library(spancom_connector STATIC
+  connector.cpp
+  connector.h
+)
+target_include_directories(spancom_connector PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(spancom_connector
+  PUBLIC spancom_link spancom_codec spancom_opc
+  PRIVATE spancom_build_flags ole32 oleaut32)

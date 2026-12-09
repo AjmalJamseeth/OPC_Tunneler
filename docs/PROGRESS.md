@@ -2,17 +2,15 @@
 
 ## Current position
 
-**8 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11 (service host) merged. The continuous run has stopped: the rest of Phase 2 needs the OPC DA specifications and a simulation server.**
+**9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11 and WP-2.1 merged.**
 
+- **Next:** WP-2.2, the facade skeleton (M-06). Brief to be written: `docs/wp/WP-2.2.md`. Branch: `wp/2.2-facade-skeleton`.
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9.
-  - WP-2.11: the service host. Start-up order, console and service modes, install with recovery actions, watchdog, crash dumps, status file.
-- **Last full run (`build.cmd full`, WP-2.11 merge):** `100% tests passed, 0 tests failed out of 225` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
-- **Blocked, and why:** every other Phase 2 package works with OPC DA interfaces.
-  - The interface definitions and the expected test results must come from the specifications, not from memory (CLAUDE.md).
-  - WP-2.1 also needs a simulation server to test against.
-- **Exact next action for you:** put the OPC DA 2.05a and 3.0 specifications in `D:\Dev\OPC_specs` and install a simulation server (Owner actions open). Then say "continue".
-- **Next for the build agent:** WP-2.1, the DA connector (branch `wp/2.1-da-connector`), then WP-2.2, WP-2.3 and WP-2.4, in the sequence of Part 3, 5.4.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11;
+  - the allow-list fix (owner decision);
+  - WP-2.1: OPC DA definitions, test simulation server, session messages, connector; acceptance over a real link.
+- **Last full run (`build.cmd full`, WP-2.1 merge):** `100% tests passed, 0 tests failed out of 244` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+- **Sources:** DA 2.05a in `D:\Dev\OPC_Specs`; DA 3.0 still missing (needed for WP-2.6).
 - **Weekend runs for you:** the service-mode run (WP-2.11), the legacy lab run, and the 24-hour fuzz run.
 
 ## Gate status
@@ -39,10 +37,10 @@
   - **DA 2.05a: in place** — `D:\Dev\OPC_Specs\OPC-DA specifications 2.05A.pdf`, the OPC Data Access Custom Interface Specification 2.05A of 28 June 2002, 194 pages (encrypted against copying; opens without a password). It holds the interfaces of server, group and item, the sync / async I/O 1 and 2 and the data callback, browsing (IOPCBrowseServerAddressSpace), item properties with Appendix D, the error codes, the data conversion rules (4.2.13) and the IDL (from page 180). **Enough for WP-2.1 and the DA 2.05a parts of the following packages.**
   - Not in it: IOPCServerList (OPC Common definitions: finding servers on a computer; OPCEnum is installed with the Core Components) and everything of DA 3.0 (IOPCBrowse, IOPCItemIO, IOPCSyncIO2 / IOPCAsyncIO3, deadband and sampling management). **DA 3.0: the owner is trying to obtain the 3.0 specification**; the DA 3.0 parts wait for it.
   - **Simulation server:** none of the common free simulators is registered on this laptop. DA servers found: Industrial Gateway OPC Server 7.615 (DA 2 + 3; has a Simulator driver), National Instruments Variable Engine OPC Server (DA 2 + 3), and gateways to real devices (PCM600 SPA / LON / IEC 61850 instances, RSLinx) — **never use the gateways to real devices as test partners.** Recommendation: a Simulator channel in the Industrial Gateway Server (owner configures it), or a free simulator installed by the owner.
-- **OPC DA specifications and a simulation server (needed before the OPC parts of Phase 2; about 20 minutes).**
-  1. Put the OPC Foundation specifications for Data Access 2.05a and 3.0 (PDF files, as you have them from the OPC Foundation) in `D:\Dev\OPC_specs`. That folder is **outside** the repository on purpose: the documents are copyrighted and must not be committed or published.
-  2. Install one OPC DA simulation server on the build laptop: any free one you know and trust, preferably one that supports both DA 2.05a and DA 3.0. Write its name here, or tell the next session.
-  The OPC Core Components are already installed on the laptop (checked 8 December 2026).
+- **Third-party test server (not urgent; 2 minutes).** "National Instruments.OPCDemo" is registered on the laptop and looks like a demonstration server. Reply "OPCDemo is safe to test against" (or name another simulator) and the WP-2.1 acceptance is repeated with it. Under your rule, no device gateway is ever used.
+- **OPC DA 3.0 specification and third-party simulation servers (not urgent).**
+  - Put the DA 3.0 specification next to the 2.05a one in `D:\Dev\OPC_Specs` (needed for WP-2.6).
+  - Install one or two third-party OPC DA simulation servers when convenient. WP-2.1 uses its own test server for now; the acceptance is repeated with third-party servers once they are installed.
 - **Service-mode run, WP-2.11 (weekend; about 5 minutes; needs administrator rights).**
   1. Run `build.cmd` and check that it ends with `ALL STEPS PASSED`.
   2. Open a command prompt with "Run as administrator", go to `D:\Dev\OPC_Tunneler`, and run `tests\service\run-as-service.cmd`.
@@ -80,6 +78,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 2.1 | Done (third-party servers open) | 9 Dec 2026 | DA connector: OPC DA 2.05a definitions transcribed and checked against the Core Components registration (ADR-0020); own test simulation server (per-user, hang on command); session messages with limits and a fuzz target (found and fixed a null-string ambiguity); connector with one COM thread per session. Acceptance over a real link passes. Full run 244/244 in all three builds |
 | 2.11 | Done (service-mode run open) | 8 Dec 2026 | Service host, under ADR-0018 ahead of sequence: start-up order, identity created at first start, links from the configuration, status file, console mode, service mode, install with recovery actions (restart 5 s / 30 s / 60 s), watchdog, crash dumps (at most 5, protected folder). 7 tests; the service-mode run needs administrator rights (owner). Full run 225/225 in all three builds |
 | 1.9 | Done | 8 Dec 2026 | Independent review by a fresh-context reviewer: 0 critical, 7 major, 7 minor, 2 notes. All closed: 14 fixed with new tests (link liveness, bounded close, ordered link state, stop() from a handler, queue-full handling, value memory budget, handshake table, listener refill, idempotent enrolment, channel checks, authentication back-off, audit hooks, robustness items); notes recorded; ADR-0015 to ADR-0017 provisional. Full run 216/216 in all three builds |
 | 1.8 | Done (24-hour run open) | 8 Dec 2026 | Fuzzer with 7 targets, shown to find a planted bug; found and fixed a JSON-writer defect; scripted peer confirms every protocol check on the wire; link-level fuzz over TLS. Short runs pass in all builds. The 24-hour TC-114 run is an owner action. Full run 197/197 in all three builds |

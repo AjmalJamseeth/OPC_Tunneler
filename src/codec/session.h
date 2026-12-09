@@ -1,0 +1,271 @@
+// AJTP session messages (WP-2.1; Part 2, 5.5; ADR-0012 continued): the OPC
+// DA calls carried between the facade (M-06) and the connector (M-07).
+//
+// Every client session has its own channel. Requests (OPEN, GET_STATUS, the
+// group and item requests, READ, WRITE) get exactly one response; the
+// request identifier in front of each is added and removed by the channel
+// layer (link/mux.h), so it is not part of these bodies. ASYNC_READ,
+// ASYNC_WRITE, REFRESH and CANCEL are messages: their results arrive as
+// READ_COMPLETE, WRITE_COMPLETE, DATA_CHANGE and CANCEL_COMPLETE.
+//
+// Handles: groups and items are named by the real server's handles
+// (server_group, server handles), and the real server reports with the
+// client handles the facade chose (client_group, client handles), which the
+// connector passes to it unchanged. So the connector keeps no handle maps.
+//
+// Results are HRESULTs as the real server returned them (u32), or a tunnel
+// error code (codec/tunnel_errors.h). Times are FILETIME values (u64).
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "codec/value.h"
+#include "codec/wire.h"
+
+namespace spancom {
+namespace codec {
+
+// Field limits of the session messages.
+const std::size_t kMaxExposureBytes = 256;     // UTF-16 code units, as text
+const std::size_t kMaxItemIdChars = 4096;
+const std::size_t kMaxBlobBytes = 64 * 1024;
+const std::size_t kMaxGroupNameChars = 256;
+
+struct ServerStatus {
+    std::uint64_t start_time = 0;
+    std::uint64_t current_time = 0;
+    std::uint64_t last_update_time = 0;
+    std::uint32_t state = 0;  // OPCSERVERSTATE
+    std::uint32_t group_count = 0;
+    std::uint32_t band_width = 0;
+    std::uint16_t major = 0;
+    std::uint16_t minor = 0;
+    std::uint16_t build = 0;
+    std::wstring vendor_info;
+};
+
+// OPEN (request): the exposure to open, the client's name and locale.
+struct Open {
+    std::wstring exposure;
+    std::wstring client_name;
+    std::uint32_t lcid = 0;
+};
+// OPEN_ACK (response): the result, and the real server's status on success.
+struct OpenAck {
+    std::uint32_t result = 0;
+    ServerStatus status;
+};
+// CLOSE_SESSION (message): the facade ends the session; the connector
+// releases the real server's objects.
+struct CloseSession {
+    std::uint32_t reason = 0;
+};
+// GET_STATUS (request, empty body) and STATUS (response).
+struct StatusResult {
+    std::uint32_t result = 0;
+    ServerStatus status;
+};
+// SHUTDOWN_NOTICE (message, connector to facade): the real server sent
+// IOPCShutdown, or went away.
+struct ShutdownNotice {
+    std::wstring reason;
+};
+
+// ADD_GROUP (request).
+struct AddGroup {
+    std::wstring name;
+    bool active = true;
+    std::uint32_t update_rate = 0;
+    std::uint32_t client_group = 0;
+    bool has_time_bias = false;
+    std::int32_t time_bias = 0;
+    bool has_deadband = false;
+    float deadband = 0.0f;
+    std::uint32_t lcid = 0;
+};
+// ADD_GROUP_RESULT (response).
+struct AddGroupResult {
+    std::uint32_t result = 0;
+    std::uint32_t server_group = 0;
+    std::uint32_t revised_rate = 0;
+};
+// SET_GROUP_STATE (request): only the fields marked present change.
+struct SetGroupState {
+    std::uint32_t server_group = 0;
+    bool has_update_rate = false;
+    std::uint32_t update_rate = 0;
+    bool has_active = false;
+    bool active = false;
+    bool has_time_bias = false;
+    std::int32_t time_bias = 0;
+    bool has_deadband = false;
+    float deadband = 0.0f;
+    bool has_lcid = false;
+    std::uint32_t lcid = 0;
+    bool has_client_group = false;
+    std::uint32_t client_group = 0;
+};
+// SET_GROUP_STATE_RESULT (response).
+struct SetGroupStateResult {
+    std::uint32_t result = 0;
+    std::uint32_t revised_rate = 0;
+};
+// REMOVE_GROUP (request); REMOVE_GROUP_RESULT is a ResultOnly.
+struct RemoveGroup {
+    std::uint32_t server_group = 0;
+    bool force = false;
+};
+struct ResultOnly {
+    std::uint32_t result = 0;
+};
+
+struct ItemDef {
+    std::wstring access_path;
+    std::wstring item_id;
+    bool active = true;
+    std::uint32_t client = 0;
+    std::uint16_t requested_type = 0;  // VARTYPE; 0 (VT_EMPTY): canonical
+    std::string blob;
+};
+// ADD_ITEMS (request).
+struct AddItems {
+    std::uint32_t server_group = 0;
+    std::vector<ItemDef> items;
+};
+struct ItemResult {
+    std::uint32_t error = 0;
+    std::uint32_t server = 0;
+    std::uint16_t canonical_type = 0;
+    std::uint32_t access_rights = 0;
+    std::string blob;
+};
+// ADD_ITEMS_RESULT (response): one entry per requested item, in order.
+struct AddItemsResult {
+    std::uint32_t result = 0;
+    std::vector<ItemResult> items;
+};
+// REMOVE_ITEMS (request): handles; SET_ACTIVE: handles and the flag.
+struct ItemHandles {
+    std::uint32_t server_group = 0;
+    bool active = false;  // SET_ACTIVE only
+    std::vector<std::uint32_t> handles;
+};
+// SET_DATATYPE (request).
+struct SetDatatypes {
+    std::uint32_t server_group = 0;
+    std::vector<std::uint32_t> handles;
+    std::vector<std::uint16_t> types;  // same length as handles
+};
+// The results of REMOVE_ITEMS, SET_ACTIVE, SET_DATATYPE and WRITE: the
+// overall result and one error per item, in order.
+struct ItemErrors {
+    std::uint32_t result = 0;
+    std::vector<std::uint32_t> errors;
+};
+
+// READ (request).
+struct Read {
+    std::uint32_t server_group = 0;
+    std::uint8_t source = 0;  // OPCDATASOURCE
+    std::vector<std::uint32_t> handles;
+};
+struct ItemValue {
+    std::uint32_t client = 0;
+    std::uint32_t error = 0;
+    std::uint16_t quality = 0;
+    std::uint64_t timestamp = 0;
+    Value value;
+};
+// READ_RESULT (response).
+struct ReadResult {
+    std::uint32_t result = 0;
+    std::vector<ItemValue> items;
+};
+// WRITE (request); its result is ItemErrors.
+struct Write {
+    std::uint32_t server_group = 0;
+    std::vector<std::uint32_t> handles;
+    std::vector<Value> values;  // same length as handles
+};
+
+// ASYNC_READ (message).
+struct AsyncRead {
+    std::uint32_t server_group = 0;
+    std::uint32_t transaction = 0;
+    std::vector<std::uint32_t> handles;
+};
+// ASYNC_WRITE (message).
+struct AsyncWrite {
+    std::uint32_t server_group = 0;
+    std::uint32_t transaction = 0;
+    std::vector<std::uint32_t> handles;
+    std::vector<Value> values;
+};
+// REFRESH (message).
+struct Refresh {
+    std::uint32_t server_group = 0;
+    std::uint32_t transaction = 0;
+    std::uint8_t source = 0;
+};
+// CANCEL (message).
+struct Cancel {
+    std::uint32_t server_group = 0;
+    std::uint32_t transaction = 0;
+};
+// DATA_CHANGE and READ_COMPLETE (messages, connector to facade).
+struct ItemValues {
+    std::uint32_t client_group = 0;
+    std::uint32_t transaction = 0;
+    std::uint32_t master_quality = 0;
+    std::uint32_t master_error = 0;
+    std::vector<ItemValue> items;
+};
+// WRITE_COMPLETE (message).
+struct WriteComplete {
+    std::uint32_t client_group = 0;
+    std::uint32_t transaction = 0;
+    std::uint32_t master_error = 0;
+    std::vector<std::uint32_t> clients;
+    std::vector<std::uint32_t> errors;  // same length as clients
+};
+// CANCEL_COMPLETE (message).
+struct CancelComplete {
+    std::uint32_t client_group = 0;
+    std::uint32_t transaction = 0;
+};
+
+#define SPANCOM_SESSION_CODEC(T)                                                   \
+    std::string encode(const T& m);                                                \
+    bool decode(const std::string& payload, T* m, CodecError* e, const Limits& l = Limits());
+SPANCOM_SESSION_CODEC(Open)
+SPANCOM_SESSION_CODEC(OpenAck)
+SPANCOM_SESSION_CODEC(CloseSession)
+SPANCOM_SESSION_CODEC(StatusResult)
+SPANCOM_SESSION_CODEC(ShutdownNotice)
+SPANCOM_SESSION_CODEC(AddGroup)
+SPANCOM_SESSION_CODEC(AddGroupResult)
+SPANCOM_SESSION_CODEC(SetGroupState)
+SPANCOM_SESSION_CODEC(SetGroupStateResult)
+SPANCOM_SESSION_CODEC(RemoveGroup)
+SPANCOM_SESSION_CODEC(ResultOnly)
+SPANCOM_SESSION_CODEC(AddItems)
+SPANCOM_SESSION_CODEC(AddItemsResult)
+SPANCOM_SESSION_CODEC(ItemHandles)
+SPANCOM_SESSION_CODEC(SetDatatypes)
+SPANCOM_SESSION_CODEC(ItemErrors)
+SPANCOM_SESSION_CODEC(Read)
+SPANCOM_SESSION_CODEC(ReadResult)
+SPANCOM_SESSION_CODEC(Write)
+SPANCOM_SESSION_CODEC(AsyncRead)
+SPANCOM_SESSION_CODEC(AsyncWrite)
+SPANCOM_SESSION_CODEC(Refresh)
+SPANCOM_SESSION_CODEC(Cancel)
+SPANCOM_SESSION_CODEC(ItemValues)
+SPANCOM_SESSION_CODEC(WriteComplete)
+SPANCOM_SESSION_CODEC(CancelComplete)
+#undef SPANCOM_SESSION_CODEC
+
+}  // namespace codec
+}  // namespace spancom

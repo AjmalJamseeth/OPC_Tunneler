@@ -1,0 +1,94 @@
+// DA connector (M-07, WP-2.1; Part 2, 5.3): on the server-side node, the COM
+// client of the real OPC servers. It carries out the session messages of
+// AJTP section 6c against them and sends their results and callbacks back.
+//
+// Threads (ADR-0016): the handlers only queue work. Every session has its
+// own COM thread (multi-threaded apartment), on which all its calls to the
+// real server are made, in order, never under a lock. A server that hangs
+// therefore blocks its own session only. Callbacks from the real server
+// arrive on COM's threads and are sent on at once.
+//
+// M-07 never calls M-06: it meets the facade only through the link (M-05).
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "link/mux.h"
+
+namespace spancom {
+namespace connector {
+
+// Where the connector's responses and messages go: the channel layer, or a
+// test double.
+class SessionTransport {
+public:
+    virtual ~SessionTransport() {}
+    virtual void respond(std::uint32_t channel, std::uint16_t type, std::uint32_t request_id,
+                         const std::string& body) = 0;
+    virtual void send(std::uint32_t channel, std::uint16_t type, const std::string& body) = 0;
+};
+
+// The SessionTransport of a real link.
+class MuxTransport : public SessionTransport {
+public:
+    explicit MuxTransport(std::shared_ptr<link::Mux> mux) : mux_(std::move(mux)) {}
+    void respond(std::uint32_t channel, std::uint16_t type, std::uint32_t request_id,
+                 const std::string& body) override {
+        mux_->respond(channel, type, request_id, body);
+    }
+    void send(std::uint32_t channel, std::uint16_t type, const std::string& body) override {
+        mux_->send(channel, type, body);
+    }
+
+private:
+    std::shared_ptr<link::Mux> mux_;
+};
+
+// What an OPEN may name. The exposure list and its rules (SEC-005 to
+// SEC-007) are WP-3.1; here: the real server and the read-only flag.
+struct Exposure {
+    std::wstring prog_id;
+    bool read_only = true;
+};
+typedef std::function<bool(const std::wstring& name, Exposure* out)> ExposureLookup;
+
+class Connector : public std::enable_shared_from_this<Connector> {
+public:
+    static std::shared_ptr<Connector> create(std::shared_ptr<SessionTransport> transport,
+                                             ExposureLookup lookup);
+    ~Connector();  // closes every session
+    Connector(const Connector&) = delete;
+    Connector& operator=(const Connector&) = delete;
+
+    // From the channel layer. They return at once.
+    void on_request(std::uint32_t channel, std::uint16_t type, std::uint32_t request_id,
+                    const std::string& body);
+    void on_message(std::uint32_t channel, std::uint16_t type, const std::string& payload);
+    // Link down: every session ends (the facade rebuilds them, TUN-006).
+    void on_link(bool up);
+
+    // Handlers for a Mux; they hold the connector weakly.
+    link::Mux::Handlers mux_handlers();
+
+    std::size_t session_count() const;
+    // Ends every session and waits for their threads.
+    void close_all();
+
+private:
+    class Session;
+    Connector(std::shared_ptr<SessionTransport> transport, ExposureLookup lookup);
+    std::shared_ptr<Session> session_for(std::uint32_t channel, bool create);
+
+    std::shared_ptr<SessionTransport> transport_;
+    ExposureLookup lookup_;
+    mutable std::mutex mutex_;
+    std::map<std::uint32_t, std::shared_ptr<Session>> sessions_;
+};
+
+}  // namespace connector
+}  // namespace spancom

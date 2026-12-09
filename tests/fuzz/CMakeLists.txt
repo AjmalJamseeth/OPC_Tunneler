@@ -7,7 +7,7 @@ target_link_libraries(spancom_fuzz PRIVATE
   spancom_codec spancom_security spancom_core spancom_build_flags dbghelp psapi)
 spancom_console_executable(spancom_fuzz)
 
-foreach(_t frames messages values decompress json config pairing)
+foreach(_t frames messages values decompress json config pairing session)
   add_test(NAME fuzz.${_t}_short
     COMMAND spancom_fuzz --target ${_t} --seconds 15 --out ${CMAKE_CURRENT_BINARY_DIR})
   set_tests_properties(fuzz.${_t}_short PROPERTIES
@@ -21,7 +21,7 @@ spancom_test_defaults(${CMAKE_CURRENT_SOURCE_DIR})
 # which would hide or fake memory growth; a small quarantine keeps the check
 # meaningful in that build.
 if(SPANCOM_ASAN)
-  foreach(_t frames messages values decompress json config pairing)
+  foreach(_t frames messages values decompress json config pairing session)
     set_tests_properties(fuzz.${_t}_short PROPERTIES
       ENVIRONMENT "ASAN_OPTIONS=quarantine_size_mb=4")
   endforeach()

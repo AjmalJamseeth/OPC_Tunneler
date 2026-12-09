@@ -9,7 +9,8 @@ Status: **in progress**. Each work package adds its part. This document becomes 
 | Version negotiation, keep-alive timing, link states | WP-1.5 | Done |
 | Pairing (ENROL) | WP-1.6 | Done |
 | Channels, credit, merge rule, compression | WP-1.7 | Done |
-| OPC messages (session, group, item, input/output, browse, replay) | Phase 2 | Open (against the OPC specifications, VR-1) |
+| OPC messages: session, group, item, input/output, notification | WP-2.1 | Done (DA 2.05a; section 6c) |
+| OPC messages: browse, properties (WP-2.5), DA 3.0 (WP-2.6), replay (WP-2.8) | Phase 2 | Open |
 
 ## 1. Layers
 
@@ -169,6 +170,67 @@ Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved
    - each frame's payload is compressed on its own, and is sent compressed only when that makes it smaller; the frame flag marks it;
    - the format is the own LZ77-style format of ADR-0013 (`src/codec/compress.h`): u32 size, then sequences of literals and back-references within 64 KiB;
    - a receiver decompresses each frame before joining fragments, checking every length and offset; malformed data is `format.compressed_data`.
+
+## 6c. Session messages (WP-2.1)
+
+**Where:** every client session has its own channel, opened by the client-side node. All its messages travel on that channel.
+
+**Requests and responses:** these requests start with the request identifier (section 6b), and each gets exactly one response:
+
+- OPEN, GET_STATUS;
+- ADD_GROUP, SET_GROUP_STATE, REMOVE_GROUP;
+- ADD_ITEMS, REMOVE_ITEMS, SET_ACTIVE, SET_DATATYPE;
+- READ, WRITE.
+
+**Messages without a response:**
+
+- CLOSE_SESSION;
+- ASYNC_READ, ASYNC_WRITE, REFRESH, CANCEL;
+- from the server side: SHUTDOWN_NOTICE, DATA_CHANGE, READ_COMPLETE, WRITE_COMPLETE, CANCEL_COMPLETE.
+
+**Handles:** groups and items are named by the real server's handles. The real server reports with the client handles chosen by the client-side node, which the server-side node passes to it unchanged.
+
+**Results:** HRESULT values as the real server returned them, or a tunnel error code (section 7).
+
+**Encoding:**
+
+- Integers are little-endian (section 3).
+- *flag* is one byte, 0 or 1.
+- *text* is a string (section 3). The null-string marker is not allowed in these messages (check `format.null`); a NULL from COM is sent as an empty text.
+- *time* is a FILETIME as u64.
+- *value* is section 4.
+- *n×…* is a u32 count followed by the items. Every count is checked against the list limit (100 000) and against the remaining input before anything is allocated.
+
+| Message | Body |
+|---|---|
+| OPEN | exposure text (≤ 256), client name text (≤ 256), locale u32 |
+| OPEN_ACK, STATUS | result u32, then the server status: start, current and last-update time; state u32; group count u32; band width u32; major, minor and build u16; vendor text |
+| GET_STATUS | (empty) |
+| CLOSE_SESSION | reason u32 |
+| SHUTDOWN_NOTICE | reason text |
+| ADD_GROUP | name text (≤ 256), active flag, update rate u32, client group handle u32, time-bias flag and i32, deadband flag and f32, locale u32 |
+| ADD_GROUP_RESULT | result u32, server group handle u32, revised rate u32 |
+| SET_GROUP_STATE | server group u32; then for each of update rate (u32), active (flag), time bias (i32), deadband (f32), locale (u32), client group (u32): a presence flag followed by the field |
+| SET_GROUP_STATE_RESULT | result u32, revised rate u32 |
+| REMOVE_GROUP | server group u32, force flag |
+| REMOVE_GROUP_RESULT | result u32 |
+| ADD_ITEMS | server group u32, n× (access path text, item ID text (≤ 4096 each), active flag, client handle u32, requested type u16, blob bytes (≤ 64 KiB)) |
+| ADD_ITEMS_RESULT | result u32, n× (error u32, server handle u32, canonical type u16, access rights u32, blob bytes) |
+| REMOVE_ITEMS, SET_ACTIVE | server group u32, active flag (SET_ACTIVE; 0 otherwise), n× server handle u32 |
+| SET_DATATYPE | server group u32, n× server handle u32, then one requested type u16 per handle |
+| REMOVE_ITEMS_RESULT, SET_ACTIVE_RESULT, SET_DATATYPE_RESULT, WRITE_RESULT | result u32, n× error u32 (one per item, in order) |
+| READ | server group u32, source u8 (1 cache, 2 device), n× server handle u32 |
+| READ_RESULT | result u32, n× item value |
+| WRITE | server group u32, n× server handle u32, n× value (the same n; check `format.count`) |
+| ASYNC_READ | server group u32, transaction u32, n× server handle u32 |
+| ASYNC_WRITE | server group u32, transaction u32, n× server handle u32, n× value (the same n) |
+| REFRESH | server group u32, transaction u32, source u8 |
+| CANCEL | server group u32, transaction u32 |
+| DATA_CHANGE, READ_COMPLETE | client group u32, transaction u32 (0 for a change), master quality u32, master error u32, n× item value |
+| WRITE_COMPLETE | client group u32, transaction u32, master error u32, n× client handle u32, then one error u32 per handle |
+| CANCEL_COMPLETE | client group u32, transaction u32 |
+
+*Item value:* client handle u32, error u32, quality u16, timestamp time, value.
 
 ## 7. Tunnel error codes
 

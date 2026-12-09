@@ -1,0 +1,1012 @@
+// SpanCOM test simulation server (WP-2.1). Test equipment, never shipped.
+//
+// An out-of-process COM server implementing the OPC DA 2.05a custom
+// interface for a small address space. Registered for the current user only
+// (HKEY_CURRENT_USER\Software\Classes), so no administrator rights are
+// needed:
+//     spancom-opcsim -regserver      register for the current user
+//     spancom-opcsim -unregserver    remove the registration
+// COM starts it with -Embedding. It ends when its last object is released.
+//
+// Address space (item IDs):
+//   Static.Int4, Static.R8, Static.String, Static.Bool    read-only constants
+//   Writable.Int4, Writable.R8, Writable.String           read and write
+//   Ramp.Int4                                             +1 every 100 ms
+//   Hang.Read             a read of it blocks until Control.ReleaseHang is
+//                         written (from any client), or for 60 s at most
+//   Control.ReleaseHang   write anything: releases one blocked read
+//   Control.Shutdown      write anything: the server sends IOPCShutdown
+#include <windows.h>
+#include <ocidl.h>
+#include <olectl.h>
+#include <wrl/client.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdio>
+#include <deque>
+#include <functional>
+#include <thread>
+#include <cwchar>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "opc/opc_da.h"
+#include "opc/opc_error.h"
+#include "opcsim_ids.h"
+
+using Microsoft::WRL::ComPtr;
+using namespace spancom::opc;
+
+namespace {
+
+HANDLE g_done = nullptr;     // set when the last object is gone
+HANDLE g_release = nullptr;  // releases one read of Hang.Read
+
+// Every object holds the server process: the process ends with the last one.
+struct ProcessRef {
+    ProcessRef() { CoAddRefServerProcess(); }
+    ~ProcessRef() {
+        if (CoReleaseServerProcess() == 0) {
+            SetEvent(g_done);
+        }
+    }
+};
+
+FILETIME now_ft() {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return ft;
+}
+
+LPWSTR co_string(const std::wstring& s) {
+    LPWSTR p = static_cast<LPWSTR>(CoTaskMemAlloc((s.size() + 1) * sizeof(wchar_t)));
+    if (p != nullptr) {
+        std::memcpy(p, s.c_str(), (s.size() + 1) * sizeof(wchar_t));
+    }
+    return p;
+}
+
+template <typename T>
+T* co_array(DWORD n) {
+    T* p = static_cast<T*>(CoTaskMemAlloc(sizeof(T) * (n == 0 ? 1 : n)));
+    if (p != nullptr) {
+        std::memset(p, 0, sizeof(T) * (n == 0 ? 1 : n));
+    }
+    return p;
+}
+
+// ------------------------------------------------------------ address space
+
+struct SimItem {
+    VARTYPE canonical = VT_EMPTY;
+    DWORD rights = OPC_READABLE;
+    VARIANT value;
+    FILETIME stamp = {};
+    SimItem() { VariantInit(&value); }
+};
+
+class AddressSpace {
+public:
+    AddressSpace() {
+        add(L"Static.Int4", VT_I4, false)->value.lVal = 1234;
+        add(L"Static.R8", VT_R8, false)->value.dblVal = 3.25;
+        SimItem* s = add(L"Static.String", VT_BSTR, false);
+        s->value.bstrVal = SysAllocString(L"hello");
+        add(L"Static.Bool", VT_BOOL, false)->value.boolVal = VARIANT_TRUE;
+        add(L"Writable.Int4", VT_I4, true)->value.lVal = 0;
+        add(L"Writable.R8", VT_R8, true)->value.dblVal = 0.0;
+        SimItem* w = add(L"Writable.String", VT_BSTR, true);
+        w->value.bstrVal = SysAllocString(L"");
+        add(L"Ramp.Int4", VT_I4, false)->value.lVal = 0;
+        add(L"Hang.Read", VT_I4, false)->value.lVal = 0;
+        add(L"Control.ReleaseHang", VT_BOOL, true)->value.boolVal = VARIANT_FALSE;
+        add(L"Control.Shutdown", VT_BOOL, true)->value.boolVal = VARIANT_FALSE;
+        start_ = GetTickCount64();
+    }
+    ~AddressSpace() {
+        for (auto& kv : items_) {
+            VariantClear(&kv.second->value);
+        }
+    }
+    bool exists(const std::wstring& id) const { return items_.count(id) != 0; }
+    VARTYPE canonical(const std::wstring& id) const { return items_.at(id)->canonical; }
+    DWORD rights(const std::wstring& id) const { return items_.at(id)->rights; }
+
+    // Called (without a lock) when Control.Shutdown is written.
+    void set_shutdown_hook(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        shutdown_hook_ = std::move(hook);
+    }
+
+    // The current value, converted to vt (VT_EMPTY: canonical).
+    HRESULT read(const std::wstring& id, VARTYPE vt, VARIANT* out, FILETIME* stamp) {
+        if (id == L"Hang.Read") {
+            WaitForSingleObject(g_release, 60000);  // the hang on command
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        SimItem& it = *items_.at(id);
+        if (id == L"Ramp.Int4") {
+            it.value.lVal = static_cast<LONG>((GetTickCount64() - start_) / 100);
+            it.stamp = now_ft();
+        }
+        *stamp = it.stamp;
+        VariantInit(out);
+        return VariantChangeType(out, &it.value, 0, vt == VT_EMPTY ? it.canonical : vt);
+    }
+
+    HRESULT write(const std::wstring& id, const VARIANT& v) {
+        if (id == L"Control.ReleaseHang") {
+            SetEvent(g_release);
+            return S_OK;
+        }
+        if (id == L"Control.Shutdown") {
+            std::function<void()> hook;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                hook = shutdown_hook_;
+            }
+            if (hook) hook();
+            return S_OK;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        SimItem& it = *items_.at(id);
+        if ((it.rights & OPC_WRITEABLE) == 0) {
+            return OPC_E_BADRIGHTS;
+        }
+        VARIANT converted;
+        VariantInit(&converted);
+        if (FAILED(VariantChangeType(&converted, &v, 0, it.canonical))) {
+            return OPC_E_BADTYPE;
+        }
+        VariantClear(&it.value);
+        it.value = converted;
+        it.stamp = now_ft();
+        return S_OK;
+    }
+
+private:
+    SimItem* add(const wchar_t* id, VARTYPE vt, bool writable) {
+        std::unique_ptr<SimItem> it(new SimItem);
+        it->canonical = vt;
+        it->value.vt = vt;
+        it->rights = OPC_READABLE | (writable ? OPC_WRITEABLE : 0);
+        it->stamp = now_ft();
+        SimItem* raw = it.get();
+        items_[id] = std::move(it);
+        return raw;
+    }
+    std::mutex mutex_;
+    std::map<std::wstring, std::unique_ptr<SimItem>> items_;
+    ULONGLONG start_ = 0;
+    std::function<void()> shutdown_hook_;
+};
+
+// ------------------------------------------------------------ connection point
+
+// One connection point with at most one sink, part of its owner object: its
+// reference count is the owner's.
+template <typename Sink>
+class SinkPoint : public IConnectionPoint {
+public:
+    SinkPoint(IUnknown* owner, IConnectionPointContainer* container)
+        : owner_(owner), container_(container) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IConnectionPoint) {
+            *ppv = static_cast<IConnectionPoint*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return owner_->AddRef(); }
+    STDMETHODIMP_(ULONG) Release() override { return owner_->Release(); }
+    STDMETHODIMP GetConnectionInterface(IID* iid) override {
+        if (iid == nullptr) return E_POINTER;
+        *iid = __uuidof(Sink);
+        return S_OK;
+    }
+    STDMETHODIMP GetConnectionPointContainer(IConnectionPointContainer** c) override {
+        if (c == nullptr) return E_POINTER;
+        *c = container_;
+        container_->AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP Advise(IUnknown* unk, DWORD* cookie) override {
+        if (unk == nullptr || cookie == nullptr) return E_POINTER;
+        ComPtr<Sink> sink;
+        if (FAILED(unk->QueryInterface(__uuidof(Sink), reinterpret_cast<void**>(sink.GetAddressOf())))) {
+            return CONNECT_E_CANNOTCONNECT;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (sink_) return CONNECT_E_ADVISELIMIT;
+        sink_ = sink;
+        *cookie = 1;
+        return S_OK;
+    }
+    STDMETHODIMP Unadvise(DWORD cookie) override {
+        ComPtr<Sink> old;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (cookie != 1 || !sink_) return CONNECT_E_NOCONNECTION;
+            old.Swap(sink_);
+        }
+        return S_OK;  // the sink is released here, outside the lock
+    }
+    STDMETHODIMP EnumConnections(IEnumConnections**) override { return E_NOTIMPL; }
+
+    ComPtr<Sink> sink() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return sink_;
+    }
+    void drop() {
+        ComPtr<Sink> old;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            old.Swap(sink_);
+        }
+    }
+
+private:
+    IUnknown* owner_;                         // not owned: the point is part of it
+    IConnectionPointContainer* container_;    // not owned: the same object
+    std::mutex mutex_;
+    ComPtr<Sink> sink_;
+};
+
+// ------------------------------------------------------------ group
+
+class SimGroup : public IOPCItemMgt,
+                 public IOPCGroupStateMgt,
+                 public IOPCSyncIO,
+                 public IOPCAsyncIO2,
+                 public IConnectionPointContainer {
+public:
+    SimGroup(std::shared_ptr<AddressSpace> space, const std::wstring& name, OPCHANDLE server,
+             OPCHANDLE client, DWORD rate, BOOL active, DWORD lcid)
+        : space_(std::move(space)), name_(name), server_handle_(server), client_handle_(client),
+          rate_(rate), active_(active), lcid_(lcid),
+          point_(static_cast<IOPCItemMgt*>(this), static_cast<IConnectionPointContainer*>(this)) {
+        worker_ = std::thread([this] { work(); });
+    }
+    ~SimGroup() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        worker_.join();
+        for (auto& kv : last_sent_) VariantClear(&kv.second);
+        point_.drop();
+    }
+
+    // IUnknown
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        *ppv = nullptr;
+        if (riid == IID_IUnknown || riid == IID_IOPCItemMgt) {
+            *ppv = static_cast<IOPCItemMgt*>(this);
+        } else if (riid == IID_IOPCGroupStateMgt) {
+            *ppv = static_cast<IOPCGroupStateMgt*>(this);
+        } else if (riid == IID_IOPCSyncIO) {
+            *ppv = static_cast<IOPCSyncIO*>(this);
+        } else if (riid == IID_IOPCAsyncIO2) {
+            *ppv = static_cast<IOPCAsyncIO2*>(this);
+        } else if (riid == IID_IConnectionPointContainer) {
+            *ppv = static_cast<IConnectionPointContainer*>(this);
+        } else {
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+
+    const std::wstring& name() const { return name_; }
+
+    // IOPCItemMgt
+    STDMETHODIMP AddItems(DWORD n, OPCITEMDEF* defs, OPCITEMRESULT** results,
+                          HRESULT** errors) override {
+        if (n == 0) return E_INVALIDARG;
+        if (defs == nullptr || results == nullptr || errors == nullptr) return E_INVALIDARG;
+        *results = co_array<OPCITEMRESULT>(n);
+        *errors = co_array<HRESULT>(n);
+        if (*results == nullptr || *errors == nullptr) return E_OUTOFMEMORY;
+        bool all_ok = true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (DWORD i = 0; i < n; ++i) {
+            const std::wstring id = defs[i].szItemID ? defs[i].szItemID : L"";
+            HRESULT e = S_OK;
+            if (id.empty()) {
+                e = OPC_E_INVALIDITEMID;
+            } else if (!space_->exists(id)) {
+                e = OPC_E_UNKNOWNITEMID;
+            } else if (defs[i].vtRequestedDataType != VT_EMPTY) {
+                VARIANT probe;
+                FILETIME ft;
+                if (FAILED(space_->read(id, defs[i].vtRequestedDataType, &probe, &ft))) {
+                    e = OPC_E_BADTYPE;
+                }
+                VariantClear(&probe);
+            }
+            (*errors)[i] = e;
+            if (FAILED(e)) {
+                all_ok = false;
+                continue;
+            }
+            Item it;
+            it.id = id;
+            it.client = defs[i].hClient;
+            it.active = defs[i].bActive;
+            it.requested = defs[i].vtRequestedDataType;
+            const OPCHANDLE h = next_item_++;
+            it.server = h;
+            items_[h] = it;
+            (*results)[i].hServer = h;
+            (*results)[i].vtCanonicalDataType = space_->canonical(id);
+            (*results)[i].dwAccessRights = space_->rights(id);
+        }
+        return all_ok ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP ValidateItems(DWORD, OPCITEMDEF*, BOOL, OPCITEMRESULT**, HRESULT**) override {
+        return E_NOTIMPL;
+    }
+    STDMETHODIMP RemoveItems(DWORD n, OPCHANDLE* h, HRESULT** errors) override {
+        if (n == 0 || h == nullptr || errors == nullptr) return E_INVALIDARG;
+        *errors = co_array<HRESULT>(n);
+        if (*errors == nullptr) return E_OUTOFMEMORY;
+        bool all_ok = true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (DWORD i = 0; i < n; ++i) {
+            if (items_.erase(h[i]) == 0) {
+                (*errors)[i] = OPC_E_INVALIDHANDLE;
+                all_ok = false;
+            }
+        }
+        return all_ok ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP SetActiveState(DWORD n, OPCHANDLE* h, BOOL active, HRESULT** errors) override {
+        return for_each(n, h, errors, [active](Item& it) { it.active = active; });
+    }
+    STDMETHODIMP SetClientHandles(DWORD n, OPCHANDLE* h, OPCHANDLE* client,
+                                  HRESULT** errors) override {
+        if (client == nullptr) return E_INVALIDARG;
+        DWORD i = 0;
+        return for_each(n, h, errors, [&i, client](Item& it) { it.client = client[i++]; });
+    }
+    STDMETHODIMP SetDatatypes(DWORD n, OPCHANDLE* h, VARTYPE* types, HRESULT** errors) override {
+        if (types == nullptr) return E_INVALIDARG;
+        DWORD i = 0;
+        return for_each(n, h, errors, [&i, types](Item& it) { it.requested = types[i++]; });
+    }
+    STDMETHODIMP CreateEnumerator(REFIID, LPUNKNOWN*) override { return E_NOTIMPL; }
+
+    // IOPCGroupStateMgt
+    STDMETHODIMP GetState(DWORD* rate, BOOL* active, LPWSTR* name, LONG* bias, FLOAT* deadband,
+                          DWORD* lcid, OPCHANDLE* client, OPCHANDLE* server) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (rate) *rate = rate_;
+        if (active) *active = active_;
+        if (name) *name = co_string(name_);
+        if (bias) *bias = 0;
+        if (deadband) *deadband = deadband_;
+        if (lcid) *lcid = lcid_;
+        if (client) *client = client_handle_;
+        if (server) *server = server_handle_;
+        return S_OK;
+    }
+    STDMETHODIMP SetState(DWORD* rate, DWORD* revised, BOOL* active, LONG*, FLOAT* deadband,
+                          DWORD* lcid, OPCHANDLE* client) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        HRESULT hr = S_OK;
+        if (rate) {
+            rate_ = *rate < kMinRateMs ? kMinRateMs : *rate;
+            if (rate_ != *rate) hr = OPC_S_UNSUPPORTEDRATE;
+        }
+        if (revised) *revised = rate_;
+        if (active) active_ = *active;
+        if (deadband) deadband_ = *deadband;
+        if (lcid) lcid_ = *lcid;
+        if (client) client_handle_ = *client;
+        return hr;
+    }
+    STDMETHODIMP SetName(LPCWSTR) override { return E_NOTIMPL; }
+    STDMETHODIMP CloneGroup(LPCWSTR, REFIID, LPUNKNOWN*) override { return E_NOTIMPL; }
+
+    // IOPCSyncIO
+    STDMETHODIMP Read(OPCDATASOURCE source, DWORD n, OPCHANDLE* h, OPCITEMSTATE** values,
+                      HRESULT** errors) override {
+        if (n == 0 || h == nullptr || values == nullptr || errors == nullptr) return E_INVALIDARG;
+        if (source != OPC_DS_CACHE && source != OPC_DS_DEVICE) return E_INVALIDARG;
+        *values = co_array<OPCITEMSTATE>(n);
+        *errors = co_array<HRESULT>(n);
+        if (*values == nullptr || *errors == nullptr) return E_OUTOFMEMORY;
+        bool all_ok = true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (DWORD i = 0; i < n; ++i) {
+            OPCITEMSTATE& st = (*values)[i];
+            VariantInit(&st.vDataValue);
+            auto it = items_.find(h[i]);
+            if (it == items_.end()) {
+                (*errors)[i] = OPC_E_INVALIDHANDLE;
+                all_ok = false;
+                continue;
+            }
+            st.hClient = it->second.client;
+            const HRESULT e =
+                space_->read(it->second.id, it->second.requested, &st.vDataValue, &st.ftTimeStamp);
+            if (FAILED(e)) {
+                (*errors)[i] = OPC_E_BADTYPE;
+                st.wQuality = OPC_QUALITY_BAD;
+                all_ok = false;
+                continue;
+            }
+            st.wQuality = OPC_QUALITY_GOOD;
+        }
+        return all_ok ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP Write(DWORD n, OPCHANDLE* h, VARIANT* v, HRESULT** errors) override {
+        if (n == 0 || h == nullptr || v == nullptr || errors == nullptr) return E_INVALIDARG;
+        *errors = co_array<HRESULT>(n);
+        if (*errors == nullptr) return E_OUTOFMEMORY;
+        bool all_ok = true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (DWORD i = 0; i < n; ++i) {
+            auto it = items_.find(h[i]);
+            const HRESULT e =
+                it == items_.end() ? OPC_E_INVALIDHANDLE : space_->write(it->second.id, v[i]);
+            (*errors)[i] = e;
+            if (FAILED(e)) all_ok = false;
+        }
+        return all_ok ? S_OK : S_FALSE;
+    }
+
+    // IConnectionPointContainer (4.5.7): IOPCDataCallback only.
+    STDMETHODIMP EnumConnectionPoints(IEnumConnectionPoints**) override { return E_NOTIMPL; }
+    STDMETHODIMP FindConnectionPoint(REFIID riid, IConnectionPoint** cp) override {
+        if (cp == nullptr) return E_POINTER;
+        *cp = nullptr;
+        if (riid != IID_IOPCDataCallback) return CONNECT_E_NOCONNECTION;
+        *cp = &point_;
+        point_.AddRef();
+        return S_OK;
+    }
+
+    // IOPCAsyncIO2 (4.5.6). Results arrive through the callback, from the
+    // group's worker thread.
+    STDMETHODIMP Read(DWORD n, OPCHANDLE* h, DWORD transid, DWORD* cancel,
+                      HRESULT** errors) override {
+        if (n == 0 || h == nullptr || cancel == nullptr || errors == nullptr) return E_INVALIDARG;
+        if (!point_.sink()) return CONNECT_E_NOCONNECTION;
+        std::vector<Item> found;
+        const HRESULT hr = collect(n, h, errors, &found);
+        if (FAILED(hr)) return hr;
+        if (found.empty()) return S_FALSE;
+        *cancel = ++next_cancel_;
+        post([this, transid, found](IOPCDataCallback* cb) { send_values(cb, transid, found, true); });
+        return hr;
+    }
+    STDMETHODIMP Write(DWORD n, OPCHANDLE* h, VARIANT* v, DWORD transid, DWORD* cancel,
+                       HRESULT** errors) override {
+        if (n == 0 || h == nullptr || v == nullptr || cancel == nullptr || errors == nullptr) {
+            return E_INVALIDARG;
+        }
+        if (!point_.sink()) return CONNECT_E_NOCONNECTION;
+        std::vector<Item> found;
+        const HRESULT hr = collect(n, h, errors, &found);
+        if (FAILED(hr)) return hr;
+        std::vector<VARIANT> values;
+        for (DWORD i = 0; i < n; ++i) {
+            if (SUCCEEDED((*errors)[i])) {
+                VARIANT c;
+                VariantInit(&c);
+                if (FAILED(VariantCopy(&c, &v[i]))) VariantInit(&c);
+                values.push_back(c);
+            }
+        }
+        if (found.empty()) return S_FALSE;
+        *cancel = ++next_cancel_;
+        const OPCHANDLE group = client_handle_;
+        std::shared_ptr<AddressSpace> space = space_;
+        post([transid, found, values, group, space](IOPCDataCallback* cb) mutable {
+            std::vector<OPCHANDLE> clients;
+            std::vector<HRESULT> results;
+            bool all_ok = true;
+            for (std::size_t i = 0; i < found.size(); ++i) {
+                clients.push_back(found[i].client);
+                results.push_back(space->write(found[i].id, values[i]));
+                if (FAILED(results.back())) all_ok = false;
+                VariantClear(&values[i]);
+            }
+            if (cb != nullptr) {
+                cb->OnWriteComplete(transid, group, all_ok ? S_OK : S_FALSE,
+                                    static_cast<DWORD>(clients.size()), clients.data(),
+                                    results.data());
+            }
+        });
+        return hr;
+    }
+    STDMETHODIMP Refresh2(OPCDATASOURCE source, DWORD transid, DWORD* cancel) override {
+        if (cancel == nullptr) return E_INVALIDARG;
+        if (source != OPC_DS_CACHE && source != OPC_DS_DEVICE) return E_INVALIDARG;
+        if (!point_.sink()) return CONNECT_E_NOCONNECTION;
+        std::vector<Item> active;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!active_) return E_FAIL;  // 4.5.6.3: an inactive group
+            for (const auto& kv : items_) {
+                if (kv.second.active && kv.second.id != L"Hang.Read") active.push_back(kv.second);
+            }
+        }
+        if (active.empty()) return E_FAIL;  // 4.5.6.3: no active item
+        *cancel = ++next_cancel_;
+        post([this, transid, active](IOPCDataCallback* cb) { send_values(cb, transid, active, false); });
+        return S_OK;
+    }
+    STDMETHODIMP Cancel2(DWORD) override { return E_FAIL; }  // always too late here
+    STDMETHODIMP SetEnable(BOOL enable) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        enabled_ = enable;
+        return S_OK;
+    }
+    STDMETHODIMP GetEnable(BOOL* enable) override {
+        if (enable == nullptr) return E_INVALIDARG;
+        std::lock_guard<std::mutex> lock(mutex_);
+        *enable = enabled_;
+        return S_OK;
+    }
+
+private:
+    static const DWORD kMinRateMs = 100;
+    struct Item {
+        std::wstring id;
+        OPCHANDLE server = 0;
+        OPCHANDLE client = 0;
+        BOOL active = TRUE;
+        VARTYPE requested = VT_EMPTY;
+    };
+    template <typename F>
+    HRESULT for_each(DWORD n, OPCHANDLE* h, HRESULT** errors, F f) {
+        if (n == 0 || h == nullptr || errors == nullptr) return E_INVALIDARG;
+        *errors = co_array<HRESULT>(n);
+        if (*errors == nullptr) return E_OUTOFMEMORY;
+        bool all_ok = true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (DWORD i = 0; i < n; ++i) {
+            auto it = items_.find(h[i]);
+            if (it == items_.end()) {
+                (*errors)[i] = OPC_E_INVALIDHANDLE;
+                all_ok = false;
+            } else {
+                f(it->second);
+            }
+        }
+        return all_ok ? S_OK : S_FALSE;
+    }
+
+    // Valid handles into items; per-item errors as for the other methods.
+    HRESULT collect(DWORD n, OPCHANDLE* h, HRESULT** errors, std::vector<Item>* found) {
+        *errors = co_array<HRESULT>(n);
+        if (*errors == nullptr) return E_OUTOFMEMORY;
+        bool all_ok = true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (DWORD i = 0; i < n; ++i) {
+            auto it = items_.find(h[i]);
+            if (it == items_.end()) {
+                (*errors)[i] = OPC_E_INVALIDHANDLE;
+                all_ok = false;
+            } else {
+                found->push_back(it->second);
+            }
+        }
+        return all_ok ? S_OK : S_FALSE;
+    }
+
+    // OnReadComplete (read) or OnDataChange (refresh, subscription) with
+    // the current values of items.
+    void send_values(IOPCDataCallback* cb, DWORD transid, const std::vector<Item>& list,
+                     bool read) {
+        if (cb == nullptr || list.empty()) return;
+        const DWORD n = static_cast<DWORD>(list.size());
+        std::vector<OPCHANDLE> clients(n);
+        std::vector<VARIANT> values(n);
+        std::vector<WORD> qualities(n);
+        std::vector<FILETIME> stamps(n);
+        std::vector<HRESULT> errors(n);
+        bool all_ok = true;
+        for (DWORD i = 0; i < n; ++i) {
+            clients[i] = list[i].client;
+            errors[i] = space_->read(list[i].id, list[i].requested, &values[i], &stamps[i]);
+            qualities[i] = SUCCEEDED(errors[i]) ? OPC_QUALITY_GOOD : OPC_QUALITY_BAD;
+            if (FAILED(errors[i])) all_ok = false;
+        }
+        const HRESULT master = all_ok ? S_OK : S_FALSE;
+        if (read) {
+            cb->OnReadComplete(transid, client_handle_, master, master, n, clients.data(),
+                               values.data(), qualities.data(), stamps.data(), errors.data());
+        } else {
+            cb->OnDataChange(transid, client_handle_, master, master, n, clients.data(),
+                             values.data(), qualities.data(), stamps.data(), errors.data());
+        }
+        for (VARIANT& v : values) VariantClear(&v);
+    }
+
+    void post(std::function<void(IOPCDataCallback*)> job) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            jobs_.push_back(std::move(job));
+        }
+        cv_.notify_all();
+    }
+
+    // The group's worker: queued callbacks, and the subscription at the
+    // update rate (4.3.3): active items of an active group whose value or
+    // quality changed since the last callback. Callbacks are made without
+    // the group lock.
+    void work() {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        ULONGLONG next_update = GetTickCount64();
+        for (;;) {
+            std::deque<std::function<void(IOPCDataCallback*)>> jobs;
+            std::vector<Item> active;
+            bool update = false;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                const ULONGLONG now = GetTickCount64();
+                const DWORD wait = next_update > now ? static_cast<DWORD>(next_update - now) : 0;
+                cv_.wait_for(lock, std::chrono::milliseconds(wait),
+                             [this] { return stop_ || !jobs_.empty(); });
+                if (stop_) break;
+                jobs.swap(jobs_);
+                if (GetTickCount64() >= next_update) {
+                    next_update = GetTickCount64() + rate_;
+                    update = active_ && enabled_;
+                    if (update) {
+                        for (const auto& kv : items_) {
+                            if (kv.second.active && kv.second.id != L"Hang.Read") {
+                                Item it = kv.second;
+                                it.server = kv.first;
+                                active.push_back(it);
+                            }
+                        }
+                    }
+                }
+            }
+            ComPtr<IOPCDataCallback> cb = point_.sink();
+            for (auto& job : jobs) job(cb.Get());
+            if (update && cb) {
+                subscription_cycle(cb.Get(), active);
+            }
+        }
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+
+    void subscription_cycle(IOPCDataCallback* cb, const std::vector<Item>& active) {
+        std::vector<Item> changed;
+        for (const Item& it : active) {
+            VARIANT v;
+            FILETIME ft;
+            if (FAILED(space_->read(it.id, it.requested, &v, &ft))) continue;
+            auto last = last_sent_.find(it.server);
+            bool differs = last == last_sent_.end();
+            if (!differs) {
+                differs = VarCmp(&v, &last->second, LOCALE_USER_DEFAULT, 0) != VARCMP_EQ;
+                VariantClear(&last->second);
+                last->second = v;
+            } else {
+                last_sent_[it.server] = v;
+            }
+            if (differs) changed.push_back(it);
+        }
+        send_values(cb, 0, changed, false);  // transaction 0: a change (4.6.1.1)
+    }
+
+    ProcessRef process_;
+    std::atomic<ULONG> refs_{0};
+    std::shared_ptr<AddressSpace> space_;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool stop_ = false;
+    BOOL enabled_ = TRUE;
+    std::deque<std::function<void(IOPCDataCallback*)>> jobs_;
+    std::map<OPCHANDLE, VARIANT> last_sent_;  // worker thread only
+    std::atomic<DWORD> next_cancel_{0};
+    std::thread worker_;
+    std::wstring name_;
+    OPCHANDLE server_handle_;
+    OPCHANDLE client_handle_;
+    DWORD rate_;
+    BOOL active_;
+    DWORD lcid_;
+    FLOAT deadband_ = 0.0f;
+    std::map<OPCHANDLE, Item> items_;
+    OPCHANDLE next_item_ = 1;
+    SinkPoint<IOPCDataCallback> point_;
+};
+
+// ------------------------------------------------------------ server
+
+class SimServer : public IOPCServer, public IOPCCommon, public IConnectionPointContainer {
+public:
+    SimServer()
+        : space_(std::make_shared<AddressSpace>()),
+          start_(now_ft()),
+          point_(static_cast<IOPCServer*>(this), static_cast<IConnectionPointContainer*>(this)) {
+        // Control.Shutdown: tell the client through IOPCShutdown (4.6.2),
+        // from a thread of its own, as a server shutting down would.
+        SinkPoint<IOPCShutdown>* point = &point_;
+        space_->set_shutdown_hook([point] {
+            ComPtr<IOPCShutdown> sink = point->sink();
+            if (!sink) return;
+            CoAddRefServerProcess();
+            std::thread([sink]() mutable {
+                const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                wchar_t reason[] = L"test shutdown requested";
+                if (SUCCEEDED(com)) sink->ShutdownRequest(reason);
+                sink.Reset();
+                if (SUCCEEDED(com)) CoUninitialize();
+                if (CoReleaseServerProcess() == 0) SetEvent(g_done);
+            }).detach();
+        });
+    }
+    ~SimServer() {
+        space_->set_shutdown_hook(std::function<void()>());  // groups may outlive the server
+        point_.drop();
+    }
+
+    // IConnectionPointContainer (4.4.5): IOPCShutdown only.
+    STDMETHODIMP EnumConnectionPoints(IEnumConnectionPoints**) override { return E_NOTIMPL; }
+    STDMETHODIMP FindConnectionPoint(REFIID riid, IConnectionPoint** cp) override {
+        if (cp == nullptr) return E_POINTER;
+        *cp = nullptr;
+        if (riid != IID_IOPCShutdown) return CONNECT_E_NOCONNECTION;
+        *cp = &point_;
+        point_.AddRef();
+        return S_OK;
+    }
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        *ppv = nullptr;
+        if (riid == IID_IUnknown || riid == IID_IOPCServer) {
+            *ppv = static_cast<IOPCServer*>(this);
+        } else if (riid == IID_IOPCCommon) {
+            *ppv = static_cast<IOPCCommon*>(this);
+        } else if (riid == IID_IConnectionPointContainer) {
+            *ppv = static_cast<IConnectionPointContainer*>(this);
+        } else {
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+
+    // IOPCServer
+    STDMETHODIMP AddGroup(LPCWSTR name, BOOL active, DWORD rate, OPCHANDLE client, LONG*,
+                          FLOAT* deadband, DWORD lcid, OPCHANDLE* server, DWORD* revised,
+                          REFIID riid, LPUNKNOWN* unk) override {
+        if (server == nullptr || revised == nullptr || unk == nullptr) return E_INVALIDARG;
+        *unk = nullptr;
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::wstring n = name != nullptr ? name : L"";
+        if (n.empty()) {
+            n = L"group-" + std::to_wstring(next_group_);
+        }
+        for (const auto& kv : groups_) {
+            if (kv.second->name() == n) return OPC_E_DUPLICATENAME;
+        }
+        const OPCHANDLE h = next_group_++;
+        const DWORD r = rate < 100 ? 100 : rate;
+        ComPtr<SimGroup> g(new SimGroup(space_, n, h, client, r, active, lcid));
+        if (deadband != nullptr) {
+            DWORD ignored = 0;
+            g->SetState(nullptr, &ignored, nullptr, nullptr, deadband, nullptr, nullptr);
+        }
+        const HRESULT q = g->QueryInterface(riid, reinterpret_cast<void**>(unk));
+        if (FAILED(q)) return q;
+        groups_[h] = g;
+        *server = h;
+        *revised = r;
+        return r != rate ? OPC_S_UNSUPPORTEDRATE : S_OK;
+    }
+    STDMETHODIMP GetErrorString(HRESULT error, LCID, LPWSTR* text) override {
+        return GetErrorString(error, text);
+    }
+    STDMETHODIMP GetGroupByName(LPCWSTR name, REFIID riid, LPUNKNOWN* unk) override {
+        if (name == nullptr || unk == nullptr) return E_INVALIDARG;
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& kv : groups_) {
+            if (kv.second->name() == name) {
+                return kv.second->QueryInterface(riid, reinterpret_cast<void**>(unk));
+            }
+        }
+        return E_INVALIDARG;
+    }
+    STDMETHODIMP GetStatus(OPCSERVERSTATUS** status) override {
+        if (status == nullptr) return E_INVALIDARG;
+        *status = co_array<OPCSERVERSTATUS>(1);
+        if (*status == nullptr) return E_OUTOFMEMORY;
+        std::lock_guard<std::mutex> lock(mutex_);
+        (*status)->ftStartTime = start_;
+        (*status)->ftCurrentTime = now_ft();
+        (*status)->ftLastUpdateTime = now_ft();
+        (*status)->dwServerState = OPC_STATUS_RUNNING;
+        (*status)->dwGroupCount = static_cast<DWORD>(groups_.size());
+        (*status)->wMajorVersion = 1;
+        (*status)->szVendorInfo = co_string(L"SpanCOM test simulation server");
+        return S_OK;
+    }
+    STDMETHODIMP RemoveGroup(OPCHANDLE h, BOOL) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return groups_.erase(h) != 0 ? S_OK : E_INVALIDARG;
+    }
+    STDMETHODIMP CreateGroupEnumerator(OPCENUMSCOPE, REFIID, LPUNKNOWN*) override {
+        return E_NOTIMPL;
+    }
+
+    // IOPCCommon
+    STDMETHODIMP SetLocaleID(LCID lcid) override {
+        lcid_ = lcid;
+        return S_OK;
+    }
+    STDMETHODIMP GetLocaleID(LCID* lcid) override {
+        if (lcid == nullptr) return E_INVALIDARG;
+        *lcid = lcid_;
+        return S_OK;
+    }
+    STDMETHODIMP QueryAvailableLocaleIDs(DWORD* count, LCID** lcids) override {
+        if (count == nullptr || lcids == nullptr) return E_INVALIDARG;
+        *count = 1;
+        *lcids = co_array<LCID>(1);
+        if (*lcids == nullptr) return E_OUTOFMEMORY;
+        (*lcids)[0] = LOCALE_SYSTEM_DEFAULT;
+        return S_OK;
+    }
+    STDMETHODIMP GetErrorString(HRESULT error, LPWSTR* text) override {
+        if (text == nullptr) return E_INVALIDARG;
+        wchar_t buf[64];
+        std::swprintf(buf, 64, L"error 0x%08lX", static_cast<unsigned long>(error));
+        *text = co_string(buf);
+        return S_OK;
+    }
+    STDMETHODIMP SetClientName(LPCWSTR) override { return S_OK; }
+
+private:
+    ProcessRef process_;
+    std::atomic<ULONG> refs_{0};
+    std::shared_ptr<AddressSpace> space_;
+    std::mutex mutex_;
+    std::map<OPCHANDLE, ComPtr<SimGroup>> groups_;
+    OPCHANDLE next_group_ = 1;
+    FILETIME start_;
+    LCID lcid_ = LOCALE_SYSTEM_DEFAULT;
+    SinkPoint<IOPCShutdown> point_;
+};
+
+// ------------------------------------------------------------ factory and main
+
+class Factory : public IClassFactory {
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IClassFactory) {
+            *ppv = static_cast<IClassFactory*>(this);
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }   // static object
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP CreateInstance(IUnknown* outer, REFIID riid, void** ppv) override {
+        if (outer != nullptr) return CLASS_E_NOAGGREGATION;
+        ComPtr<SimServer> s(new SimServer);
+        return s->QueryInterface(riid, ppv);
+    }
+    STDMETHODIMP LockServer(BOOL lock) override {
+        if (lock) {
+            CoAddRefServerProcess();
+        } else if (CoReleaseServerProcess() == 0) {
+            SetEvent(g_done);
+        }
+        return S_OK;
+    }
+};
+
+std::wstring guid_text(const GUID& g) {
+    wchar_t buf[64] = {};
+    if (StringFromGUID2(g, buf, 64) == 0) return std::wstring();
+    return buf;
+}
+
+LONG set_value(const std::wstring& key, const std::wstring& value) {
+    HKEY k = nullptr;
+    LONG r = RegCreateKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k,
+                             nullptr);
+    if (r != ERROR_SUCCESS) return r;
+    r = RegSetValueExW(k, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+                       static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+    return r;
+}
+
+int register_server() {
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const std::wstring clsid = guid_text(spancom::opcsim::CLSID_TestSim);
+    const std::wstring base = L"Software\\Classes\\";
+    LONG r = set_value(base + L"CLSID\\" + clsid, L"SpanCOM test simulation server");
+    if (r == ERROR_SUCCESS) r = set_value(base + L"CLSID\\" + clsid + L"\\LocalServer32",
+                                          L"\"" + std::wstring(exe) + L"\"");
+    if (r == ERROR_SUCCESS) r = set_value(base + L"CLSID\\" + clsid + L"\\ProgID",
+                                          spancom::opcsim::kProgId);
+    if (r == ERROR_SUCCESS) r = set_value(base + spancom::opcsim::kProgId + L"\\CLSID", clsid);
+    if (r == ERROR_SUCCESS) r = set_value(base + spancom::opcsim::kProgId + L"\\OPC", L"");
+    std::printf(r == ERROR_SUCCESS ? "registered for the current user\n"
+                                   : "registration failed\n");
+    return r == ERROR_SUCCESS ? 0 : 1;
+}
+
+int unregister_server() {
+    const std::wstring clsid = guid_text(spancom::opcsim::CLSID_TestSim);
+    RegDeleteTreeW(HKEY_CURRENT_USER, (L"Software\\Classes\\CLSID\\" + clsid).c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER,
+                   (std::wstring(L"Software\\Classes\\") + spancom::opcsim::kProgId).c_str());
+    std::printf("unregistered\n");
+    return 0;
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    const std::wstring arg = argc > 1 ? argv[1] : L"";
+    if (arg == L"-regserver" || arg == L"/regserver") return register_server();
+    if (arg == L"-unregserver" || arg == L"/unregserver") return unregister_server();
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
+    // Default security: any local caller of this user may connect (test only).
+    if (FAILED(CoInitializeSecurity(nullptr, -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_DEFAULT,
+                                    RPC_C_IMP_LEVEL_IDENTIFY, nullptr, EOAC_NONE, nullptr))) {
+        // Already set, or refused: COM's defaults apply, which suit a test.
+    }
+    g_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_release = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // auto-reset: one read each
+    if (g_done == nullptr || g_release == nullptr) {
+        CoUninitialize();
+        return 1;
+    }
+    static Factory factory;
+    DWORD cookie = 0;
+    HRESULT hr = CoRegisterClassObject(spancom::opcsim::CLSID_TestSim, &factory,
+                                       CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE | REGCLS_SUSPENDED,
+                                       &cookie);
+    if (SUCCEEDED(hr)) hr = CoResumeClassObjects();
+    if (SUCCEEDED(hr)) {
+        // Without -Embedding (started by hand) nothing holds the process:
+        // wait for a client for 30 s at most.
+        if (arg != L"-Embedding" && arg != L"/Embedding") {
+            WaitForSingleObject(g_done, 30000);
+        } else {
+            WaitForSingleObject(g_done, INFINITE);
+        }
+        CoRevokeClassObject(cookie);
+    }
+    CloseHandle(g_done);
+    CoUninitialize();
+    return SUCCEEDED(hr) ? 0 : 1;
+}
