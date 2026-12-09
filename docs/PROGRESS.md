@@ -7,7 +7,7 @@
 - **Working on:** WP-2.9, supervision of real servers. Brief: `docs/wp/WP-2.9.md`. **Branch:** `wp/2.9-server-supervision`.
   - [x] 1. Brief, ADR-0021, progress
   - [x] 2. Stable handles and session record (no change in behaviour; all earlier tests pass in all three builds)
-  - [ ] 3. Suspect state, status poll, down detection, bad quality, reconnect; TC-407, TC-408
+  - [x] 3. Suspect state, status poll, down detection, bad quality, reconnect; TC-407, TC-408 pass in all three builds
   - [ ] 4. Full run; merge
 - **After WP-2.9:** WP-2.10, WP-2.8, WP-2.12 (Part 3, 5.4).
 - **Finished:**

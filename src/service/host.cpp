@@ -254,6 +254,8 @@ Error Host::start() {
             for (const config::Exposure& x : p->config.exposures) {
                 if (x.link == cl.name) exposures.push_back(x);
             }
+            connector::ConnectorSettings cs;
+            cs.call_timeout_ms = cl.call_timeout_ms;  // the hang guard (REL-005)
             lp.connector = connector::Connector::create(
                 std::make_shared<connector::MuxTransport>(lp.mux),
                 [exposures](const std::wstring& name, connector::Exposure* out) {
@@ -265,7 +267,8 @@ Error Host::start() {
                         }
                     }
                     return false;
-                });
+                },
+                cs);
             *conn_holder = lp.connector;
         }
         if (lp.facade) lp.facade->attach(lp.mux);

@@ -2,6 +2,7 @@
 // -> server-side link -> connector -> test simulation server (the standard
 // automated bench, Part 2, 6.5). M-06 and M-07 meet only through the link.
 #include <windows.h>
+#include <tlhelp32.h>
 #include <ocidl.h>
 #include <olectl.h>
 #include <wrl/client.h>
@@ -72,6 +73,8 @@ struct Bench {
     std::shared_ptr<link::Link> client_link;
     std::shared_ptr<conn::Connector> connector;
     std::shared_ptr<fac::Facade> facade;
+    conn::ConnectorSettings connector_settings;  // supervision (WP-2.9)
+    std::uint32_t facade_timeout_ms = 30000;      // the product default (Part 2, 5.6)
 
     static link::LinkSettings settings(const char* name, spancom::config::LinkMode mode) {
         link::LinkSettings s;
@@ -112,7 +115,8 @@ struct Bench {
                                                 e->prog_id = L"SpanCOM.TestSim.1";
                                                 e->read_only = false;
                                                 return true;
-                                            });
+                                            },
+                                            connector_settings);
         *holder = connector;
         link::LinkSettings ls = settings("server", spancom::config::LinkMode::listen);
         ls.peer_check = transport::pin_fingerprint(client_id->fingerprint());
@@ -120,7 +124,7 @@ struct Bench {
         server_mux->attach(server_link, false);
         if (!server_link->start().ok()) return false;
         // Client side: the facade.
-        facade = fac::Facade::create(30000);  // the product default (Part 2, 5.6)
+        facade = fac::Facade::create(facade_timeout_ms);
         client_mux = link::Mux::create(timers, link::Mux::Settings(), facade->mux_handlers());
         facade->attach(client_mux);
         link::LinkSettings ds = settings("client", spancom::config::LinkMode::dial);
@@ -1089,6 +1093,252 @@ TEST_CASE("facade.wp27_discovery_local_and_over_link") {
         std::printf("    over the link: %u server(s), %u equal to the local list, the test server marked exposed\n",
                     static_cast<unsigned>(ids.size()), static_cast<unsigned>(same));
         CHECK(local.ok() && same == local.value().size());
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// The process of the test simulation server, ended as a crash would end it.
+int kill_opcsim() {
+    int killed = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof pe;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+        if (_wcsicmp(pe.szExeFile, L"spancom_opcsim.exe") == 0) {
+            HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
+            if (h != nullptr) {
+                if (TerminateProcess(h, 9)) ++killed;
+                WaitForSingleObject(h, 5000);
+                CloseHandle(h);
+            }
+        }
+    }
+    CloseHandle(snap);
+    return killed;
+}
+
+struct Session {
+    ComPtr<opc::IOPCServer> server;
+    ComPtr<opc::IOPCItemMgt> items;
+    ComPtr<opc::IOPCSyncIO> sync;
+    std::vector<opc::OPCHANDLE> h;
+    opc::OPCHANDLE group = 0;
+};
+
+bool open_session(IClassFactory* f, const std::vector<std::wstring>& ids, opc::OPCHANDLE client_group,
+                  DWORD rate, Session* s) {
+    if (FAILED(f->CreateInstance(nullptr, opc::IID_IOPCServer, reinterpret_cast<void**>(s->server.GetAddressOf())))) {
+        return false;
+    }
+    DWORD revised = 0;
+    if (FAILED(s->server->AddGroup(L"sup", TRUE, rate, client_group, nullptr, nullptr, 0, &s->group, &revised,
+                                   opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(s->items.GetAddressOf())))) {
+        return false;
+    }
+    std::vector<std::wstring> copy = ids;
+    std::vector<opc::OPCITEMDEF> defs(ids.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        defs[i] = opc::OPCITEMDEF();
+        defs[i].szItemID = &copy[i][0];
+        defs[i].bActive = TRUE;
+        defs[i].hClient = static_cast<opc::OPCHANDLE>(700 + i);
+    }
+    opc::OPCITEMRESULT* res = nullptr;
+    HRESULT* err = nullptr;
+    const HRESULT hr = s->items->AddItems(static_cast<DWORD>(ids.size()), defs.data(), &res, &err);
+    for (std::size_t i = 0; res && i < ids.size(); ++i) s->h.push_back(res[i].hServer);
+    CoTaskMemFree(res);
+    CoTaskMemFree(err);
+    s->items.As(&s->sync);
+    return hr == S_OK;
+}
+
+HRESULT read_one(Session& s, std::size_t index, LONG* value) {
+    opc::OPCITEMSTATE* st = nullptr;
+    HRESULT* e = nullptr;
+    opc::OPCHANDLE h = s.h[index];
+    const HRESULT hr = s.sync->Read(opc::OPC_DS_DEVICE, 1, &h, &st, &e);
+    if (st != nullptr) {
+        if (value != nullptr) *value = st[0].vDataValue.vt == VT_I4 ? st[0].vDataValue.lVal : 0;
+        VariantClear(&st[0].vDataValue);
+    }
+    CoTaskMemFree(st);
+    CoTaskMemFree(e);
+    return hr;
+}
+
+// Quality per data change for one client handle, in arrival order.
+class QualitySink : public opc::IOPCDataCallback {
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == opc::IID_IOPCDataCallback) {
+            *ppv = static_cast<opc::IOPCDataCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP OnDataChange(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n, opc::OPCHANDLE* c,
+                              VARIANT*, WORD* q, FILETIME*, HRESULT*) override {
+        std::lock_guard<std::mutex> lock(m_);
+        for (DWORD i = 0; i < n; ++i) seen_.push_back(std::make_pair(c[i], q[i]));
+        return S_OK;
+    }
+    STDMETHODIMP OnReadComplete(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD, opc::OPCHANDLE*,
+                                VARIANT*, WORD*, FILETIME*, HRESULT*) override { return S_OK; }
+    STDMETHODIMP OnWriteComplete(DWORD, opc::OPCHANDLE, HRESULT, DWORD, opc::OPCHANDLE*,
+                                 HRESULT*) override { return S_OK; }
+    STDMETHODIMP OnCancelComplete(DWORD, opc::OPCHANDLE) override { return S_OK; }
+    // The qualities seen for a client handle, from position "from" on.
+    std::vector<WORD> qualities(opc::OPCHANDLE client, std::size_t from = 0) {
+        std::lock_guard<std::mutex> lock(m_);
+        std::vector<WORD> out;
+        for (std::size_t i = from; i < seen_.size(); ++i) {
+            if (seen_[i].first == client) out.push_back(seen_[i].second);
+        }
+        return out;
+    }
+    std::size_t size() {
+        std::lock_guard<std::mutex> lock(m_);
+        return seen_.size();
+    }
+
+private:
+    std::atomic<ULONG> refs_{0};
+    std::mutex m_;
+    std::vector<std::pair<opc::OPCHANDLE, WORD>> seen_;
+};
+
+bool contains(const std::vector<WORD>& v, WORD q) {
+    for (WORD x : v) {
+        if (x == q) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("facade.tc407_hung_server") {
+    // TC-407 (REL-005): the server hangs in a call. The call fails at the
+    // time-out; while the hang lasts, the session's next call is refused at
+    // once and its items show bad quality (ADR-0021); another session goes
+    // on; after the hang the session works again with good values.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        bench.connector_settings.call_timeout_ms = 1500;
+        bench.facade_timeout_ms = 2000;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        Session a;
+        Session b;
+        CHECK(open_session(factory.Get(), {L"Hang.Read", L"Static.Int4"}, 61, 100, &a));
+        CHECK(open_session(factory.Get(), {L"Static.Int4", L"Control.ReleaseHang"}, 62, 100, &b));
+        ComPtr<IConnectionPointContainer> cpc;
+        a.items.As(&cpc);
+        ComPtr<IConnectionPoint> cp;
+        CHECK(cpc && SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<QualitySink> sink(new QualitySink);
+        DWORD cookie = 0;
+        CHECK(cp && SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+        CHECK(wait_until([&] { return contains(sink->qualities(701), opc::OPC_QUALITY_GOOD); }, 5000));
+
+        ULONGLONG t0 = GetTickCount64();
+        const HRESULT hung = read_one(a, 0, nullptr);
+        const ULONGLONG took = GetTickCount64() - t0;
+        std::printf("    hung read: 0x%08lX after %llu ms\n", static_cast<unsigned long>(hung), took);
+        CHECK(hung == static_cast<HRESULT>(spancom::codec::TUNNEL_E_TIMEOUT));
+        CHECK(took >= 1900 && took < 5000);
+        Sleep(300);  // the connector has marked the session suspect
+        t0 = GetTickCount64();
+        const HRESULT refused = read_one(a, 1, nullptr);
+        const ULONGLONG refused_ms = GetTickCount64() - t0;
+        std::printf("    next call on the hung session: 0x%08lX after %llu ms\n",
+                    static_cast<unsigned long>(refused), refused_ms);
+        CHECK(refused == static_cast<HRESULT>(spancom::codec::TUNNEL_E_SERVER_UNAVAILABLE));
+        CHECK(refused_ms < 1000);
+        CHECK(wait_until([&] { return contains(sink->qualities(701), opc::OPC_QUALITY_COMM_FAILURE); }, 3000));
+        LONG v = 0;
+        CHECK(read_one(b, 0, &v) == S_OK && v == 1234);  // the other session goes on
+        // Release the hang; the session recovers, with good quality again.
+        const std::size_t mark = sink->size();
+        VARIANT t;
+        VariantInit(&t);
+        t.vt = VT_BOOL;
+        t.boolVal = VARIANT_TRUE;
+        HRESULT* we = nullptr;
+        opc::OPCHANDLE rel = b.h[1];
+        CHECK(b.sync->Write(1, &rel, &t, &we) == S_OK);
+        CoTaskMemFree(we);
+        CHECK(wait_until([&] { return read_one(a, 1, &v) == S_OK; }, 5000));
+        CHECK(v == 1234);
+        CHECK(wait_until([&] { return contains(sink->qualities(701, mark), opc::OPC_QUALITY_GOOD); }, 5000));
+        std::printf("    after the release: read again works, Static.Int4 good again\n");
+        cp->Unadvise(cookie);
+        cp.Reset();
+        cpc.Reset();
+        a = Session();
+        b = Session();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("facade.tc408_server_restart") {
+    // TC-408 (REL-005): the real server stops (its process is killed while a
+    // subscription runs): bad quality, then automatic recovery without any
+    // call by the client.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        bench.connector_settings.status_poll_ms = 500;
+        bench.connector_settings.reconnect_first_ms = 500;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        Session a;
+        CHECK(open_session(factory.Get(), {L"Ramp.Int4", L"Static.Int4"}, 71, 100, &a));
+        ComPtr<IConnectionPointContainer> cpc;
+        a.items.As(&cpc);
+        ComPtr<IConnectionPoint> cp;
+        CHECK(cpc && SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<QualitySink> sink(new QualitySink);
+        DWORD cookie = 0;
+        CHECK(cp && SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+        CHECK(wait_until([&] { return contains(sink->qualities(701), opc::OPC_QUALITY_GOOD); }, 5000));
+        const std::size_t before = sink->size();
+        const ULONGLONG t0 = GetTickCount64();
+        const int killed = kill_opcsim();
+        std::printf("    test server processes ended: %d\n", killed);
+        CHECK(killed >= 1);
+        CHECK(wait_until([&] { return contains(sink->qualities(701, before), opc::OPC_QUALITY_COMM_FAILURE); }, 5000));
+        const ULONGLONG bad_ms = GetTickCount64() - t0;
+        const std::size_t after_bad = sink->size();
+        CHECK(wait_until([&] { return contains(sink->qualities(701, after_bad), opc::OPC_QUALITY_GOOD); }, 15000));
+        const ULONGLONG good_ms = GetTickCount64() - t0;
+        std::printf("    bad quality after %llu ms; good again after %llu ms (server started again, group rebuilt)\n",
+                    bad_ms, good_ms);
+        LONG v = 0;
+        CHECK(read_one(a, 1, &v) == S_OK && v == 1234);  // the same handles work again
+        cp->Unadvise(cookie);
+        cp.Reset();
+        cpc.Reset();
+        a = Session();
         bench.stop();
     }
     run_sim(L"-unregserver");

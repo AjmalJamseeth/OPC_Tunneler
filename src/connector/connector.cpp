@@ -77,14 +77,38 @@ codec::ItemValues values_of(DWORD transid, opc::OPCHANDLE group, HRESULT quality
     return m;
 }
 
+// The last value and timestamp the real server reported per item (client
+// group, client handle), so that a bad-quality report keeps them (ADR-0021).
+struct ValueCache {
+    std::mutex mutex;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, codec::ItemValue> last;
+    void put(const codec::ItemValues& m) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const codec::ItemValue& v : m.items) {
+            if (SUCCEEDED(static_cast<HRESULT>(v.error))) last[std::make_pair(m.client_group, v.client)] = v;
+        }
+    }
+    bool get(std::uint32_t group, std::uint32_t client, codec::ItemValue* out) {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = last.find(std::make_pair(group, client));
+        if (it == last.end()) return false;
+        *out = it->second;
+        return true;
+    }
+};
+
 // ------------------------------------------------------------ callback sinks
 
 // Receives the real server's callbacks for one session and sends them on.
 // COM calls it on its own threads; it holds no lock while sending.
 class Sink : public opc::IOPCDataCallback, public opc::IOPCShutdown {
 public:
-    Sink(std::shared_ptr<SessionTransport> transport, std::uint32_t channel)
-        : transport_(std::move(transport)), channel_(channel) {}
+    Sink(std::shared_ptr<SessionTransport> transport, std::uint32_t channel,
+         std::shared_ptr<ValueCache> cache, std::function<void()> on_shutdown)
+        : transport_(std::move(transport)),
+          channel_(channel),
+          cache_(std::move(cache)),
+          on_shutdown_(std::move(on_shutdown)) {}
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (ppv == nullptr) return E_POINTER;
@@ -113,9 +137,10 @@ public:
                       stamps == nullptr || errors == nullptr)) {
             return E_INVALIDARG;
         }
-        transport_->send(channel_, msg::kDataChange,
-                         codec::encode(values_of(transid, group, quality, error, n, clients,
-                                                 values, qualities, stamps, errors)));
+        const codec::ItemValues m =
+            values_of(transid, group, quality, error, n, clients, values, qualities, stamps, errors);
+        cache_->put(m);
+        transport_->send(channel_, msg::kDataChange, codec::encode(m));
         return S_OK;
     }
     STDMETHODIMP OnReadComplete(DWORD transid, opc::OPCHANDLE group, HRESULT quality,
@@ -125,9 +150,10 @@ public:
                       stamps == nullptr || errors == nullptr)) {
             return E_INVALIDARG;
         }
-        transport_->send(channel_, msg::kReadComplete,
-                         codec::encode(values_of(transid, group, quality, error, n, clients,
-                                                 values, qualities, stamps, errors)));
+        const codec::ItemValues m =
+            values_of(transid, group, quality, error, n, clients, values, qualities, stamps, errors);
+        cache_->put(m);
+        transport_->send(channel_, msg::kReadComplete, codec::encode(m));
         return S_OK;
     }
     STDMETHODIMP OnWriteComplete(DWORD transid, opc::OPCHANDLE group, HRESULT error, DWORD n,
@@ -155,6 +181,7 @@ public:
         codec::ShutdownNotice m;
         m.reason = reason != nullptr ? reason : L"";
         transport_->send(channel_, msg::kShutdownNotice, codec::encode(m));
+        if (on_shutdown_) on_shutdown_();  // the server is going: reconnect (REL-005)
         return S_OK;
     }
 
@@ -162,7 +189,28 @@ private:
     std::atomic<ULONG> refs_{0};
     std::shared_ptr<SessionTransport> transport_;
     std::uint32_t channel_;
+    std::shared_ptr<ValueCache> cache_;
+    std::function<void()> on_shutdown_;
 };
+
+// A call that failed because the real server process has gone (RPC_E_ and
+// RPC_S_ codes of a dead or unreachable server).
+bool server_gone(HRESULT hr) {
+    switch (static_cast<std::uint32_t>(hr)) {
+    case 0x80010108u:  // RPC_E_DISCONNECTED
+    case 0x80010007u:  // RPC_E_SERVER_DIED
+    case 0x80010012u:  // RPC_E_SERVER_DIED_DNE
+    case 0x800706BAu:  // RPC_S_SERVER_UNAVAILABLE
+    case 0x800706BEu:  // RPC_S_CALL_FAILED
+    case 0x800706BFu:  // RPC_S_CALL_FAILED_DNE
+    case 0x800401FDu:  // CO_E_OBJNOTCONNECTED
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::uint64_t now_ms() { return GetTickCount64(); }
 
 // CoTaskMem arrays returned by a server, freed when the scope ends.
 template <typename T>
@@ -179,11 +227,13 @@ struct CoArray {
 class Connector::Session {
 public:
     Session(std::shared_ptr<SessionTransport> transport, ExposureLookup lookup,
-            std::uint32_t channel, std::function<void()> on_open_failed)
+            std::uint32_t channel, std::function<void()> on_open_failed,
+            const ConnectorSettings& settings)
         : transport_(std::move(transport)),
           lookup_(std::move(lookup)),
           channel_(channel),
-          on_open_failed_(std::move(on_open_failed)) {
+          on_open_failed_(std::move(on_open_failed)),
+          settings_(settings) {
         thread_ = std::thread([this] { run(); });
     }
     ~Session() { stop(); }
@@ -258,7 +308,13 @@ private:
                 job = std::move(jobs_.front());
                 jobs_.pop_front();
             }
+            job_started_ = now_ms();
             job();
+            job_started_ = 0;
+            update_snapshot();
+            // The call that hung has returned: no longer suspect; current
+            // values replace the bad quality reported meanwhile.
+            if (suspect_.exchange(false) && !down_) refresh_all();
         }
         release_all();
         if (SUCCEEDED(com_init_)) CoUninitialize();
@@ -266,6 +322,235 @@ private:
 
     void respond(std::uint16_t type, std::uint32_t id, const std::string& body) {
         transport_->respond(channel_, type, id, body);
+    }
+
+public:
+    // From the connector's supervisor thread (REL-005): the hang guard, the
+    // status poll and the reconnect timing.
+    void supervise(std::uint64_t now) {
+        const std::uint64_t started = job_started_.load();
+        if (started != 0 && now - started > settings_.call_timeout_ms && !suspect_.exchange(true)) {
+            send_bad_quality();  // hung in a call: suspect
+        }
+        if (!opened_) return;
+        if (down_) {
+            if (now >= next_reconnect_.load() && !reconnect_pending_.exchange(true)) {
+                Session* self = this;
+                post([self] { self->reconnect(); });
+            }
+            return;
+        }
+        if (started == 0 && settings_.status_poll_ms != 0 &&
+            now - last_poll_.load() >= settings_.status_poll_ms && !poll_pending_.exchange(true)) {
+            Session* self = this;
+            post([self] { self->poll(); });
+        }
+    }
+    bool unavailable() const { return suspect_ || down_; }
+    // A response of the request's shape with the result alone (requests
+    // while the server is suspect or down).
+    void refuse_now(std::uint16_t type, std::uint32_t id, std::uint32_t code);
+    // The completion of an asynchronous call that cannot be carried out.
+    void complete_now(std::uint16_t type, const std::string& body, std::uint32_t code);
+
+private:
+    void update_snapshot() {
+        std::lock_guard<std::mutex> lock(snap_mutex_);
+        snapshot_.clear();
+        client_group_of_.clear();
+        for (const auto& kv : groups_) {
+            client_group_of_[kv.first] = kv.second.def.client_group;
+            if (!kv.second.def.active) continue;
+            std::vector<std::uint32_t>& v = snapshot_[kv.second.def.client_group];
+            for (const auto& it : kv.second.rec) {
+                if (it.second.def.active) v.push_back(it.second.def.client);
+            }
+        }
+    }
+
+    // Every active item of the session as bad, communication failure, with
+    // the last value seen (ADR-0021).
+    void send_bad_quality() {
+        std::map<std::uint32_t, std::vector<std::uint32_t>> snap;
+        {
+            std::lock_guard<std::mutex> lock(snap_mutex_);
+            snap = snapshot_;
+        }
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        for (const auto& kv : snap) {
+            if (kv.second.empty()) continue;
+            codec::ItemValues m;
+            m.client_group = kv.first;
+            m.master_quality = static_cast<std::uint32_t>(S_FALSE);
+            for (std::uint32_t client : kv.second) {
+                codec::ItemValue v;
+                if (!cache_->get(kv.first, client, &v)) v = codec::ItemValue();
+                v.client = client;
+                v.error = 0;
+                v.quality = opc::OPC_QUALITY_COMM_FAILURE;
+                v.timestamp = ft64(ft);
+                m.items.push_back(v);
+            }
+            transport_->send(channel_, msg::kDataChange, codec::encode(m));
+        }
+    }
+
+    void poll() {
+        last_poll_ = now_ms();
+        poll_pending_ = false;
+        if (!server_ || down_) return;
+        CoArray<opc::OPCSERVERSTATUS> st;
+        const HRESULT hr = server_->GetStatus(st.out());
+        if (st.p != nullptr) CoTaskMemFree(st.p->szVendorInfo);
+        if (FAILED(hr)) mark_down();  // a failed status call (REL-005)
+    }
+
+    void check(HRESULT hr) {
+        if (server_gone(hr)) mark_down();
+    }
+
+    // The real server has stopped: release its objects (the record stays),
+    // report bad quality, and reconnect later.
+    void mark_down() {
+        if (down_.exchange(true)) return;
+        for (auto& kv : groups_) release_group(kv.second);
+        if (shutdown_point_ && shutdown_cookie_ != 0) shutdown_point_->Unadvise(shutdown_cookie_);
+        shutdown_point_.Reset();
+        shutdown_cookie_ = 0;
+        browse_.Reset();
+        properties_.Reset();
+        server_.Reset();
+        send_bad_quality();
+        reconnect_delay_ = settings_.reconnect_first_ms;
+        next_reconnect_ = now_ms() + reconnect_delay_;
+    }
+
+    // Creates the server object again and rebuilds the groups and items from
+    // the record, then refreshes (REL-005, TUN-006 on the server side).
+    void reconnect() {
+        reconnect_pending_ = false;
+        if (!down_) return;
+        CLSID clsid;
+        HRESULT hr = CLSIDFromProgID(prog_id_.c_str(), &clsid);
+        if (SUCCEEDED(hr)) {
+            hr = CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER | CLSCTX_INPROC_SERVER,
+                                  opc::IID_IOPCServer, reinterpret_cast<void**>(server_.GetAddressOf()));
+        }
+        if (FAILED(hr) || !server_) {
+            server_.Reset();
+            reconnect_delay_ = reconnect_delay_ * 2 > settings_.reconnect_max_ms
+                                   ? settings_.reconnect_max_ms
+                                   : reconnect_delay_ * 2;
+            next_reconnect_ = now_ms() + reconnect_delay_;
+            return;
+        }
+        attach_server();
+        for (auto& kv : groups_) {
+            Group& g = kv.second;
+            LONG bias = g.def.time_bias;
+            FLOAT deadband = g.def.deadband;
+            opc::OPCHANDLE real = 0;
+            DWORD revised = 0;
+            const HRESULT ag = server_->AddGroup(
+                g.def.name.c_str(), g.def.active ? TRUE : FALSE, g.def.update_rate,
+                g.def.client_group, g.def.has_time_bias ? &bias : nullptr,
+                g.def.has_deadband ? &deadband : nullptr, g.def.lcid, &real, &revised,
+                opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(g.items.GetAddressOf()));
+            if (FAILED(ag) || !g.items) continue;  // the group's items stay bad
+            g.real = real;
+            connect_group(g);
+            std::vector<std::uint32_t> mine;
+            std::vector<std::wstring> paths;
+            std::vector<std::wstring> ids;
+            for (const auto& it : g.rec) {
+                mine.push_back(it.first);
+                paths.push_back(it.second.def.access_path);
+                ids.push_back(it.second.def.item_id);
+            }
+            if (mine.empty()) continue;
+            std::vector<opc::OPCITEMDEF> defs(mine.size());
+            for (std::size_t i = 0; i < mine.size(); ++i) {
+                const codec::ItemDef& d = g.rec[mine[i]].def;
+                defs[i] = opc::OPCITEMDEF();
+                defs[i].szAccessPath = &paths[i][0];
+                defs[i].szItemID = &ids[i][0];
+                defs[i].bActive = d.active ? TRUE : FALSE;
+                defs[i].hClient = d.client;
+                defs[i].vtRequestedDataType = d.requested_type;
+            }
+            CoArray<opc::OPCITEMRESULT> results;
+            CoArray<HRESULT> errors;
+            const DWORD n = static_cast<DWORD>(defs.size());
+            if (SUCCEEDED(g.items->AddItems(n, defs.data(), results.out(), errors.out())) &&
+                results.p != nullptr && errors.p != nullptr) {
+                for (DWORD i = 0; i < n; ++i) {
+                    g.rec[mine[i]].real = SUCCEEDED(errors.p[i]) ? results.p[i].hServer : 0;
+#pragma warning(suppress : 6001)
+                    BYTE* const blob = results.p[i].pBlob;
+                    CoTaskMemFree(blob);
+                }
+            }
+        }
+        down_ = false;
+        refresh_all();
+    }
+
+    // A refresh of every active group, with transaction 0: the values arrive
+    // as ordinary data changes and replace the bad quality.
+    void refresh_all() {
+        for (auto& kv : groups_) {
+            Group& g = kv.second;
+            if (!g.async || !g.def.active) continue;
+            bool any = false;
+            for (const auto& it : g.rec) any = any || it.second.def.active;
+            if (!any) continue;
+            DWORD cancel = 0;
+            g.async->Refresh2(opc::OPC_DS_DEVICE, 0, &cancel);
+        }
+    }
+
+    // The interfaces and connections of a (new) server object.
+    void attach_server() {
+        ComPtr<opc::IOPCCommon> common;
+        if (SUCCEEDED(server_.As(&common))) {
+            common->SetClientName(client_name_.c_str());
+            if (lcid_ != 0) common->SetLocaleID(lcid_);
+        }
+        Session* self = this;
+        sink_ = ComPtr<Sink>(new Sink(transport_, channel_, cache_, [self] {
+            self->post([self] { self->mark_down(); });
+        }));
+        ComPtr<IConnectionPointContainer> cpc;
+        shutdown_point_.Reset();
+        shutdown_cookie_ = 0;
+        if (SUCCEEDED(server_.As(&cpc)) &&
+            SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCShutdown, &shutdown_point_))) {
+            if (FAILED(shutdown_point_->Advise(static_cast<opc::IOPCShutdown*>(sink_.Get()),
+                                               &shutdown_cookie_))) {
+                shutdown_point_.Reset();
+                shutdown_cookie_ = 0;
+            }
+        }
+        browse_.Reset();
+        properties_.Reset();
+        server_.As(&browse_);
+        server_.As(&properties_);
+    }
+
+    // The group's other interfaces and its callback connection.
+    void connect_group(Group& g) {
+        g.items.As(&g.sync);
+        g.items.As(&g.async);
+        g.items.As(&g.state);
+        ComPtr<IConnectionPointContainer> cpc;
+        if (SUCCEEDED(g.items.As(&cpc)) &&
+            SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &g.point))) {
+            if (FAILED(g.point->Advise(static_cast<opc::IOPCDataCallback*>(sink_.Get()), &g.cookie))) {
+                g.point.Reset();
+                g.cookie = 0;
+            }
+        }
     }
 
     Group* group(std::uint32_t handle) {
@@ -341,6 +626,24 @@ private:
     ExposureLookup lookup_;
     std::uint32_t channel_;
     std::function<void()> on_open_failed_;
+    ConnectorSettings settings_;
+    std::shared_ptr<ValueCache> cache_ = std::make_shared<ValueCache>();
+    // Supervision (REL-005): set on the COM thread, read by the supervisor.
+    std::atomic<bool> opened_{false};
+    std::atomic<std::uint64_t> job_started_{0};  // 0: idle
+    std::atomic<bool> suspect_{false};
+    std::atomic<bool> down_{false};
+    std::atomic<bool> poll_pending_{false};
+    std::atomic<bool> reconnect_pending_{false};
+    std::atomic<std::uint64_t> last_poll_{0};
+    std::atomic<std::uint64_t> next_reconnect_{0};
+    std::uint32_t reconnect_delay_ = 0;  // COM thread
+    std::wstring prog_id_;               // COM thread
+    std::wstring client_name_;
+    DWORD lcid_ = 0;
+    std::mutex snap_mutex_;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> snapshot_;  // client group -> active clients
+    std::map<std::uint32_t, std::uint32_t> client_group_of_;       // connector group -> client group
     std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<std::function<void()>> jobs_;
@@ -367,19 +670,89 @@ private:
 // found by TC-307 in the AddressSanitizer build, where it delayed keep-alives
 // until the link was declared lost).
 void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std::string& body) {
+    // While the real server is hung or down, answered at once instead of
+    // queueing behind the hung call (REL-005; Part 2, risk R-04).
+    if (unavailable() && type != msg::kOpen) {
+        refuse_now(type, id, codec::TUNNEL_E_SERVER_UNAVAILABLE);
+        return;
+    }
     Session* self = this;
     post([self, type, id, body] { self->handle_request(type, id, body); });
 }
 
 void Connector::Session::message(std::uint16_t type, const std::string& body) {
+    if (unavailable()) {
+        complete_now(type, body, codec::TUNNEL_E_SERVER_UNAVAILABLE);
+        return;
+    }
     Session* self = this;
     post([self, type, body] { self->handle_message(type, body); });
+}
+
+void Connector::Session::refuse_now(std::uint16_t type, std::uint32_t id, std::uint32_t code) {
+    std::string body;
+    switch (type) {
+    case msg::kOpen: { codec::OpenAck r; r.result = code; body = codec::encode(r); break; }
+    case msg::kGetStatus: { codec::StatusResult r; r.result = code; body = codec::encode(r); break; }
+    case msg::kAddGroup: { codec::AddGroupResult r; r.result = code; body = codec::encode(r); break; }
+    case msg::kSetGroupState: { codec::SetGroupStateResult r; r.result = code; body = codec::encode(r); break; }
+    case msg::kAddItems:
+    case msg::kValidateItems: { codec::AddItemsResult r; r.result = code; body = codec::encode(r); break; }
+    case msg::kRemoveItems:
+    case msg::kSetActive:
+    case msg::kSetDatatype:
+    case msg::kWrite: { codec::ItemErrors r; r.result = code; body = codec::encode(r); break; }
+    case msg::kRead: { codec::ReadResult r; r.result = code; body = codec::encode(r); break; }
+    case msg::kBrowse: { codec::BrowseResult r; r.result = code; body = codec::encode(r); break; }
+    case msg::kGetProperties: { codec::Properties r; r.result = code; body = codec::encode(r); break; }
+    default: { codec::ResultOnly r; r.result = code; body = codec::encode(r); break; }
+    }
+    respond(static_cast<std::uint16_t>(type + 1), id, body);  // every response is request + 1
+}
+
+void Connector::Session::complete_now(std::uint16_t type, const std::string& body,
+                                      std::uint32_t code) {
+    codec::CodecError e;
+    auto client_group = [this](std::uint32_t group) {
+        std::lock_guard<std::mutex> lock(snap_mutex_);
+        auto it = client_group_of_.find(group);
+        return it == client_group_of_.end() ? 0u : it->second;
+    };
+    if (type == msg::kAsyncRead) {
+        codec::AsyncRead m;
+        if (!codec::decode(body, &m, &e)) return;
+        codec::ItemValues c;
+        c.client_group = client_group(m.server_group);
+        c.transaction = m.transaction;
+        c.master_error = code;
+        transport_->send(channel_, msg::kReadComplete, codec::encode(c));
+    } else if (type == msg::kAsyncWrite) {
+        codec::AsyncWrite m;
+        if (!codec::decode(body, &m, &e)) return;
+        codec::WriteComplete c;
+        c.client_group = client_group(m.server_group);
+        c.transaction = m.transaction;
+        c.master_error = code;
+        transport_->send(channel_, msg::kWriteComplete, codec::encode(c));
+    } else if (type == msg::kRefresh) {
+        codec::Refresh m;
+        if (!codec::decode(body, &m, &e)) return;
+        codec::ItemValues c;
+        c.client_group = client_group(m.server_group);
+        c.transaction = m.transaction;
+        c.master_error = code;
+        transport_->send(channel_, msg::kDataChange, codec::encode(c));
+    }
 }
 
 // On the session's thread: decode, then carry out (the do_ functions run
 // at once, in order, on this same thread).
 void Connector::Session::handle_request(std::uint16_t type, std::uint32_t id,
                                         const std::string& body) {
+    if (down_ && type != msg::kOpen) {
+        refuse_now(type, id, codec::TUNNEL_E_SERVER_UNAVAILABLE);
+        return;
+    }
     Session* self = this;
     codec::CodecError e;
     auto refuse = [&](std::uint16_t response, const std::string& refusal) {
@@ -514,6 +887,10 @@ void Connector::Session::handle_request(std::uint16_t type, std::uint32_t id,
 }
 
 void Connector::Session::handle_message(std::uint16_t type, const std::string& body) {
+    if (down_) {
+        complete_now(type, body, codec::TUNNEL_E_SERVER_UNAVAILABLE);
+        return;
+    }
     Session* self = this;
     codec::CodecError e;
     switch (type) {
@@ -564,21 +941,10 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
         }
         if (server_) {
             read_only_ = exposure.read_only;
-            ComPtr<opc::IOPCCommon> common;
-            if (SUCCEEDED(server_.As(&common))) {
-                common->SetClientName(m.client_name.c_str());
-                if (m.lcid != 0) common->SetLocaleID(m.lcid);
-            }
-            sink_ = ComPtr<Sink>(new Sink(transport_, channel_));
-            ComPtr<IConnectionPointContainer> cpc;
-            if (SUCCEEDED(server_.As(&cpc)) &&
-                SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCShutdown, &shutdown_point_))) {
-                if (FAILED(shutdown_point_->Advise(
-                        static_cast<opc::IOPCShutdown*>(sink_.Get()), &shutdown_cookie_))) {
-                    shutdown_point_.Reset();
-                    shutdown_cookie_ = 0;
-                }
-            }
+            prog_id_ = exposure.prog_id;
+            client_name_ = m.client_name;
+            lcid_ = m.lcid;
+            attach_server();
             CoArray<opc::OPCSERVERSTATUS> st;
             if (SUCCEEDED(server_->GetStatus(st.out())) && st.p != nullptr) {
                 ack.status = status_of(*st.p);
@@ -586,8 +952,9 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
             }
             // Optional interfaces (DA 4.2.1): the facade offers browsing only
             // when the real server does.
-            if (SUCCEEDED(server_.As(&browse_))) ack.interfaces |= codec::kInterfaceBrowse;
-            server_.As(&properties_);
+            if (browse_) ack.interfaces |= codec::kInterfaceBrowse;
+            opened_ = true;
+            last_poll_ = now_ms();
         }
     }
     respond(msg::kOpenAck, id, codec::encode(ack));
@@ -634,18 +1001,7 @@ void Connector::Session::do_add_group(std::uint32_t id, const codec::AddGroup& m
                                          reinterpret_cast<LPUNKNOWN*>(g.items.GetAddressOf()));
     r.result = static_cast<std::uint32_t>(hr);
     if (SUCCEEDED(hr) && g.items) {
-        g.items.As(&g.sync);
-        g.items.As(&g.async);
-        g.items.As(&g.state);
-        ComPtr<IConnectionPointContainer> cpc;
-        if (SUCCEEDED(g.items.As(&cpc)) &&
-            SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &g.point))) {
-            if (FAILED(g.point->Advise(static_cast<opc::IOPCDataCallback*>(sink_.Get()),
-                                       &g.cookie))) {
-                g.point.Reset();
-                g.cookie = 0;
-            }
-        }
+        connect_group(g);
         g.real = handle;
         g.def = m;
         g.def.update_rate = revised;
@@ -847,6 +1203,7 @@ void Connector::Session::do_read(std::uint32_t id, const codec::Read& m) {
     const HRESULT hr =
         g->sync->Read(static_cast<opc::OPCDATASOURCE>(m.source), n, h.data(), states.out(),
                       errors.out());
+    check(hr);
     r.result = static_cast<std::uint32_t>(hr);
     if (SUCCEEDED(hr) && states.p != nullptr && errors.p != nullptr) {
         r.items.resize(n);
@@ -886,6 +1243,7 @@ void Connector::Session::do_write(std::uint32_t id, const codec::Write& m) {
         } else {
             CoArray<HRESULT> errors;
             const HRESULT hr = g->sync->Write(n, h.data(), values.data(), errors.out());
+            check(hr);
             r.result = static_cast<std::uint32_t>(hr);
             if (SUCCEEDED(hr) && errors.p != nullptr) r.errors.assign(errors.p, errors.p + n);
         }
@@ -1047,8 +1405,12 @@ void Connector::Session::do_async_read(const codec::AsyncRead& m) {
                             errors.out());
         if (SUCCEEDED(hr)) g->cancel_ids[m.transaction] = cancel;
     }
+    check(hr);
     if (FAILED(hr)) {
+        // With the client group, so that the facade can deliver it (one
+        // completion per call; found in WP-2.9).
         codec::ItemValues c;
+        c.client_group = g != nullptr ? g->def.client_group : 0;
         c.transaction = m.transaction;
         c.master_error = static_cast<std::uint32_t>(hr);
         transport_->send(channel_, msg::kReadComplete, codec::encode(c));
@@ -1079,8 +1441,10 @@ void Connector::Session::do_async_write(const codec::AsyncWrite& m) {
         }
         for (VARIANT& v : values) VariantClear(&v);
     }
+    check(hr);
     if (FAILED(hr)) {
         codec::WriteComplete c;
+        c.client_group = g != nullptr ? g->def.client_group : 0;
         c.transaction = m.transaction;
         c.master_error = static_cast<std::uint32_t>(hr);
         transport_->send(channel_, msg::kWriteComplete, codec::encode(c));
@@ -1096,8 +1460,10 @@ void Connector::Session::do_refresh(const codec::Refresh& m) {
                                 &cancel);
         if (SUCCEEDED(hr)) g->cancel_ids[m.transaction] = cancel;
     }
+    check(hr);
     if (FAILED(hr)) {
         codec::ItemValues c;
+        c.client_group = g != nullptr ? g->def.client_group : 0;
         c.transaction = m.transaction;
         c.master_error = static_cast<std::uint32_t>(hr);
         transport_->send(channel_, msg::kDataChange, codec::encode(c));
@@ -1117,14 +1483,48 @@ void Connector::Session::do_cancel(const codec::Cancel& m) {
 // ------------------------------------------------------------ connector
 
 std::shared_ptr<Connector> Connector::create(std::shared_ptr<SessionTransport> transport,
-                                             ExposureLookup lookup) {
-    return std::shared_ptr<Connector>(new Connector(std::move(transport), std::move(lookup)));
+                                             ExposureLookup lookup,
+                                             const ConnectorSettings& settings) {
+    return std::shared_ptr<Connector>(
+        new Connector(std::move(transport), std::move(lookup), settings));
 }
 
-Connector::Connector(std::shared_ptr<SessionTransport> transport, ExposureLookup lookup)
-    : transport_(std::move(transport)), lookup_(std::move(lookup)) {}
+Connector::Connector(std::shared_ptr<SessionTransport> transport, ExposureLookup lookup,
+                     const ConnectorSettings& settings)
+    : transport_(std::move(transport)), lookup_(std::move(lookup)), settings_(settings) {
+    supervisor_ = std::thread([this] { supervise(); });
+}
 
-Connector::~Connector() { close_all(); }
+Connector::~Connector() {
+    {
+        std::lock_guard<std::mutex> lock(supervisor_mutex_);
+        supervisor_stop_ = true;
+    }
+    supervisor_cv_.notify_all();
+    if (supervisor_.joinable()) supervisor_.join();
+    close_all();
+}
+
+// Every 100 ms: each session's hang guard, status poll and reconnect timing
+// (REL-005). It only queues work; no COM call is made here.
+void Connector::supervise() {
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lock(supervisor_mutex_);
+            if (supervisor_cv_.wait_for(lock, std::chrono::milliseconds(100),
+                                        [this] { return supervisor_stop_; })) {
+                return;
+            }
+        }
+        std::vector<std::shared_ptr<Session>> all;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto& kv : sessions_) all.push_back(kv.second);
+        }
+        const std::uint64_t now = now_ms();
+        for (const auto& s : all) s->supervise(now);
+    }
+}
 
 std::shared_ptr<Connector::Session> Connector::session_for(std::uint32_t channel, bool create) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1140,7 +1540,7 @@ std::shared_ptr<Connector::Session> Connector::session_for(std::uint32_t channel
         }).detach();
     };
     std::shared_ptr<Session> s =
-        std::make_shared<Session>(transport_, lookup_, channel, on_open_failed);
+        std::make_shared<Session>(transport_, lookup_, channel, on_open_failed, settings_);
     sessions_[channel] = s;
     return s;
 }
