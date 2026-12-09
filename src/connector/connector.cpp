@@ -15,6 +15,7 @@
 #include "codec/messages.h"
 #include "codec/session.h"
 #include "codec/tunnel_errors.h"
+#include "discovery/discovery.h"
 #include "opc/opc_da.h"
 
 namespace spancom {
@@ -1068,6 +1069,38 @@ std::shared_ptr<Connector::Session> Connector::session_for(std::uint32_t channel
 
 void Connector::on_request(std::uint32_t channel, std::uint16_t type, std::uint32_t request_id,
                            const std::string& body) {
+    if (type == msg::kListServers) {
+        // Discovery (TUN-005), on a thread of its own: it uses COM, which the
+        // link's threads never do (ADR-0016). Listing starts no server.
+        std::shared_ptr<SessionTransport> transport = transport_;
+        ExposureLookup lookup = lookup_;
+        std::thread([transport, lookup, channel, request_id] {
+            codec::ServerList list;
+            const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            if (FAILED(com)) {
+                list.result = static_cast<std::uint32_t>(com);
+            } else {
+                Result<std::vector<discovery::ServerInfo>> found = discovery::list_da_servers();
+                if (!found.ok()) {
+                    list.result = static_cast<std::uint32_t>(E_FAIL);
+                } else {
+                    for (const discovery::ServerInfo& s : found.value()) {
+                        codec::ServerEntry e;
+                        e.prog_id = s.prog_id;
+                        e.description = s.description;
+                        e.clsid = s.clsid;
+                        e.versions = s.versions;
+                        Exposure x;
+                        e.exposed = !s.prog_id.empty() && lookup && lookup(s.prog_id, &x);
+                        list.servers.push_back(e);
+                    }
+                }
+                CoUninitialize();
+            }
+            transport->respond(channel, msg::kServerList, request_id, codec::encode(list));
+        }).detach();
+        return;
+    }
     std::shared_ptr<Session> s = session_for(channel, type == msg::kOpen);
     if (!s) {
         // A request on a channel without a session: answered, never ignored.

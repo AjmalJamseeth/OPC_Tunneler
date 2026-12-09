@@ -1315,6 +1315,9 @@ int register_server() {
                                           spancom::opcsim::kProgId);
     if (r == ERROR_SUCCESS) r = set_value(base + spancom::opcsim::kProgId + L"\\CLSID", clsid);
     if (r == ERROR_SUCCESS) r = set_value(base + spancom::opcsim::kProgId + L"\\OPC", L"");
+    // Registered under the OPC DA 2.0 category, as a real server is (5.1).
+    if (r == ERROR_SUCCESS) r = set_value(base + L"CLSID\\" + clsid + L"\\Implemented Categories\\" +
+                                              guid_text(CATID_OPCDAServer20), L"");
     std::printf(r == ERROR_SUCCESS ? "registered for the current user\n"
                                    : "registration failed\n");
     return r == ERROR_SUCCESS ? 0 : 1;

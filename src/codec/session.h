@@ -284,6 +284,20 @@ struct Properties {
     std::vector<PropertyEntry> items;
 };
 
+// LIST_SERVERS (request, empty body; on any channel) and SERVER_LIST
+// (response): the DA servers installed on the server-side node (TUN-005).
+struct ServerEntry {
+    std::wstring prog_id;
+    std::wstring description;
+    std::wstring clsid;
+    std::uint32_t versions = 0;  // bit 0: DA 1.0, bit 1: DA 2.0
+    bool exposed = false;        // exposed on this link
+};
+struct ServerList {
+    std::uint32_t result = 0;
+    std::vector<ServerEntry> servers;
+};
+
 // CANCEL_COMPLETE (message).
 struct CancelComplete {
     std::uint32_t client_group = 0;
@@ -324,6 +338,7 @@ SPANCOM_SESSION_CODEC(Browse)
 SPANCOM_SESSION_CODEC(BrowseResult)
 SPANCOM_SESSION_CODEC(GetProperties)
 SPANCOM_SESSION_CODEC(Properties)
+SPANCOM_SESSION_CODEC(ServerList)
 #undef SPANCOM_SESSION_CODEC
 
 }  // namespace codec

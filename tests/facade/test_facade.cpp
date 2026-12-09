@@ -20,6 +20,7 @@
 #include "codec/session.h"
 #include "codec/tunnel_errors.h"
 #include "connector/connector.h"
+#include "discovery/discovery.h"
 #include "facade/facade.h"
 #include "link/link.h"
 #include "link/mux.h"
@@ -106,7 +107,8 @@ struct Bench {
         server_mux = link::Mux::create(timers, link::Mux::Settings(), sh);
         connector = conn::Connector::create(std::make_shared<conn::MuxTransport>(server_mux),
                                             [](const std::wstring& n, conn::Exposure* e) {
-                                                if (n != L"Plant.Sim") return false;
+                                                // By exposure name, or by ProgID as the host's lookup does.
+                                                if (n != L"Plant.Sim" && n != L"SpanCOM.TestSim.1") return false;
                                                 e->prog_id = L"SpanCOM.TestSim.1";
                                                 e->read_only = false;
                                                 return true;
@@ -1043,6 +1045,50 @@ TEST_CASE("facade.tc310_browse_and_properties_equal") {
         std::printf("    %u lines compared, %u different\n", static_cast<unsigned>(a.size()),
                     static_cast<unsigned>(diffs));
         CHECK(diffs == 0);
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("facade.wp27_discovery_local_and_over_link") {
+    // TUN-005: the installed DA servers by component category (DA 5.1),
+    // locally and from the paired node (LIST_SERVERS). No server is started.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        spancom::Result<std::vector<spancom::discovery::ServerInfo>> local =
+            spancom::discovery::list_da_servers();
+        CHECK(local.ok());
+        bool sim_found = false;
+        if (local.ok()) {
+            for (const spancom::discovery::ServerInfo& s : local.value()) {
+                if (s.prog_id == L"SpanCOM.TestSim.1") {
+                    sim_found = true;
+                    std::printf("    local: %ls, versions %u, \"%ls\"\n", s.prog_id.c_str(), s.versions,
+                                s.description.c_str());
+                    CHECK((s.versions & spancom::discovery::kDa20) != 0);
+                    CHECK(s.description == L"SpanCOM test simulation server");
+                }
+            }
+            std::printf("    %u DA server(s) installed here\n", static_cast<unsigned>(local.value().size()));
+        }
+        CHECK(sim_found);
+        Bench bench;
+        CHECK(bench.start());
+        std::vector<std::wstring> ids;
+        std::vector<bool> exposed;
+        const HRESULT hr = bench.facade->list_remote_servers(&ids, &exposed);
+        CHECK(hr == S_OK);
+        CHECK(local.ok() && ids.size() == local.value().size());
+        std::size_t same = 0;
+        for (std::size_t i = 0; local.ok() && i < ids.size() && i < local.value().size(); ++i) {
+            if (ids[i] == local.value()[i].prog_id) ++same;
+            if (ids[i] == L"SpanCOM.TestSim.1") CHECK(exposed[i]);
+            else CHECK(!exposed[i]);
+        }
+        std::printf("    over the link: %u server(s), %u equal to the local list, the test server marked exposed\n",
+                    static_cast<unsigned>(ids.size()), static_cast<unsigned>(same));
+        CHECK(local.ok() && same == local.value().size());
         bench.stop();
     }
     run_sim(L"-unregserver");

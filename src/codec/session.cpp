@@ -676,5 +676,35 @@ bool decode(const std::string& p, Properties* m, CodecError* e, const Limits& l)
     });
 }
 
+std::string encode(const ServerList& m) {
+    Writer w;
+    w.u32(m.result);
+    w.u32(static_cast<std::uint32_t>(m.servers.size()));
+    for (const ServerEntry& x : m.servers) {
+        w.string(x.prog_id);
+        w.string(x.description);
+        w.string(x.clsid);
+        w.u32(x.versions);
+        put_bool(w, x.exposed);
+    }
+    return w.take();
+}
+bool decode(const std::string& p, ServerList* m, CodecError* e, const Limits& l) {
+    return decode_with(p, m, e, l, [](Reader& r, ServerList* x) {
+        std::uint32_t n = 0;
+        if (!r.u32(&x->result) || !r.count(&n, 4 + 4 + 4 + 4 + 1, "servers")) return false;
+        x->servers.resize(n);
+        for (ServerEntry& y : x->servers) {
+            if (!get_text(r, &y.prog_id, kMaxItemIdChars, "ProgID") ||
+                !get_text(r, &y.description, kMaxItemIdChars, "description") ||
+                !get_text(r, &y.clsid, kMaxItemIdChars, "class") || !r.u32(&y.versions) ||
+                !get_bool(r, &y.exposed)) {
+                return false;
+            }
+        }
+        return true;
+    });
+}
+
 }  // namespace codec
 }  // namespace spancom
