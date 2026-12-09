@@ -31,3 +31,53 @@
 2. Connector: VALIDATE_ITEMS. Facade: group object, AddGroup, GetGroupByName, RemoveGroup, item management with handle maps, synchronous read and write.
 3. Equality tests TC-303 to TC-306; TC-307.
 4. Full run; merge.
+
+## Result (9 December 2026)
+
+`build.cmd full`, after the last change:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 252
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 252
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 252
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+**TC-303 to TC-306 (`facade.tc303_to_tc306_equal_to_direct`):** every line of the transcript was the same directly and through the tunnel. Among them:
+
+- `AddGroup rate 10: 0004000D revised 100`;
+- `AddGroup duplicate name: C004000C`;
+- `GetState: 00000000 rate 100 active 1 name eq client 7 handle matches 1`;
+- `SetState rate 2000: 00000000 revised 2000`;
+- `AddItems: 00000001 [00000000 vt3 r1] [00000000 vt3 r3] [C0040007 vt0 r0] [C0040008 vt0 r0] [00000000 vt3 r1]` (valid, valid, unknown, invalid, duplicate);
+- `ValidateItems: 00000001 [00000000 vt5] [C0040007 vt0]`;
+- device and cache reads, with one item made inactive;
+- `Write: 00000001 [00000000] [C0040004] [C0040006]` (good, bad type, read-only), then the value read back;
+- `RemoveItems: 00000001 [00000000] [C0040001]`;
+- `RemoveGroup: 00000000`.
+
+Timestamps were not compared: the two runs use separate server instances. The tunnel carries timestamps unchanged; that is covered by the codec round trip of WP-1.4.
+
+**TC-307:**
+- modern build: `session 1: 25000 items added and read back in 156 ms; client handles wrong: 0`, and the same for session 2;
+- AddressSanitizer build: 11.8 s for one session, also with no handle wrong.
+
+**Found and fixed:** the connector decoded each request on the link's thread. With 25 000 items in the AddressSanitizer build, this held up keep-alives until the link was declared lost (TC-307). Requests are now decoded on the session's thread (ADR-0016).
+
+**Disclosed test changes:**
+- WP-2.2's `facade.server_object_loopback` checked that AddGroup returned E_NOTIMPL, a placeholder that its brief said WP-2.3 would replace. It now checks that AddGroup and RemoveGroup succeed.
+- In the new equality script, GetState was first called with some output pointers empty. Through COM's proxy (the direct run) that is refused before the server is called. The script now passes every pointer, as a client must.
+- The test bench's call time-out was raised from 10 s to the product default of 30 s (Part 2, 5.6), for the AddressSanitizer build.
+
+**Intermittent under load, recorded:**
+- One full run failed `peer.fuzz_frames_over_tls` in the AddressSanitizer build: fewer than 50 TLS connections in 20 s, on a busy laptop. Run alone afterwards it made 85 and 82, as in WP-1.8 (86). The threshold was not changed.
+- With TC-108 (WP-2.2), these are throughput and timing tests that dip when the laptop is busy; to be watched on the lab machines.
+- Another full run stopped in static analysis on a VARIANT in the test server that was not initialized on every path. It was fixed.
+- The final run above passed throughout.
+
+**Still to come:** cache reads from the facade's last values, which need subscriptions (WP-2.4); the item enumerator and CloneGroup (WP-2.12).
