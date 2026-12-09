@@ -1,5 +1,7 @@
 # M-06 DA facade (WP-2.2): COM registration and server objects.
 add_library(spancom_facade STATIC
+  facade.cpp
+  facade.h
   registration.cpp
   registration.h
 )

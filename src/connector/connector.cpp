@@ -178,8 +178,11 @@ struct CoArray {
 class Connector::Session {
 public:
     Session(std::shared_ptr<SessionTransport> transport, ExposureLookup lookup,
-            std::uint32_t channel)
-        : transport_(std::move(transport)), lookup_(std::move(lookup)), channel_(channel) {
+            std::uint32_t channel, std::function<void()> on_open_failed)
+        : transport_(std::move(transport)),
+          lookup_(std::move(lookup)),
+          channel_(channel),
+          on_open_failed_(std::move(on_open_failed)) {
         thread_ = std::thread([this] { run(); });
     }
     ~Session() { stop(); }
@@ -292,6 +295,7 @@ private:
     std::shared_ptr<SessionTransport> transport_;
     ExposureLookup lookup_;
     std::uint32_t channel_;
+    std::function<void()> on_open_failed_;
     std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<std::function<void()>> jobs_;
@@ -494,6 +498,12 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
         }
     }
     respond(msg::kOpenAck, id, codec::encode(ack));
+    if (FAILED(static_cast<HRESULT>(ack.result)) && !server_ && on_open_failed_) {
+        // A session whose OPEN failed ends at once (found by the WP-2.2
+        // loop-back test: it used to stay, with its thread, until the link
+        // went down).
+        on_open_failed_();
+    }
 }
 
 void Connector::Session::do_status(std::uint32_t id) {
@@ -840,7 +850,16 @@ std::shared_ptr<Connector::Session> Connector::session_for(std::uint32_t channel
     auto it = sessions_.find(channel);
     if (it != sessions_.end()) return it->second;
     if (!create) return nullptr;
-    std::shared_ptr<Session> s = std::make_shared<Session>(transport_, lookup_, channel);
+    std::weak_ptr<Connector> weak = shared_from_this();
+    // Runs on the session's own thread: the session is ended from another
+    // thread, which holds it until its thread has finished.
+    auto on_open_failed = [weak, channel] {
+        std::thread([weak, channel] {
+            if (auto self = weak.lock()) self->end_session(channel);
+        }).detach();
+    };
+    std::shared_ptr<Session> s =
+        std::make_shared<Session>(transport_, lookup_, channel, on_open_failed);
     sessions_[channel] = s;
     return s;
 }
@@ -859,6 +878,18 @@ void Connector::on_request(std::uint32_t channel, std::uint16_t type, std::uint3
     s->request(type, request_id, body);
 }
 
+void Connector::end_session(std::uint32_t channel) {
+    std::shared_ptr<Session> s;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(channel);
+        if (it == sessions_.end()) return;
+        s = it->second;
+        sessions_.erase(it);
+    }
+    s->stop();
+}
+
 void Connector::on_message(std::uint32_t channel, std::uint16_t type, const std::string& payload) {
     if (type == msg::kCloseSession) {
         std::shared_ptr<Session> s;
@@ -867,7 +898,7 @@ void Connector::on_message(std::uint32_t channel, std::uint16_t type, const std:
             auto it = sessions_.find(channel);
             if (it == sessions_.end()) return;
             s = it->second;
-            sessions_.erase(it);
+            sessions_.erase(it);  // gone from the table at once
         }
         // Stopped off the link's thread: the session's COM thread may be
         // inside a slow call to the real server.

@@ -83,6 +83,7 @@ private:
     class Session;
     Connector(std::shared_ptr<SessionTransport> transport, ExposureLookup lookup);
     std::shared_ptr<Session> session_for(std::uint32_t channel, bool create);
+    void end_session(std::uint32_t channel);
 
     std::shared_ptr<SessionTransport> transport_;
     ExposureLookup lookup_;

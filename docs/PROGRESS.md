@@ -7,7 +7,7 @@
 - **Working on:** WP-2.2, the facade skeleton. Brief: `docs/wp/WP-2.2.md`. **Branch:** `wp/2.2-facade-skeleton`.
   - [x] 1. Brief, citations, progress (DA-001's interface set confirmed from DA 2.05a 4.2.1)
   - [x] 2. Registration and its tests (entries per DA 5.1/5.2, category lookup, local-only permissions, removal; all three builds)
-  - [ ] 3. Facade server object, class factory, session over the link
+  - [x] 3. Facade server object, class factory, session over the link (loop-back: GetStatus through the tunnel, shutdown on the client thread, refusals; found and fixed a connector leak: a session whose OPEN failed stayed open)
   - [ ] 4. Roles in the host; end-to-end test with two console processes
   - [ ] 5. Administrator script (TC-301, TC-302); full run; merge
 - **Finished:**

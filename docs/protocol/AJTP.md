@@ -192,6 +192,11 @@ Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved
 
 **Results:** HRESULT values as the real server returned them, or a tunnel error code (section 7).
 
+**Ending a session:**
+
+- A session ends with CLOSE_SESSION from the client side, or when the link goes down.
+- A session whose OPEN failed ends at once on the server side. The client side still sends CLOSE_SESSION, which then has no effect.
+
 **Encoding:**
 
 - Integers are little-endian (section 3).
