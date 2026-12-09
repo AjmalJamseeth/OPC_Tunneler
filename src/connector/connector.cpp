@@ -221,7 +221,16 @@ public:
     void handle_message(std::uint16_t type, const std::string& body);
 
 private:
+    // A group as the facade sees it: the connector's own handles for the
+    // group and its items, mapped to the real server's, with the settings and
+    // item definitions kept so that the session can be rebuilt after the real
+    // server comes back (WP-2.9).
+    struct Item {
+        std::uint32_t real = 0;  // the real server's item handle
+        codec::ItemDef def;      // as added; active and type kept current
+    };
     struct Group {
+        // The real server's objects (released when it goes away).
         ComPtr<opc::IOPCItemMgt> items;
         ComPtr<opc::IOPCSyncIO> sync;
         ComPtr<opc::IOPCAsyncIO2> async;
@@ -229,6 +238,11 @@ private:
         ComPtr<IConnectionPoint> point;
         DWORD cookie = 0;
         std::map<std::uint32_t, DWORD> cancel_ids;  // transaction -> cancel ID
+        // The record.
+        std::uint32_t real = 0;  // the real server's group handle
+        codec::AddGroup def;     // settings, kept current
+        std::map<std::uint32_t, Item> rec;  // connector item handle -> item
+        std::uint32_t next_item = 1;
     };
 
     void run() {
@@ -259,17 +273,37 @@ private:
         return it == groups_.end() ? nullptr : &it->second;
     }
 
+    // Releases the real server's objects of a group; the record stays.
     void release_group(Group& g) {
         if (g.point && g.cookie != 0) {
             g.point->Unadvise(g.cookie);
         }
-        g = Group();
+        g.point.Reset();
+        g.cookie = 0;
+        g.state.Reset();
+        g.async.Reset();
+        g.sync.Reset();
+        g.items.Reset();
+        g.cancel_ids.clear();
+    }
+
+    // The facade's item handles as the real server's. An unknown one becomes
+    // 0, which the server answers per item as an invalid handle.
+    static std::vector<opc::OPCHANDLE> real_items(const Group& g,
+                                                  const std::vector<std::uint32_t>& v) {
+        std::vector<opc::OPCHANDLE> out;
+        out.reserve(v.size());
+        for (std::uint32_t x : v) {
+            auto it = g.rec.find(x);
+            out.push_back(it == g.rec.end() ? 0 : it->second.real);
+        }
+        return out;
     }
 
     void release_all() {
         for (auto& kv : groups_) {
             release_group(kv.second);
-            if (server_) server_->RemoveGroup(kv.first, TRUE);
+            if (server_) server_->RemoveGroup(kv.second.real, TRUE);
         }
         groups_.clear();
         if (shutdown_point_ && shutdown_cookie_ != 0) {
@@ -321,7 +355,8 @@ private:
     ComPtr<IConnectionPoint> shutdown_point_;
     DWORD shutdown_cookie_ = 0;
     bool read_only_ = true;
-    std::map<std::uint32_t, Group> groups_;
+    std::map<std::uint32_t, Group> groups_;  // by the connector's group handle
+    std::uint32_t next_group_ = 1;
 };
 
 // Decodes a request body and queues its handler; a body that does not
@@ -611,8 +646,12 @@ void Connector::Session::do_add_group(std::uint32_t id, const codec::AddGroup& m
                 g.cookie = 0;
             }
         }
-        groups_[handle] = std::move(g);
-        r.server_group = handle;
+        g.real = handle;
+        g.def = m;
+        g.def.update_rate = revised;
+        const std::uint32_t mine = next_group_++;
+        groups_[mine] = std::move(g);
+        r.server_group = mine;
         r.revised_rate = revised;
     }
     respond(msg::kAddGroupResult, id, codec::encode(r));
@@ -636,6 +675,20 @@ void Connector::Session::do_set_state(std::uint32_t id, const codec::SetGroupSta
             m.has_time_bias ? &bias : nullptr, m.has_deadband ? &deadband : nullptr,
             m.has_lcid ? &lcid : nullptr, m.has_client_group ? &client : nullptr));
         r.revised_rate = revised;
+        if (SUCCEEDED(static_cast<HRESULT>(r.result))) {
+            if (m.has_update_rate) g->def.update_rate = revised;
+            if (m.has_active) g->def.active = m.active;
+            if (m.has_time_bias) {
+                g->def.has_time_bias = true;
+                g->def.time_bias = m.time_bias;
+            }
+            if (m.has_deadband) {
+                g->def.has_deadband = true;
+                g->def.deadband = m.deadband;
+            }
+            if (m.has_lcid) g->def.lcid = m.lcid;
+            if (m.has_client_group) g->def.client_group = m.client_group;
+        }
     }
     respond(msg::kSetGroupStateResult, id, codec::encode(r));
 }
@@ -646,9 +699,10 @@ void Connector::Session::do_remove_group(std::uint32_t id, const codec::RemoveGr
     if (g == nullptr || !server_) {
         r.result = static_cast<std::uint32_t>(E_INVALIDARG);
     } else {
+        const std::uint32_t real = g->real;
         release_group(*g);
         groups_.erase(m.server_group);
-        r.result = static_cast<std::uint32_t>(server_->RemoveGroup(m.server_group, m.force));
+        r.result = static_cast<std::uint32_t>(server_->RemoveGroup(real, m.force));
     }
     respond(msg::kRemoveGroupResult, id, codec::encode(r));
 }
@@ -696,7 +750,14 @@ void Connector::Session::do_add_items(std::uint32_t id, const codec::AddItems& m
         for (DWORD i = 0; i < n; ++i) {
             codec::ItemResult& it = r.items[i];
             it.error = static_cast<std::uint32_t>(errors.p[i]);
-            it.server = results.p[i].hServer;
+            if (!validate && SUCCEEDED(errors.p[i])) {
+                Item rec;
+                rec.real = results.p[i].hServer;
+                rec.def = m.items[i];
+                const std::uint32_t mine = g->next_item++;
+                g->rec[mine] = rec;
+                it.server = mine;
+            }
             it.canonical_type = results.p[i].vtCanonicalDataType;
             it.access_rights = results.p[i].dwAccessRights;
             // The server fills dwCount results (DA 2.05a, 4.5.2.1); the
@@ -723,7 +784,7 @@ void Connector::Session::do_item_handles(std::uint16_t type, std::uint32_t id,
         respond(response, id, codec::encode(r));
         return;
     }
-    std::vector<opc::OPCHANDLE> h(m.handles.begin(), m.handles.end());
+    std::vector<opc::OPCHANDLE> h = real_items(*g, m.handles);
     CoArray<HRESULT> errors;
     const DWORD n = static_cast<DWORD>(h.size());
     const HRESULT hr = type == msg::kRemoveItems
@@ -733,6 +794,15 @@ void Connector::Session::do_item_handles(std::uint16_t type, std::uint32_t id,
     r.result = static_cast<std::uint32_t>(hr);
     if (SUCCEEDED(hr) && errors.p != nullptr) {
         r.errors.assign(errors.p, errors.p + n);
+        for (DWORD i = 0; i < n; ++i) {
+            if (FAILED(errors.p[i])) continue;
+            if (type == msg::kRemoveItems) {
+                g->rec.erase(m.handles[i]);
+            } else {
+                auto it = g->rec.find(m.handles[i]);
+                if (it != g->rec.end()) it->second.def.active = m.active;
+            }
+        }
     }
     respond(response, id, codec::encode(r));
 }
@@ -743,13 +813,21 @@ void Connector::Session::do_set_datatypes(std::uint32_t id, const codec::SetData
     if (g == nullptr || m.handles.empty()) {
         r.result = static_cast<std::uint32_t>(E_INVALIDARG);
     } else {
-        std::vector<opc::OPCHANDLE> h(m.handles.begin(), m.handles.end());
+        std::vector<opc::OPCHANDLE> h = real_items(*g, m.handles);
         std::vector<VARTYPE> types(m.types.begin(), m.types.end());
         CoArray<HRESULT> errors;
         const DWORD n = static_cast<DWORD>(h.size());
         const HRESULT hr = g->items->SetDatatypes(n, h.data(), types.data(), errors.out());
         r.result = static_cast<std::uint32_t>(hr);
-        if (SUCCEEDED(hr) && errors.p != nullptr) r.errors.assign(errors.p, errors.p + n);
+        if (SUCCEEDED(hr) && errors.p != nullptr) {
+            r.errors.assign(errors.p, errors.p + n);
+            for (DWORD i = 0; i < n; ++i) {
+                auto it = g->rec.find(m.handles[i]);
+                if (SUCCEEDED(errors.p[i]) && it != g->rec.end()) {
+                    it->second.def.requested_type = m.types[i];
+                }
+            }
+        }
     }
     respond(msg::kSetDatatypeResult, id, codec::encode(r));
 }
@@ -762,7 +840,7 @@ void Connector::Session::do_read(std::uint32_t id, const codec::Read& m) {
         respond(msg::kReadResult, id, codec::encode(r));
         return;
     }
-    std::vector<opc::OPCHANDLE> h(m.handles.begin(), m.handles.end());
+    std::vector<opc::OPCHANDLE> h = real_items(*g, m.handles);
     CoArray<opc::OPCITEMSTATE> states;
     CoArray<HRESULT> errors;
     const DWORD n = static_cast<DWORD>(h.size());
@@ -796,7 +874,7 @@ void Connector::Session::do_write(std::uint32_t id, const codec::Write& m) {
         r.errors.assign(m.handles.size(), codec::TUNNEL_E_READ_ONLY);
     } else {
         const DWORD n = static_cast<DWORD>(m.handles.size());
-        std::vector<opc::OPCHANDLE> h(m.handles.begin(), m.handles.end());
+        std::vector<opc::OPCHANDLE> h = real_items(*g, m.handles);
         std::vector<VARIANT> values(n);
         bool converted = true;
         for (DWORD i = 0; i < n; ++i) {
@@ -962,7 +1040,7 @@ void Connector::Session::do_async_read(const codec::AsyncRead& m) {
     Group* g = group(m.server_group);
     HRESULT hr = E_INVALIDARG;
     if (g != nullptr && g->async && !m.handles.empty()) {
-        std::vector<opc::OPCHANDLE> h(m.handles.begin(), m.handles.end());
+        std::vector<opc::OPCHANDLE> h = real_items(*g, m.handles);
         DWORD cancel = 0;
         CoArray<HRESULT> errors;
         hr = g->async->Read(static_cast<DWORD>(h.size()), h.data(), m.transaction, &cancel,
@@ -984,7 +1062,7 @@ void Connector::Session::do_async_write(const codec::AsyncWrite& m) {
         hr = static_cast<HRESULT>(codec::TUNNEL_E_READ_ONLY);
     } else if (g != nullptr && g->async && !m.handles.empty()) {
         const DWORD n = static_cast<DWORD>(m.handles.size());
-        std::vector<opc::OPCHANDLE> h(m.handles.begin(), m.handles.end());
+        std::vector<opc::OPCHANDLE> h = real_items(*g, m.handles);
         std::vector<VARIANT> values(n);
         bool converted = true;
         for (DWORD i = 0; i < n; ++i) {
