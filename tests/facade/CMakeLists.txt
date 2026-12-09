@@ -1,0 +1,21 @@
+# WP-2.2 facade tests. Each TEST_CASE separately.
+
+set(_sources test_registration.cpp)
+add_executable(spancom_facade_tests ../link/link_main.cpp ${_sources})
+target_include_directories(spancom_facade_tests PRIVATE ../unit)
+target_link_libraries(spancom_facade_tests PRIVATE
+  spancom_facade spancom_build_flags dbghelp ole32 oleaut32 advapi32)
+spancom_console_executable(spancom_facade_tests)
+
+foreach(_src IN LISTS _sources)
+  file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/${_src} _lines
+    REGEX "^TEST_CASE\\(\"[^\"]+\"\\)")
+  foreach(_line IN LISTS _lines)
+    string(REGEX REPLACE "^TEST_CASE\\(\"([^\"]+)\"\\).*" "\\1" _name "${_line}")
+    add_test(NAME ${_name} COMMAND spancom_facade_tests ${_name})
+    # Tests register COM classes for the current user: one at a time.
+    set_tests_properties(${_name} PROPERTIES RESOURCE_LOCK opcsim)
+  endforeach()
+endforeach()
+
+spancom_test_defaults(${CMAKE_CURRENT_SOURCE_DIR})
