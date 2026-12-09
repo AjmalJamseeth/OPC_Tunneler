@@ -877,3 +877,173 @@ TEST_CASE("facade.tc309_callback_order") {
     }
     run_sim(L"-unregserver");
 }
+
+namespace {
+
+std::vector<std::wstring> strings_of(IEnumString* e) {
+    std::vector<std::wstring> out;
+    if (e == nullptr) return out;
+    LPOLESTR s = nullptr;
+    ULONG got = 0;
+    while (e->Next(1, &s, &got) == S_OK && got == 1) {
+        out.push_back(s != nullptr ? s : L"");
+        CoTaskMemFree(s);
+    }
+    return out;
+}
+
+std::string join(const std::vector<std::wstring>& v) {
+    std::string out;
+    for (const std::wstring& x : v) out += (out.empty() ? "" : ",") + spancom::to_utf8(x);
+    return out;
+}
+
+// TC-310's walk of the address space and of every item's properties.
+std::vector<std::string> walk(opc::IOPCServer* server) {
+    std::vector<std::string> t;
+    ComPtr<opc::IOPCBrowseServerAddressSpace> b;
+    const HRESULT qi = server->QueryInterface(opc::IID_IOPCBrowseServerAddressSpace,
+                                              reinterpret_cast<void**>(b.GetAddressOf()));
+    t.push_back("browse interface: " + hx(qi));
+    if (!b) return t;
+    opc::OPCNAMESPACETYPE org = opc::OPC_NS_FLAT;
+    HRESULT hr = b->QueryOrganization(&org);
+    t.push_back("organization: " + hx(hr) + " " + std::to_string(org));
+    auto list = [&](opc::OPCBROWSETYPE type, const wchar_t* filter, VARTYPE vt, DWORD rights,
+                    const char* what) {
+        ComPtr<IEnumString> e;
+        const HRESULT r = b->BrowseOPCItemIDs(type, filter, vt, rights, e.GetAddressOf());
+        const std::vector<std::wstring> v = strings_of(e.Get());
+        t.push_back(std::string(what) + ": " + hx(r) + " enumerator " + (e ? "yes" : "no") + " [" +
+                    join(v) + "]");
+        return v;
+    };
+    const std::vector<std::wstring> branches = list(opc::OPC_BRANCH, L"", VT_EMPTY, 0, "branches");
+    std::vector<std::wstring> all_ids;
+    for (const std::wstring& br : branches) {
+        hr = b->ChangeBrowsePosition(opc::OPC_BROWSE_DOWN, br.c_str());
+        t.push_back("down " + spancom::to_utf8(br) + ": " + hx(hr));
+        const std::vector<std::wstring> leaves =
+            list(opc::OPC_LEAF, L"", VT_EMPTY, 0, ("leaves of " + spancom::to_utf8(br)).c_str());
+        for (const std::wstring& leaf : leaves) {
+            std::wstring copy = leaf;
+            LPWSTR id = nullptr;
+            hr = b->GetItemID(&copy[0], &id);
+            t.push_back("  item ID of " + spancom::to_utf8(leaf) + ": " + hx(hr) + " " +
+                        spancom::to_utf8(id ? id : L""));
+            if (id != nullptr) all_ids.push_back(id);
+            CoTaskMemFree(id);
+        }
+        hr = b->ChangeBrowsePosition(opc::OPC_BROWSE_UP, L"");
+        t.push_back("up: " + hx(hr));
+    }
+    list(opc::OPC_FLAT, L"", VT_EMPTY, 0, "flat");
+    list(opc::OPC_FLAT, L"*.Int4", VT_EMPTY, 0, "flat *.Int4");
+    list(opc::OPC_FLAT, L"", VT_I4, opc::OPC_WRITEABLE, "flat VT_I4 writable");
+    t.push_back("up at the root: " + hx(b->ChangeBrowsePosition(opc::OPC_BROWSE_UP, L"")));
+    t.push_back("down to nowhere: " + hx(b->ChangeBrowsePosition(opc::OPC_BROWSE_DOWN, L"Nowhere")));
+    t.push_back("to the root: " + hx(b->ChangeBrowsePosition(opc::OPC_BROWSE_TO, L"")));
+    list(opc::OPC_LEAF, L"", VT_EMPTY, 0, "leaves at the root");
+    ComPtr<IEnumString> paths;
+    t.push_back("access paths: " + hx(b->BrowseAccessPaths(L"Static.Int4", paths.GetAddressOf())));
+
+    // Properties of every item (4.4.6), the vendor property included.
+    ComPtr<opc::IOPCItemProperties> p;
+    server->QueryInterface(opc::IID_IOPCItemProperties, reinterpret_cast<void**>(p.GetAddressOf()));
+    if (!p) return t;
+    all_ids.push_back(L"");
+    all_ids.push_back(L"No.Such.Item");
+    for (const std::wstring& id : all_ids) {
+        std::wstring copy = id;
+        DWORD n = 0;
+        DWORD* ids = nullptr;
+        LPWSTR* desc = nullptr;
+        VARTYPE* vts = nullptr;
+        hr = p->QueryAvailableProperties(&copy[0], &n, &ids, &desc, &vts);
+        std::string line = "properties of '" + spancom::to_utf8(id) + "': " + hx(hr);
+        std::vector<DWORD> pids;
+        for (DWORD i = 0; SUCCEEDED(hr) && i < n; ++i) {
+            line += " [" + std::to_string(ids[i]) + " " + spancom::to_utf8(desc[i] ? desc[i] : L"") +
+                    " vt" + std::to_string(vts[i]) + "]";
+            pids.push_back(ids[i]);
+            CoTaskMemFree(desc[i]);
+        }
+        CoTaskMemFree(ids);
+        CoTaskMemFree(desc);
+        CoTaskMemFree(vts);
+        t.push_back(line);
+        if (FAILED(hr)) continue;
+        pids.push_back(9999);  // not a property of this server
+        VARIANT* values = nullptr;
+        HRESULT* errors = nullptr;
+        hr = p->GetItemProperties(&copy[0], static_cast<DWORD>(pids.size()), pids.data(), &values, &errors);
+        line = "  values: " + hx(hr);
+        for (std::size_t i = 0; values && errors && i < pids.size(); ++i) {
+            // Separate server instances differ in their start time (property
+            // 4) and in the ramp's value: for those, the type only.
+            const bool varies = pids[i] == 4 || (pids[i] == 2 && id == L"Ramp.Int4");
+            line += " [" + std::to_string(pids[i]) + " " + hx(errors[i]) + " " +
+                    (varies ? "vt" + std::to_string(values[i].vt) : value_text(values[i])) + "]";
+            VariantClear(&values[i]);
+        }
+        CoTaskMemFree(values);
+        CoTaskMemFree(errors);
+        t.push_back(line);
+        LPWSTR* found = nullptr;
+        hr = p->LookupItemIDs(&copy[0], static_cast<DWORD>(pids.size()), pids.data(), &found, &errors);
+        line = "  lookup: " + hx(hr);
+        for (std::size_t i = 0; found && errors && i < pids.size(); ++i) {
+            line += " [" + hx(errors[i]) + " " + spancom::to_utf8(found[i] ? found[i] : L"") + "]";
+            CoTaskMemFree(found[i]);
+        }
+        CoTaskMemFree(found);
+        CoTaskMemFree(errors);
+        t.push_back(line);
+    }
+    return t;
+}
+
+}  // namespace
+
+TEST_CASE("facade.tc310_browse_and_properties_equal") {
+    // TC-310: the full address space and every item's properties, directly
+    // and through the tunnel: identical, vendor property included.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        ComPtr<opc::IOPCServer> direct;
+        CHECK(SUCCEEDED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                         opc::IID_IOPCServer,
+                                         reinterpret_cast<void**>(direct.GetAddressOf()))));
+        std::vector<std::string> a;
+        if (direct) a = walk(direct.Get());
+        direct.Reset();
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> tunnel;
+        CHECK(SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                reinterpret_cast<void**>(tunnel.GetAddressOf()))));
+        std::vector<std::string> b;
+        if (tunnel) b = walk(tunnel.Get());
+        tunnel.Reset();
+        CHECK(a.size() == b.size() && a.size() > 20);
+        std::size_t diffs = 0;
+        for (std::size_t i = 0; i < a.size() || i < b.size(); ++i) {
+            const std::string x = i < a.size() ? a[i] : "(none)";
+            const std::string y = i < b.size() ? b[i] : "(none)";
+            if (x != y) {
+                ++diffs;
+                std::printf("    DIFF direct: %s\n         tunnel: %s\n", x.c_str(), y.c_str());
+            } else if (i < 8 || x.find("5001") != std::string::npos) {
+                if (i < 12) std::printf("    same %s\n", x.substr(0, 150).c_str());
+            }
+        }
+        std::printf("    %u lines compared, %u different\n", static_cast<unsigned>(a.size()),
+                    static_cast<unsigned>(diffs));
+        CHECK(diffs == 0);
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
