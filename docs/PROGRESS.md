@@ -6,7 +6,7 @@
 
 - **Working on:** WP-2.3, groups, items and synchronous I/O in the facade. Brief: `docs/wp/WP-2.3.md`. **Branch:** `wp/2.3-groups-items`.
   - [x] 1. Brief and progress
-  - [ ] 2. Connector VALIDATE_ITEMS; facade group object, handle maps, synchronous read and write
+  - [x] 2. Connector VALIDATE_ITEMS; facade group object, handle maps, synchronous read and write
   - [ ] 3. Equality tests TC-303 to TC-306; TC-307
   - [ ] 4. Full run; merge
 - **Parked by the owner (9 December 2026):** WP-2.6 (DA 3.0), until he has borrowed the specification. Every other package continues.

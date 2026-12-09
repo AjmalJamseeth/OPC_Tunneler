@@ -282,7 +282,8 @@ private:
     void do_add_group(std::uint32_t id, const codec::AddGroup& m);
     void do_set_state(std::uint32_t id, const codec::SetGroupState& m);
     void do_remove_group(std::uint32_t id, const codec::RemoveGroup& m);
-    void do_add_items(std::uint32_t id, const codec::AddItems& m);
+    void do_add_items(std::uint32_t id, const codec::AddItems& m, bool validate,
+                      bool blob_update);
     void do_item_handles(std::uint16_t type, std::uint32_t id, const codec::ItemHandles& m);
     void do_set_datatypes(std::uint32_t id, const codec::SetDatatypes& m);
     void do_read(std::uint32_t id, const codec::Read& m);
@@ -369,7 +370,16 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
             r.result = codec::TUNNEL_E_PROTOCOL;
             return refuse(msg::kAddItemsResult, codec::encode(r));
         }
-        return post([self, id, m] { self->do_add_items(id, m); });
+        return post([self, id, m] { self->do_add_items(id, m, false, false); });
+    }
+    case msg::kValidateItems: {
+        codec::ValidateItems m;
+        if (!codec::decode(body, &m, &e)) {
+            codec::AddItemsResult r;
+            r.result = codec::TUNNEL_E_PROTOCOL;
+            return refuse(msg::kValidateItemsResult, codec::encode(r));
+        }
+        return post([self, id, m] { self->do_add_items(id, m.items, true, m.blob_update); });
     }
     case msg::kRemoveItems:
     case msg::kSetActive: {
@@ -595,12 +605,15 @@ void Connector::Session::do_remove_group(std::uint32_t id, const codec::RemoveGr
     respond(msg::kRemoveGroupResult, id, codec::encode(r));
 }
 
-void Connector::Session::do_add_items(std::uint32_t id, const codec::AddItems& m) {
+// ADD_ITEMS, and VALIDATE_ITEMS (validate: nothing is added, DA 4.5.2.2).
+void Connector::Session::do_add_items(std::uint32_t id, const codec::AddItems& m, bool validate,
+                                      bool blob_update) {
     codec::AddItemsResult r;
+    const std::uint16_t response = validate ? msg::kValidateItemsResult : msg::kAddItemsResult;
     Group* g = group(m.server_group);
     if (g == nullptr || m.items.empty()) {
         r.result = static_cast<std::uint32_t>(E_INVALIDARG);
-        respond(msg::kAddItemsResult, id, codec::encode(r));
+        respond(response, id, codec::encode(r));
         return;
     }
     std::vector<std::wstring> paths;
@@ -625,7 +638,10 @@ void Connector::Session::do_add_items(std::uint32_t id, const codec::AddItems& m
     CoArray<opc::OPCITEMRESULT> results;
     CoArray<HRESULT> errors;
     const DWORD n = static_cast<DWORD>(defs.size());
-    const HRESULT hr = g->items->AddItems(n, defs.data(), results.out(), errors.out());
+    const HRESULT hr =
+        validate ? g->items->ValidateItems(n, defs.data(), blob_update ? TRUE : FALSE,
+                                           results.out(), errors.out())
+                 : g->items->AddItems(n, defs.data(), results.out(), errors.out());
     r.result = static_cast<std::uint32_t>(hr);
     if (SUCCEEDED(hr) && results.p != nullptr && errors.p != nullptr) {
         r.items.resize(n);
@@ -645,7 +661,7 @@ void Connector::Session::do_add_items(std::uint32_t id, const codec::AddItems& m
             }
         }
     }
-    respond(msg::kAddItemsResult, id, codec::encode(r));
+    respond(response, id, codec::encode(r));
 }
 
 void Connector::Session::do_item_handles(std::uint16_t type, std::uint32_t id,

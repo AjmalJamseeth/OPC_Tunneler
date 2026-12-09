@@ -235,12 +235,16 @@ TEST_CASE("facade.server_object_loopback") {
             std::printf("    error text: \"%ls\"\n", text);
             CoTaskMemFree(text);
         }
-        // Not yet implemented, as the brief states (groups: WP-2.3).
+        // Groups: E_NOTIMPL in WP-2.2, as its brief stated; implemented in
+        // WP-2.3, so this placeholder check now expects success (disclosed in
+        // the WP-2.3 result).
         opc::OPCHANDLE hg = 0;
         DWORD revised = 0;
         ComPtr<IUnknown> g;
         CHECK(server->AddGroup(L"g", TRUE, 1000, 1, nullptr, nullptr, 0, &hg, &revised,
-                               IID_IUnknown, g.GetAddressOf()) == E_NOTIMPL);
+                               IID_IUnknown, g.GetAddressOf()) == S_OK);
+        g.Reset();
+        CHECK(server->RemoveGroup(hg, FALSE) == S_OK);
 
         // Shutdown notice from the remote side reaches the client's sink, on
         // the client's callback thread, not the link's.

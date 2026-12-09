@@ -322,6 +322,30 @@ bool decode(const std::string& p, AddItems* m, CodecError* e, const Limits& l) {
     });
 }
 
+std::string encode(const ValidateItems& m) {
+    std::string out = encode(m.items);
+    out.push_back(static_cast<char>(m.blob_update ? 1 : 0));
+    return out;
+}
+bool decode(const std::string& p, ValidateItems* m, CodecError* e, const Limits& l) {
+    *m = ValidateItems();
+    if (p.empty()) {
+        Reader r(p.data(), 0, l);
+        r.fail("format.truncated", "an empty VALIDATE_ITEMS");
+        if (e != nullptr) *e = r.error();
+        return false;
+    }
+    const unsigned char flag = static_cast<unsigned char>(p[p.size() - 1]);
+    if (flag > 1) {
+        Reader r(p.data(), p.size(), l);
+        r.fail("format.bool", "a flag must be 0 or 1");
+        if (e != nullptr) *e = r.error();
+        return false;
+    }
+    m->blob_update = flag == 1;
+    return decode(p.substr(0, p.size() - 1), &m->items, e, l);
+}
+
 std::string encode(const AddItemsResult& m) {
     Writer w;
     w.u32(m.result);
