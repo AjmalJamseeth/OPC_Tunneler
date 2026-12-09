@@ -358,8 +358,41 @@ public:
         }
         return all_ok ? S_OK : S_FALSE;
     }
-    STDMETHODIMP ValidateItems(DWORD, OPCITEMDEF*, BOOL, OPCITEMRESULT**, HRESULT**) override {
-        return E_NOTIMPL;
+    // 4.5.2.2: the checks of AddItems; the group is not changed.
+    STDMETHODIMP ValidateItems(DWORD n, OPCITEMDEF* defs, BOOL, OPCITEMRESULT** results,
+                               HRESULT** errors) override {
+        if (n == 0 || defs == nullptr || results == nullptr || errors == nullptr) return E_INVALIDARG;
+        *results = co_array<OPCITEMRESULT>(n);
+        *errors = co_array<HRESULT>(n);
+        if (*results == nullptr || *errors == nullptr) return E_OUTOFMEMORY;
+        bool all_ok = true;
+        for (DWORD i = 0; i < n; ++i) {
+            const HRESULT e = check(defs[i]);
+            (*errors)[i] = e;
+            if (FAILED(e)) {
+                all_ok = false;
+                continue;
+            }
+            (*results)[i].vtCanonicalDataType = space_->canonical(defs[i].szItemID);
+            (*results)[i].dwAccessRights = space_->rights(defs[i].szItemID);
+        }
+        return all_ok ? S_OK : S_FALSE;
+    }
+    // The per-item checks of AddItems and ValidateItems (4.5.2.1, 4.5.2.2).
+    HRESULT check(const OPCITEMDEF& d) {
+        const std::wstring id = d.szItemID ? d.szItemID : L"";
+        if (id.empty()) return OPC_E_INVALIDITEMID;
+        if (!space_->exists(id)) return OPC_E_UNKNOWNITEMID;
+        if (d.vtRequestedDataType != VT_EMPTY) {
+            VARIANT probe;
+            VariantInit(&probe);
+            FILETIME ft;
+            const HRESULT hr = id == L"Hang.Read" ? S_OK
+                                                  : space_->read(id, d.vtRequestedDataType, &probe, &ft);
+            VariantClear(&probe);
+            if (FAILED(hr)) return OPC_E_BADTYPE;
+        }
+        return S_OK;
     }
     STDMETHODIMP RemoveItems(DWORD n, OPCHANDLE* h, HRESULT** errors) override {
         if (n == 0 || h == nullptr || errors == nullptr) return E_INVALIDARG;

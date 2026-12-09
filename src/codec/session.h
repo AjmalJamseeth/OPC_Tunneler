@@ -141,6 +141,12 @@ struct ItemResult {
     std::uint32_t access_rights = 0;
     std::string blob;
 };
+// VALIDATE_ITEMS (request): the items, and whether updated blobs are wanted.
+// Its response is an AddItemsResult (VALIDATE_ITEMS_RESULT).
+struct ValidateItems {
+    AddItems items;
+    bool blob_update = false;
+};
 // ADD_ITEMS_RESULT (response): one entry per requested item, in order.
 struct AddItemsResult {
     std::uint32_t result = 0;
@@ -252,6 +258,7 @@ SPANCOM_SESSION_CODEC(RemoveGroup)
 SPANCOM_SESSION_CODEC(ResultOnly)
 SPANCOM_SESSION_CODEC(AddItems)
 SPANCOM_SESSION_CODEC(AddItemsResult)
+SPANCOM_SESSION_CODEC(ValidateItems)
 SPANCOM_SESSION_CODEC(ItemHandles)
 SPANCOM_SESSION_CODEC(SetDatatypes)
 SPANCOM_SESSION_CODEC(ItemErrors)
