@@ -49,7 +49,7 @@
   2. Open a command prompt with "Run as administrator", go to `D:\Dev\OPC_Tunneler`, and run `tests\service\run-as-service.cmd`.
   3. It installs a test service named SpanComTest, starts it, links to it, checks the Windows recovery actions, and removes it. `RESULT: PASS` at the end means the acceptance test of WP-2.11 passed in service mode. Paste the output to the next session.
 - **Facade administrator run, WP-2.2 (weekend; about 3 minutes; needs administrator rights).**
-  1. In a command prompt opened with "Run as administrator", in `D:\\Dev\\OPC_Tunneler`, run `tests\\facade\\run-as-admin.cmd`.
+  1. In a command prompt opened with "Run as administrator", in `D:\Dev\OPC_Tunneler`, run `tests\facade\run-as-admin.cmd`.
   2. It installs a test service, checks that its OPC server is registered machine-wide (TC-301), stops the service and connects a client, which must make Windows start it (TC-302), removes the registration again, and uninstalls. `RESULT: PASS` at the end; paste the output to the next session.
   3. Optional: while a client-side node runs as a service, check that its OPC server appears in your reference OPC client's server list (the other half of TC-301).
 - **TC-108 intermittent (for information).** The reconnect-timing test failed twice in 4 full runs on the build laptop during a working day (a few hundred milliseconds late), and passed in every run alone. Nothing changed in the link. Proposal: leave the test as specified and watch it on the lab machines.
