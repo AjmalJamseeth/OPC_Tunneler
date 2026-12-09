@@ -1,0 +1,70 @@
+// DA facade (M-06, WP-2.2; Part 2, 5.2): on the client-side node, the local
+// OPC server that OPC clients connect to. Each client connection is a
+// session on its own channel of the client-side link; the facade meets the
+// connector (M-07) only through that link (M-05).
+//
+// WP-2.2 (skeleton): server object with the required interface set of DA
+// 2.05a 4.2.1 (tests/citations/da-2.05a.md); IOPCCommon, GetStatus,
+// GetErrorString and shutdown notices work. Groups follow in WP-2.3, browse
+// and properties in WP-2.5; until then those methods return E_NOTIMPL.
+// Public groups return E_NOTIMPL by design (DA-010).
+#pragma once
+
+#include <windows.h>
+#include <unknwn.h>
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "link/mux.h"
+
+namespace spancom {
+namespace facade {
+
+class SessionCore;
+
+class Facade : public std::enable_shared_from_this<Facade> {
+public:
+    // call_timeout_ms: how long a client's call waits for the remote side
+    // (Part 2, 5.6).
+    static std::shared_ptr<Facade> create(std::uint32_t call_timeout_ms);
+    ~Facade();
+
+    // Handlers for the client-side link's channel layer; then attach().
+    link::Mux::Handlers mux_handlers();
+    void attach(std::shared_ptr<link::Mux> mux);
+    void detach();
+
+    // A class factory creating server objects for a remote server (the
+    // exposure name sent in OPEN).
+    HRESULT create_factory(const std::wstring& remote_server, IClassFactory** out);
+
+    bool link_up() const;
+    std::uint32_t call_timeout_ms() const { return call_timeout_ms_; }
+    std::size_t session_count() const;
+    std::vector<std::uint32_t> session_channels() const;
+
+    // For the server objects.
+    std::shared_ptr<link::Mux> mux() const;
+    void add_session(std::uint32_t channel, std::weak_ptr<SessionCore> s);
+    void remove_session(std::uint32_t channel);
+
+private:
+    explicit Facade(std::uint32_t call_timeout_ms);
+    void on_message(std::uint32_t channel, std::uint16_t type, const std::string& payload);
+    void on_link(bool up);
+
+    std::uint32_t call_timeout_ms_;
+    mutable std::mutex mutex_;
+    std::shared_ptr<link::Mux> mux_;
+    bool up_ = false;
+    std::map<std::uint32_t, std::weak_ptr<SessionCore>> sessions_;
+};
+
+}  // namespace facade
+}  // namespace spancom

@@ -10,8 +10,8 @@ add_library(spancom_service STATIC
 )
 target_include_directories(spancom_service PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(spancom_service
-  PUBLIC spancom_core spancom_link
-  PRIVATE spancom_build_flags dbghelp shell32 advapi32)
+  PUBLIC spancom_core spancom_link spancom_connector spancom_facade
+  PRIVATE spancom_build_flags dbghelp shell32 advapi32 ole32 oleaut32)
 
 add_executable(spancom main.cpp)
 target_link_libraries(spancom PRIVATE spancom_service spancom_build_flags)

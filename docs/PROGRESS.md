@@ -2,16 +2,19 @@
 
 ## Current position
 
-**9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11 and WP-2.1 merged.**
+**9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 and WP-2.2 merged.**
 
-- **Next:** WP-2.2, the facade skeleton (M-06). Brief to be written: `docs/wp/WP-2.2.md`. Branch: `wp/2.2-facade-skeleton`.
+- **Next:** WP-2.3, groups, items and synchronous I/O in the facade. Brief to be written: `docs/wp/WP-2.3.md`. Branch: `wp/2.3-groups-items`.
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11;
-  - the allow-list fix (owner decision);
-  - WP-2.1: OPC DA definitions, test simulation server, session messages, connector; acceptance over a real link.
-- **Last full run (`build.cmd full`, WP-2.1 merge):** `100% tests passed, 0 tests failed out of 244` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
-- **Sources:** DA 2.05a in `D:\Dev\OPC_Specs`; DA 3.0 still missing (needed for WP-2.6).
-- **Weekend runs for you:** the service-mode run (WP-2.11), the legacy lab run, and the 24-hour fuzz run.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1;
+  - the allow-list fix;
+  - WP-2.2: facade registration, server object, roles in the host. An OPC client reaches a remote server through an alias, end to end.
+- **Last full run (`build.cmd full`, WP-2.2 merge):** `100% tests passed, 0 tests failed out of 250` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`. TC-108 failed intermittently in two earlier runs under laptop load (see the WP-2.2 result).
+- **Weekend runs for you:**
+  - the service-mode run (WP-2.11);
+  - the facade administrator run (WP-2.2: TC-301, TC-302);
+  - the legacy lab run;
+  - the 24-hour fuzz run.
 
 ## Gate status
 
@@ -45,6 +48,11 @@
   1. Run `build.cmd` and check that it ends with `ALL STEPS PASSED`.
   2. Open a command prompt with "Run as administrator", go to `D:\Dev\OPC_Tunneler`, and run `tests\service\run-as-service.cmd`.
   3. It installs a test service named SpanComTest, starts it, links to it, checks the Windows recovery actions, and removes it. `RESULT: PASS` at the end means the acceptance test of WP-2.11 passed in service mode. Paste the output to the next session.
+- **Facade administrator run, WP-2.2 (weekend; about 3 minutes; needs administrator rights).**
+  1. In a command prompt opened with "Run as administrator", in `D:\\Dev\\OPC_Tunneler`, run `tests\\facade\\run-as-admin.cmd`.
+  2. It installs a test service, checks that its OPC server is registered machine-wide (TC-301), stops the service and connects a client, which must make Windows start it (TC-302), removes the registration again, and uninstalls. `RESULT: PASS` at the end; paste the output to the next session.
+  3. Optional: while a client-side node runs as a service, check that its OPC server appears in your reference OPC client's server list (the other half of TC-301).
+- **TC-108 intermittent (for information).** The reconnect-timing test failed twice in 4 full runs on the build laptop during a working day (a few hundred milliseconds late), and passed in every run alone. Nothing changed in the link. Proposal: leave the test as specified and watch it on the lab machines.
 - **24-hour fuzz run (TC-114; needed for gate G-1; start it when the laptop can run for a day untouched).**
   1. Run `build.cmd full` and check that it ends with `ALL STEPS PASSED (full)`.
   2. In a command prompt in `D:\Dev\OPC_Tunneler`, run `tests\fuzz\run-24h.cmd`. It runs for 24 hours.
@@ -78,6 +86,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 2.2 | Done (administrator run open) | 9 Dec 2026 | Facade skeleton: registration per DA 5.1/5.2 with local-only permissions; server object with the required interface set (DA 4.2.1, DA-001 confirmed); GetStatus, error texts, shutdown notices through the tunnel; roles in the host. End to end through an alias. Found and fixed a connector session leak. Full run 250/250 in all three builds |
 | 2.1 | Done (third-party servers open) | 9 Dec 2026 | DA connector: OPC DA 2.05a definitions transcribed and checked against the Core Components registration (ADR-0020); own test simulation server (per-user, hang on command); session messages with limits and a fuzz target (found and fixed a null-string ambiguity); connector with one COM thread per session. Acceptance over a real link passes. Full run 244/244 in all three builds |
 | 2.11 | Done (service-mode run open) | 8 Dec 2026 | Service host, under ADR-0018 ahead of sequence: start-up order, identity created at first start, links from the configuration, status file, console mode, service mode, install with recovery actions (restart 5 s / 30 s / 60 s), watchdog, crash dumps (at most 5, protected folder). 7 tests; the service-mode run needs administrator rights (owner). Full run 225/225 in all three builds |
 | 1.9 | Done | 8 Dec 2026 | Independent review by a fresh-context reviewer: 0 critical, 7 major, 7 minor, 2 notes. All closed: 14 fixed with new tests (link liveness, bounded close, ordered link state, stop() from a handler, queue-full handling, value memory budget, handshake table, listener refill, idempotent enrolment, channel checks, authentication back-off, audit hooks, robustness items); notes recorded; ADR-0015 to ADR-0017 provisional. Full run 216/216 in all three builds |

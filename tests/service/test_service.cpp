@@ -5,6 +5,9 @@
 #include <cstdio>
 #include <string>
 
+#include <wrl/client.h>
+
+#include "opc/opc_da.h"
 #include "service/host.h"
 #include "service/crash.h"
 #include "service/service_control.h"
@@ -354,4 +357,212 @@ TEST_CASE("service.dumps_are_pruned") {
     CHECK(left == static_cast<int>(svc::crash::kKeepDumps));
     CHECK(!spancom::test::exists(folder + L"\\spancom-old-0.dmp"));  // the oldest went first
     CHECK(spancom::test::exists(folder + L"\\spancom-old-7.dmp"));
+}
+
+namespace {
+
+int run_opcsim(const wchar_t* arg) {
+    std::wstring cmd = L"\"" + std::wstring(SPANCOM_OPCSIM_PATH) + L"\" " + arg;
+    STARTUPINFOW si = {};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        return -1;
+    }
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, 10000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    return static_cast<int>(code);
+}
+
+}  // namespace
+
+TEST_CASE("service.end_to_end_through_facade") {
+    // TUN-001 roles, TUN-004 alias: node A (server side) exposes the test
+    // simulation server; node B (client side) offers it locally as
+    // "SpanCOM.TestSim.Remote". An OPC client connects to the alias by ProgID
+    // and reads the remote server's status through the tunnel.
+    if (GetConsoleWindow() == nullptr) AllocConsole();
+    CHECK(run_opcsim(L"-regserver") == 0);
+    spancom::transport::WinsockScope winsock;
+    DataRoot a;
+    DataRoot b;
+    const std::string fa = spancom::test::make_identity(a, "node-a");
+    const std::string fb = spancom::test::make_identity(b, "node-b");
+    const std::uint16_t port = spancom::test::free_port();
+    spancom::config::Config ca = spancom::test::listen_config("node-a", port, fb);
+    spancom::config::Exposure ex;
+    ex.link = "to-client";
+    ex.server = "SpanCOM.TestSim.1";
+    ex.read_only = false;
+    ca.exposures.push_back(ex);
+    spancom::config::Config cb = spancom::test::dial_config("node-b", port, fa);
+    spancom::config::Remote rm;
+    rm.link = "to-server";
+    rm.server = "SpanCOM.TestSim.1";
+    rm.local_progid = "SpanCOM.TestSim.Remote";
+    cb.remotes.push_back(rm);
+    CHECK(spancom::test::write_config(a, ca));
+    CHECK(spancom::test::write_config(b, cb));
+    Child pa;
+    Child pb;
+    CHECK(pa.start(L"console --data \"" + a.path() + L"\""));
+    CHECK(pb.start(L"console --data \"" + b.path() + L"\""));
+    CHECK(wait_for([&] {
+        return status_field(a, "links.0.state") == "up" && status_field(b, "links.0.state") == "up";
+    }, 15000));
+    std::printf("    node B notes: %s\n", status_field(b, "notes").c_str());
+    {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        CLSID clsid;
+        HRESULT hr = CLSIDFromProgID(L"SpanCOM.TestSim.Remote", &clsid);
+        std::printf("    CLSIDFromProgID(alias): 0x%08lX\n", static_cast<unsigned long>(hr));
+        CHECK(SUCCEEDED(hr));
+        Microsoft::WRL::ComPtr<spancom::opc::IOPCServer> server;
+        if (SUCCEEDED(hr)) {
+            hr = CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER, spancom::opc::IID_IOPCServer,
+                                  reinterpret_cast<void**>(server.GetAddressOf()));
+            std::printf("    CoCreateInstance(alias): 0x%08lX\n", static_cast<unsigned long>(hr));
+            CHECK(SUCCEEDED(hr));
+        }
+        if (server) {
+            spancom::opc::OPCSERVERSTATUS* st = nullptr;
+            CHECK(server->GetStatus(&st) == S_OK);
+            if (st != nullptr) {
+                std::printf("    status through node B and node A: vendor \"%ls\"\n", st->szVendorInfo);
+                CHECK(std::wstring(st->szVendorInfo) == L"SpanCOM test simulation server");
+                CoTaskMemFree(st->szVendorInfo);
+                CoTaskMemFree(st);
+            }
+        }
+        server.Reset();
+        // Node B stops: its registration (console mode) goes with it.
+        CHECK(pb.ctrl_break());
+        CHECK(pb.wait(15000) == 0);
+        CHECK(FAILED(CLSIDFromProgID(L"SpanCOM.TestSim.Remote", &clsid)));
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    CHECK(pa.ctrl_break());
+    CHECK(pa.wait(15000) == 0);
+    run_opcsim(L"-unregserver");
+}
+
+TEST_CASE("manual.facade_tc301_tc302") {
+    // Needs administrator rights: run by tests/facade/run-as-admin.cmd.
+    // TC-301: the alias is registered machine-wide in the OPC DA 2.0
+    // category (the list reference clients and OPCEnum show); removing the
+    // remote from the configuration removes it. TC-302: with the service
+    // stopped, a client connects and COM starts the service.
+    const wchar_t* const kName = L"SpanComFacadeTest";
+    const wchar_t* const kAlias = L"SpanCOM.TestSim.AdminRemote";
+    if (GetConsoleWindow() == nullptr) AllocConsole();
+    CHECK(run_opcsim(L"-regserver") == 0);
+    spancom::transport::WinsockScope winsock;
+    DataRoot svc_root;   // client side, run as the service
+    DataRoot srv_root;   // server side, a console node with the simulation server
+    const std::string fc = spancom::test::make_identity(svc_root, "client-node");
+    const std::string fs = spancom::test::make_identity(srv_root, "server-node");
+    const std::uint16_t port = spancom::test::free_port();
+    spancom::config::Config cs = spancom::test::listen_config("server-node", port, fc);
+    spancom::config::Exposure ex;
+    ex.link = "to-client";
+    ex.server = "SpanCOM.TestSim.1";
+    cs.exposures.push_back(ex);
+    spancom::config::Config cc = spancom::test::dial_config("client-node", port, fs);
+    spancom::config::Remote rm;
+    rm.link = "to-server";
+    rm.server = "SpanCOM.TestSim.1";
+    rm.local_progid = "SpanCOM.TestSim.AdminRemote";
+    cc.remotes.push_back(rm);
+    CHECK(spancom::test::write_config(srv_root, cs));
+    CHECK(spancom::test::write_config(svc_root, cc));
+    Child server_node;
+    CHECK(server_node.start(L"console --data \"" + srv_root.path() + L"\""));
+
+    svc::uninstall_service(kName);
+    const spancom::Error ie = svc::install_service(kName, svc_root.path(), L"", L"", SPANCOM_EXE_PATH);
+    std::printf("    install: %s\n", ie.ok() ? "ok" : ie.to_string().c_str());
+    CHECK(ie.ok());
+    if (!ie.ok()) {
+        run_opcsim(L"-unregserver");
+        return;
+    }
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    SC_HANDLE s = scm ? OpenServiceW(scm, kName, SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS)
+                      : nullptr;
+    CHECK(s != nullptr);
+    if (s == nullptr) {
+        if (scm != nullptr) CloseServiceHandle(scm);
+        svc::uninstall_service(kName);
+        server_node.ctrl_break();
+        run_opcsim(L"-unregserver");
+        return;
+    }
+    auto state = [&] {
+        SERVICE_STATUS st = {};
+        return (s != nullptr && QueryServiceStatus(s, &st)) ? st.dwCurrentState : 0ul;
+    };
+    auto stop_service = [&] {
+        SERVICE_STATUS st = {};
+        ControlService(s, SERVICE_CONTROL_STOP, &st);
+        return wait_for([&] { return state() == SERVICE_STOPPED; }, 30000);
+    };
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    // TC-301: started once, the service registers the alias machine-wide.
+    CHECK(s != nullptr && StartServiceW(s, 0, nullptr) != 0);
+    CHECK(wait_for([&] { return status_field(svc_root, "links.0.state") == "up"; }, 20000));
+    HKEY k = nullptr;
+    const bool machine = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                                       (std::wstring(L"Software\\Classes\\") + kAlias).c_str(), 0,
+                                       KEY_READ, &k) == ERROR_SUCCESS;
+    if (k != nullptr) RegCloseKey(k);
+    std::printf("    TC-301: alias registered machine-wide: %s\n", machine ? "yes" : "no");
+    CHECK(machine);
+    CLSID clsid = {};
+    CHECK(SUCCEEDED(CLSIDFromProgID(kAlias, &clsid)));
+
+    // TC-302: service stopped; a client connects; COM starts the service.
+    CHECK(stop_service());
+    std::printf("    service stopped: %s\n", state() == SERVICE_STOPPED ? "yes" : "no");
+    Microsoft::WRL::ComPtr<spancom::opc::IOPCServer> server;
+    const HRESULT hr = CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER,
+                                        spancom::opc::IID_IOPCServer,
+                                        reinterpret_cast<void**>(server.GetAddressOf()));
+    std::printf("    TC-302: CoCreateInstance with the service stopped: 0x%08lX; service state now %lu\n",
+                static_cast<unsigned long>(hr), state());
+    CHECK(SUCCEEDED(hr));
+    CHECK(state() == SERVICE_RUNNING);
+    if (server) {
+        spancom::opc::OPCSERVERSTATUS* st = nullptr;
+        CHECK(server->GetStatus(&st) == S_OK);
+        if (st != nullptr) {
+            std::printf("    status through the started service: \"%ls\"\n", st->szVendorInfo);
+            CoTaskMemFree(st->szVendorInfo);
+            CoTaskMemFree(st);
+        }
+    }
+    server.Reset();
+
+    // TC-301, second half: the remote removed from the configuration; at its
+    // next start the service removes the registration.
+    CHECK(stop_service());
+    cc.remotes.clear();
+    CHECK(spancom::test::write_config(svc_root, cc));
+    CHECK(StartServiceW(s, 0, nullptr) != 0);
+    CHECK(wait_for([&] { return status_field(svc_root, "state") == "running"; }, 20000));
+    Sleep(500);
+    CHECK(FAILED(CLSIDFromProgID(kAlias, &clsid)));
+    std::printf("    TC-301: after removal the alias is %s\n",
+                FAILED(CLSIDFromProgID(kAlias, &clsid)) ? "gone" : "still registered");
+    stop_service();
+    if (SUCCEEDED(com)) CoUninitialize();
+    if (s != nullptr) CloseServiceHandle(s);
+    if (scm != nullptr) CloseServiceHandle(scm);
+    CHECK(svc::uninstall_service(kName).ok());
+    server_node.ctrl_break();
+    server_node.wait(10000);
+    run_opcsim(L"-unregserver");
 }
