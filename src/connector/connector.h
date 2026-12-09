@@ -11,12 +11,14 @@
 // M-07 never calls M-06: it meets the facade only through the link (M-05).
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "link/mux.h"
 
@@ -57,10 +59,19 @@ struct Exposure {
 };
 typedef std::function<bool(const std::wstring& name, Exposure* out)> ExposureLookup;
 
+// Supervision of the real servers (REL-005; Part 2, 5.6).
+struct ConnectorSettings {
+    std::uint32_t call_timeout_ms = 30000;   // a call running longer: suspect
+    std::uint32_t status_poll_ms = 5000;     // 0: no poll
+    std::uint32_t reconnect_first_ms = 2000;
+    std::uint32_t reconnect_max_ms = 30000;
+};
+
 class Connector : public std::enable_shared_from_this<Connector> {
 public:
     static std::shared_ptr<Connector> create(std::shared_ptr<SessionTransport> transport,
-                                             ExposureLookup lookup);
+                                             ExposureLookup lookup,
+                                             const ConnectorSettings& settings = ConnectorSettings());
     ~Connector();  // closes every session
     Connector(const Connector&) = delete;
     Connector& operator=(const Connector&) = delete;
@@ -81,14 +92,21 @@ public:
 
 private:
     class Session;
-    Connector(std::shared_ptr<SessionTransport> transport, ExposureLookup lookup);
+    Connector(std::shared_ptr<SessionTransport> transport, ExposureLookup lookup,
+              const ConnectorSettings& settings);
     std::shared_ptr<Session> session_for(std::uint32_t channel, bool create);
     void end_session(std::uint32_t channel);
+    void supervise();
 
     std::shared_ptr<SessionTransport> transport_;
     ExposureLookup lookup_;
+    ConnectorSettings settings_;
     mutable std::mutex mutex_;
     std::map<std::uint32_t, std::shared_ptr<Session>> sessions_;
+    std::mutex supervisor_mutex_;
+    std::condition_variable supervisor_cv_;
+    bool supervisor_stop_ = false;
+    std::thread supervisor_;
 };
 
 }  // namespace connector
