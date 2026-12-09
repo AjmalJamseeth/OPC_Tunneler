@@ -4,7 +4,10 @@
 
 **9 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1, WP-2.2 and WP-2.3 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
-- **Next:** WP-2.4, asynchronous I/O and callbacks in the facade (TC-308, TC-309). Brief to be written: `docs/wp/WP-2.4.md`. Branch: `wp/2.4-async-callbacks`.
+- **Working on:** WP-2.4, asynchronous I/O and callbacks in the facade. Brief: `docs/wp/WP-2.4.md`. **Branch:** `wp/2.4-async-callbacks`.
+  - [x] 1. Brief and progress
+  - [ ] 2. Facade asynchronous I/O and callbacks; test simulation server burst
+  - [ ] 3. TC-308, TC-309; full run; merge
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1; WP-2.2; the allow-list fix;
   - WP-2.3: groups, items and synchronous I/O through the tunnel, equal to a direct connection; 50 000 items without a handle confused.
