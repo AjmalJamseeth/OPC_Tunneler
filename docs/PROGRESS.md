@@ -2,24 +2,20 @@
 
 ## Current position
 
-**10 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5, WP-2.7, WP-2.9, WP-2.8 and WP-2.12 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
+**10 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5, WP-2.7, WP-2.9, WP-2.8, WP-2.12 and WP-2.13 merged; gate G-3 passed. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
-- **Now:** WP-2.13, independent review of COM semantics, threading and lifetime rules. Branch `wp/2.13-review`.
-  - [ ] 1. Brief and progress entry
-  - [ ] 2. Independent review, with the findings recorded in `docs/reviews/WP-2.13-review.md`; the one-hour TC-315 run repeated
-  - [ ] 3. Findings closed
-  - [ ] 4. Full run; merge; gate G-3 summary
-- **Then:** WP-2.10 (32-bit helper) together with Phase 3 (Part 3, 5.4).
+- **Now:** WP-2.10, 32-bit helper for in-process servers (modern build). Branch `wp/2.10-com32-helper`; the brief is the first sub-task.
+- **Then:** Phase 3 (WP-3.1 onward) only after the owner's word (see "Owner actions open": Phase 3 before the lab runs).
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; the allow-list fix.
-- **Last full run (`build.cmd full`, WP-2.12 merge):** `100% tests passed, 0 tests failed out of 266` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; the allow-list fix.
+- **Last full run (`build.cmd full`, WP-2.13 merge):** `100% tests passed, 0 tests failed out of 275` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
   - the discovery comparison (WP-2.7);
   - the legacy lab run;
   - the 24-hour fuzz run;
-  - the one-hour equality run (TC-315), if the repeat in WP-2.13 cannot be completed on this laptop.
+  - the COM security check of review M-09 (see "Owner actions open").
 
 ## Gate status
 
@@ -28,7 +24,7 @@
 | G-0 | WP-0.2, 0.5, 0.6 decided | Partly: licence and legacy minimum decided (ADR-0009); lab run open. Phase 1 allowed by owner exception |
 | G-1 | Protocol suite, 24 h fuzz, review 1.9 | Open, waiting only for the owner: protocol suite clean (216/216 in all builds), review 1.9 closed (WP-1.9). Missing: the 24-hour fuzz run (TC-114) and, under ADR-0009, the legacy lab runs |
 | G-2 | First client read through the tunnel on oldest and newest systems | Open |
-| G-3 | Equality run TC-315, review 2.13 | Open: TC-315 short version clean in every run (WP-2.12); one-hour repeat and review 2.13 in progress |
+| G-3 | Equality run TC-315, review 2.13 | **Passed** 10 Dec 2026: TC-315 one hour, 0 differences; review 2.13 closed or recorded (M-09 waits for an owner lab check) |
 | G-4 | Matrix, performance, soak → R1 | Open |
 
 ## Owner actions open
@@ -64,6 +60,11 @@
   2. In a command prompt in `D:\Dev\OPC_Tunneler`, run `tests\fuzz\run-24h.cmd`. It runs for 24 hours.
   3. The report appears in `tests\fuzz\results\fuzz-24h-<computer>-<date>.txt`. Commit it, or paste its last lines to the next session.
   `RESULT: PASS` at the end means TC-114 passed. Any `FINDING` line comes with a saved input file: keep it for the next session.
+- **Phase 3 before the lab runs? (decision; 1 minute).** Your exception ADR-0018 lets Phase 2 go ahead before the legacy lab runs and the 24-hour fuzz run. Phase 2 is finished except WP-2.6 (parked, DA 3.0) and WP-2.10 (32-bit helper, next). Gate G-3 is passed (equality run clean, review 2.13 closed), so by the plan Phase 3 (access rules, audit, buffer) comes next. Gates G-1 and G-2 are still open, so Phase 3 needs your word. Reply "continue phase 3", or "wait for the lab runs".
+- **COM security check, review M-09 (weekend, with the service-mode run; about 10 minutes; administrator).** The reviewer suspects that the facade's "local clients only" permission is not enforced by Windows unless the service sets it for itself. The fix could refuse callbacks from older OPC servers that call back without authentication, so it must be checked on a real machine first. The next session will prepare a script for this check; until then nothing changes.
+- **Decisions from review 2.13 (not urgent; read the files).**
+  - `docs/adr/ADR-0025-queued-write-time-limit.md`: a write that waited more than a third of the call time-out (10 s by default) on the plant side is refused instead of carried out late. Confirm, or name another limit.
+  - No shutdown notice reaches OPC clients when the tunnel service itself stops; they see a communication error (review O-04). Say if your clients need a notice.
 - **OPC compliance tool, TC-314 (not urgent; your decision).** The OPC Foundation compliance test tool needs a membership and a licence. It is not on this laptop. If you have it, or can get it, install it and tell the next session; the conformance run is then added. Until then, TC-314 is recorded as not run.
 - **Small decisions (not urgent; about 10 minutes; read the three files).**
   - `docs/adr/ADR-0015-enrolment-grace-after-expiry.md`: after a pairing token expires, unknown certificates can still reach the enrolment step for 24 hours, so that a late importer is told "expired". Choose (a) keep 24 hours, (b) 1 hour (recommended), or (c) close at expiry.
@@ -97,6 +98,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 2.13 | Done | 10 Dec 2026 | Independent review of COM, threading and lifetime: 3 critical, 11 major, 10 minor, 6 notes. Closed: queued writes never carried out late (ADR-0025), refused sends kept and resent, handles bound to the session generation, rebuild retries, exactly-once completions, exception guards, bounded callback queue, and more; M-09 waits for an owner lab check. TC-315 one hour: 0 differences. Full run 275/275 in all three builds |
 | 2.12 | Done (TC-314 open: tool) | 10 Dec 2026 | Conformance for DA 2.05a. Public groups are absent (TC-313, ADR-0023). Group and item enumerators added (item attributes come from the real server, ADR-0024), plus CloneGroup and the connection-point enumerators. TC-315: the short version gives 0 differences in every run; the one-hour run now retries server start-up, logged (test change disclosed in the brief). Full run 266/266 in all three builds |
 | 2.8 | Done | 9 Dec 2026 | Link loss: bad quality once (TC-401), sessions kept and status "suspended" (TC-402, ADR-0022), writes refused at once (TC-403), automatic rebuild with no client call (TC-404), 50 000 items rebuilt well under 30 s on the bench (TC-405), clock difference shown, timestamps unchanged (TC-406). Full run 262/262 in all three builds |
 | 2.9 | Done | 9 Dec 2026 | Real-server supervision: stable handles and session record in the connector; hang guard (suspect state), status poll, bad quality (ADR-0021), automatic reconnect and rebuild. TC-407 and TC-408 pass. Full run 259/259 in all three builds |

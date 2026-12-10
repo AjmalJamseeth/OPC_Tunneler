@@ -16,9 +16,20 @@
 //                         written (from any client), or for 60 s at most
 //   Control.ReleaseHang   write anything: releases one blocked read
 //   Control.Shutdown      write anything: the server sends IOPCShutdown
+//   Shared.Int4           read and write; one value for the whole process
+//                         (every other item is per server object), so a
+//                         second client can see a write (review C-01 tests)
+//   Control.RefuseAddGroup  write N: the N-th AddGroup from then on (any
+//                         client of this process) fails with E_FAIL; for
+//                         the rebuild tests of review C-03, M-01, M-02;
+//                         also read once at start from the registry:
+//                         HKCU, key Software/SpanCOM/TestSim (backslashes),
+//                         value RefuseAddGroup (DWORD)
 //   Burst.Int4, Control.Burst   write N to Control.Burst (through a group):
 //                         that group sends N data changes 1..N on its
-//                         Burst.Int4 items, as fast as it can (TC-309)
+//                         Burst.Int4 items, as fast as it can (TC-309);
+//                         when all are sent, Burst.Int4 reads as N (so a
+//                         test can see that the burst has ended)
 #include <windows.h>
 #include <ocidl.h>
 #include <olectl.h>
@@ -48,6 +59,8 @@ namespace {
 
 HANDLE g_done = nullptr;     // set when the last object is gone
 HANDLE g_release = nullptr;  // releases one read of Hang.Read
+std::atomic<long> g_refuse_add_group{0};  // Control.RefuseAddGroup countdown
+std::atomic<long> g_shared{0};             // Shared.Int4
 
 // Every object holds the server process: the process ends with the last one.
 struct ProcessRef {
@@ -108,6 +121,8 @@ public:
         add(L"Hang.Read", VT_I4, false)->value.lVal = 0;
         add(L"Control.ReleaseHang", VT_BOOL, true)->value.boolVal = VARIANT_FALSE;
         add(L"Control.Shutdown", VT_BOOL, true)->value.boolVal = VARIANT_FALSE;
+        add(L"Control.RefuseAddGroup", VT_I4, true)->value.lVal = 0;
+        add(L"Shared.Int4", VT_I4, true)->value.lVal = 0;
         add(L"Burst.Int4", VT_I4, false)->value.lVal = 0;
         add(L"Control.Burst", VT_I4, true)->value.lVal = 0;
         start_ = GetTickCount64();
@@ -126,6 +141,16 @@ public:
     VARTYPE canonical(const std::wstring& id) const { return items_.at(id)->canonical; }
     DWORD rights(const std::wstring& id) const { return items_.at(id)->rights; }
 
+    // Sets an item's value from inside the server (the end of a burst).
+    void set_int(const std::wstring& id, LONG value) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        SimItem& it = *items_.at(id);
+        VariantClear(&it.value);
+        it.value.vt = VT_I4;
+        it.value.lVal = value;
+        it.stamp = now_ft();
+    }
+
     // Called (without a lock) when Control.Shutdown is written.
     void set_shutdown_hook(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -139,6 +164,7 @@ public:
         }
         std::lock_guard<std::mutex> lock(mutex_);
         SimItem& it = *items_.at(id);
+        if (id == L"Shared.Int4") it.value.lVal = g_shared;
         if (id == L"Ramp.Int4") {
             it.value.lVal = static_cast<LONG>((GetTickCount64() - start_) / 100);
             it.stamp = now_ft();
@@ -151,6 +177,13 @@ public:
     HRESULT write(const std::wstring& id, const VARIANT& v) {
         if (id == L"Control.ReleaseHang") {
             SetEvent(g_release);
+            return S_OK;
+        }
+        if (id == L"Control.RefuseAddGroup") {
+            VARIANT n;
+            VariantInit(&n);
+            if (FAILED(VariantChangeType(&n, &v, 0, VT_I4))) return OPC_E_BADTYPE;
+            g_refuse_add_group = n.lVal;
             return S_OK;
         }
         if (id == L"Control.Shutdown") {
@@ -175,6 +208,7 @@ public:
         VariantClear(&it.value);
         it.value = converted;
         it.stamp = now_ft();
+        if (id == L"Shared.Int4") g_shared = it.value.lVal;
         return S_OK;
     }
 
@@ -671,7 +705,8 @@ public:
         }
         if (burst > 0 && !burst_clients.empty()) {
             const OPCHANDLE group = client_handle_;
-            post([burst, burst_clients, group](IOPCDataCallback* cb) {
+            std::shared_ptr<AddressSpace> space = space_;
+            post([burst, burst_clients, group, space](IOPCDataCallback* cb) {
                 if (cb == nullptr) return;
                 const DWORD k = static_cast<DWORD>(burst_clients.size());
                 std::vector<OPCHANDLE> clients = burst_clients;
@@ -690,6 +725,7 @@ public:
                     cb->OnDataChange(0, group, S_OK, S_OK, k, clients.data(), values.data(),
                                      qualities.data(), stamps.data(), errs.data());
                 }
+                space->set_int(L"Burst.Int4", burst);  // the burst has ended
             });
         }
         return all_ok ? S_OK : S_FALSE;
@@ -1332,6 +1368,7 @@ public:
                           REFIID riid, LPUNKNOWN* unk) override {
         if (server == nullptr || revised == nullptr || unk == nullptr) return E_INVALIDARG;
         *unk = nullptr;
+        if (g_refuse_add_group.load() > 0 && g_refuse_add_group.fetch_sub(1) == 1) return E_FAIL;
         std::lock_guard<std::mutex> lock(table_->mutex);
         std::wstring n = name != nullptr ? name : L"";
         if (n.empty()) {
@@ -1629,6 +1666,26 @@ int wmain(int argc, wchar_t** argv) {
     if (g_done == nullptr || g_release == nullptr) {
         CoUninitialize();
         return 1;
+    }
+    // A countdown for Control.RefuseAddGroup left by a test for the next
+    // start of the process (a restart test kills the process, and with it
+    // the item's value): HKCU\Software\SpanCOM\TestSim, RefuseAddGroup
+    // (DWORD), read once and removed.
+    {
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\SpanCOM\\TestSim", 0, KEY_QUERY_VALUE | KEY_SET_VALUE,
+                          &key) == ERROR_SUCCESS) {
+            DWORD value = 0;
+            DWORD size = sizeof value;
+            DWORD type = 0;
+            if (RegQueryValueExW(key, L"RefuseAddGroup", nullptr, &type, reinterpret_cast<BYTE*>(&value), &size) ==
+                    ERROR_SUCCESS &&
+                type == REG_DWORD) {
+                g_refuse_add_group = static_cast<long>(value);
+                RegDeleteValueW(key, L"RefuseAddGroup");
+            }
+            RegCloseKey(key);
+        }
     }
     static Factory factory;
     DWORD cookie = 0;

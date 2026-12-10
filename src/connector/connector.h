@@ -11,6 +11,7 @@
 // M-07 never calls M-06: it meets the facade only through the link (M-05).
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -25,29 +26,43 @@
 namespace spancom {
 namespace connector {
 
+// What became of a message handed to the transport.
+enum class SendResult {
+    sent,     // sent, or queued in the channel layer
+    busy,     // the channel's queue is full: try again later
+    down,     // the link is down: the session ends
+    refused,  // can never be sent (larger than the peer accepts)
+};
+
 // Where the connector's responses and messages go: the channel layer, or a
 // test double.
 class SessionTransport {
 public:
     virtual ~SessionTransport() {}
-    virtual void respond(std::uint32_t channel, std::uint16_t type, std::uint32_t request_id,
-                         const std::string& body) = 0;
-    virtual void send(std::uint32_t channel, std::uint16_t type, const std::string& body) = 0;
+    virtual SendResult respond(std::uint32_t channel, std::uint16_t type, std::uint32_t request_id,
+                               const std::string& body) = 0;
+    virtual SendResult send(std::uint32_t channel, std::uint16_t type, const std::string& body) = 0;
 };
 
 // The SessionTransport of a real link.
 class MuxTransport : public SessionTransport {
 public:
     explicit MuxTransport(std::shared_ptr<link::Mux> mux) : mux_(std::move(mux)) {}
-    void respond(std::uint32_t channel, std::uint16_t type, std::uint32_t request_id,
-                 const std::string& body) override {
-        mux_->respond(channel, type, request_id, body);
+    SendResult respond(std::uint32_t channel, std::uint16_t type, std::uint32_t request_id,
+                       const std::string& body) override {
+        return result(mux_->respond(channel, type, request_id, body), body.size() + 4);
     }
-    void send(std::uint32_t channel, std::uint16_t type, const std::string& body) override {
-        mux_->send(channel, type, body);
+    SendResult send(std::uint32_t channel, std::uint16_t type, const std::string& body) override {
+        return result(mux_->send(channel, type, body), body.size());
     }
 
 private:
+    SendResult result(const Error& e, std::size_t size) const {
+        if (e.ok()) return SendResult::sent;
+        if (e.code() == ErrorCode::io_error) return SendResult::down;
+        if (size > mux_->max_message()) return SendResult::refused;
+        return SendResult::busy;  // too_large: the queue is full
+    }
     std::shared_ptr<link::Mux> mux_;
 };
 
@@ -62,6 +77,12 @@ typedef std::function<bool(const std::wstring& name, Exposure* out)> ExposureLoo
 // Supervision of the real servers (REL-005; Part 2, 5.6).
 struct ConnectorSettings {
     std::uint32_t call_timeout_ms = 30000;   // a call running longer: suspect
+    // A write (WRITE, ASYNC_WRITE) that waited longer than this in the
+    // session's queue, or behind a call that became suspect, is refused and
+    // never executed (REL-004, review C-01, ADR-0025). Kept below the
+    // facade's call time-out (a third of it), so that a write the client was
+    // told had timed out is not carried out afterwards.
+    std::uint32_t write_wait_ms = 10000;
     std::uint32_t status_poll_ms = 5000;     // 0: no poll
     std::uint32_t reconnect_first_ms = 2000;
     std::uint32_t reconnect_max_ms = 30000;
@@ -87,6 +108,10 @@ public:
     link::Mux::Handlers mux_handlers();
 
     std::size_t session_count() const;
+    // Messages the connector had to give up (larger than the peer accepts,
+    // or the session's outbox over its limit); counted, never silent
+    // (review C-02). The log entry follows with the log work package.
+    std::uint64_t dropped_messages() const;
     // Ends every session and waits for their threads.
     void close_all();
 
@@ -101,6 +126,7 @@ private:
     std::shared_ptr<SessionTransport> transport_;
     ExposureLookup lookup_;
     ConnectorSettings settings_;
+    std::shared_ptr<std::atomic<std::uint64_t>> dropped_ = std::make_shared<std::atomic<std::uint64_t>>(0);
     mutable std::mutex mutex_;
     std::map<std::uint32_t, std::shared_ptr<Session>> sessions_;
     std::mutex supervisor_mutex_;

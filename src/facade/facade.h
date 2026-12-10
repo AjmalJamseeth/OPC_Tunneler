@@ -17,6 +17,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -52,6 +53,11 @@ public:
     HRESULT list_remote_servers(std::vector<std::wstring>* prog_ids,
                                 std::vector<bool>* exposed) const;
 
+    // Bytes of data changes that may wait for one client's callback thread
+    // before they are merged per item (review M-07). Tests lower it.
+    void set_callback_queue_limit(std::size_t bytes) { callback_queue_limit_ = bytes; }
+    std::size_t callback_queue_limit() const { return callback_queue_limit_; }
+
     bool link_up() const;
     std::uint32_t call_timeout_ms() const { return call_timeout_ms_; }
     std::size_t session_count() const;
@@ -71,7 +77,11 @@ private:
     void on_message(std::uint32_t channel, std::uint16_t type, const std::string& payload);
     void on_link(bool up);
     void post_work(std::function<void()> job);
-    void replay_all(std::uint64_t generation);
+    // delay_ms: 0 for the rebuild after the link came back; otherwise the
+    // delay before this retry (review M-02, M-03).
+    void replay_all(std::uint64_t generation, std::uint32_t delay_ms);
+    static const std::uint32_t kReplayRetryFirstMs = 2000;
+    static const std::uint32_t kReplayRetryMaxMs = 30000;
 
     struct WorkerState {
         std::mutex mutex;
@@ -81,6 +91,7 @@ private:
     };
 
     std::uint32_t call_timeout_ms_;
+    std::atomic<std::size_t> callback_queue_limit_{64u * 1024u * 1024u};
     mutable std::mutex mutex_;
     std::shared_ptr<link::Mux> mux_;
     bool up_ = false;
