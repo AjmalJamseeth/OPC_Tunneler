@@ -22,6 +22,7 @@
 #include "opc/opc_da.h"
 #include "opc/opc_error.h"
 #include "opcsim_ids.h"
+#include "test_files.h"
 #include "testrunner.h"
 
 namespace codec = spancom::codec;
@@ -1083,5 +1084,112 @@ TEST_CASE("connector.order_of_checks_read_only_before_rules") {
     codec::ItemErrors we;
     CHECK(write_one(c, group, h[0], int_value(5), &we));
     CHECK(we.result == codec::TUNNEL_E_READ_ONLY);
+    connector->close_all();
+}
+
+namespace {
+
+std::vector<std::string> lines_of(const std::string& text) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    while (start < text.size()) {
+        std::size_t end = text.find('\n', start);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) out.push_back(line);
+        start = end + 1;
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("connector.tc211_audit_of_writes") {
+    // TC-211 (SEC-008): 100 writes by two Windows accounts give 100 records
+    // with the right account, item, value and result. The accounts come in
+    // the WRITE messages (ADR-0030), as the facade sends them.
+    SimRegistration reg;
+    spancom::test::TempDir dir;
+    auto rec = std::make_shared<Recorder>();
+    conn::ConnectorSettings settings;
+    settings.audit = std::make_shared<spancom::security::AuditLog>(dir.path() + L"\\audit.log");
+    settings.peer = L"link-a";
+    auto connector = conn::Connector::create(rec, lookup, settings);
+    Client c{connector, rec, 1};
+    std::uint32_t group = 0;
+    std::vector<std::uint32_t> h;
+    CHECK(open_with_items(c, L"Sim", {L"Writable.Int4"}, &group, &h));
+    if (h.size() != 1) return;
+    for (int i = 0; i < 100; ++i) {
+        codec::Write w;
+        w.server_group = group;
+        w.handles = {h[0]};
+        w.values = {int_value(1000 + i)};
+        w.account = (i % 2) == 0 ? L"SITE\\alice" : L"SITE\\bob";
+        codec::ItemErrors we;
+        CHECK(c.call(msg::kWrite, w, &we) && we.result == 0);
+    }
+    const std::vector<std::string> lines = lines_of(spancom::test::read_all(dir.path() + L"\\audit.log"));
+    std::size_t right = 0;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const std::string& l = lines[i];
+        const std::string account = (i % 2) == 0 ? "account=SITE\\\\alice" : "account=SITE\\\\bob";
+        if (l.find("\twrite\t") != std::string::npos && l.find("peer=link-a") != std::string::npos &&
+            l.find(account) != std::string::npos && l.find("server=SpanCOM.TestSim.1") != std::string::npos &&
+            l.find("item=Writable.Int4") != std::string::npos &&
+            l.find("value=" + std::to_string(1000 + i)) != std::string::npos &&
+            l.find("result=0x00000000") != std::string::npos) {
+            ++right;
+        }
+    }
+    std::printf("    TC-211: %zu records, %zu with the right account, item, value and result\n", lines.size(), right);
+    CHECK(lines.size() == 100);
+    CHECK(right == 100);
+    CHECK(connector->audit_failures() == 0);
+    connector->close_all();
+}
+
+TEST_CASE("connector.tc212_audit_failure_refuses_writes") {
+    // TC-212 (Part 2, 5.9): with the audit file made unwritable, writes are
+    // refused and never carried out; reads continue. Writes work again once
+    // the file can be written.
+    SimRegistration reg;
+    spancom::test::TempDir dir;
+    const std::wstring path = dir.path() + L"\\audit.log";
+    auto rec = std::make_shared<Recorder>();
+    conn::ConnectorSettings settings;
+    settings.audit = std::make_shared<spancom::security::AuditLog>(path);
+    auto connector = conn::Connector::create(rec, lookup, settings);
+    Client c{connector, rec, 1};
+    std::uint32_t group = 0;
+    std::vector<std::uint32_t> h;
+    CHECK(open_with_items(c, L"Sim", {L"Writable.Int4", L"Control.WriteCount"}, &group, &h));
+    if (h.size() != 2) return;
+    codec::ItemErrors we;
+    CHECK(write_one(c, group, h[0], int_value(1), &we) && we.result == 0);
+    CHECK(SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_READONLY) != FALSE);
+    CHECK(write_one(c, group, h[0], int_value(2), &we));
+    CHECK(we.result == codec::TUNNEL_E_AUDIT_FAILED);
+    CHECK(we.errors.size() == 1 && we.errors[0] == codec::TUNNEL_E_AUDIT_FAILED);
+    codec::AsyncWrite aw;
+    aw.server_group = group;
+    aw.transaction = 51;
+    aw.handles = {h[0]};
+    aw.values = {int_value(3)};
+    c.send(msg::kAsyncWrite, codec::encode(aw));
+    codec::WriteComplete wc;
+    CHECK(rec->message<codec::WriteComplete>(1, msg::kWriteComplete, &wc,
+                                             [](const codec::WriteComplete& m) { return m.transaction == 51; }));
+    CHECK(wc.master_error == codec::TUNNEL_E_AUDIT_FAILED);
+    std::int32_t v = 0;
+    CHECK(read_writable(c, group, h[0], &v) && v == 1);  // reads continue; the refused writes never ran
+    const std::int32_t writes = write_count(c, group, h[1]);
+    std::printf("    TC-212: sync write 0x%08X, async completion 0x%08X, value %d, writes at the server: %d\n",
+                we.result, wc.master_error, v, writes);
+    CHECK(writes == 1);
+    CHECK(SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL) != FALSE);
+    CHECK(write_one(c, group, h[0], int_value(4), &we) && we.result == 0);
+    CHECK(read_writable(c, group, h[0], &v) && v == 4);
     connector->close_all();
 }

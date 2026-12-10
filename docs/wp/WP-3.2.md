@@ -41,3 +41,40 @@
 3. The account in WRITE and ASYNC_WRITE; the facade reads it; codec tests.
 4. The connector writes the records and refuses writes when the log fails; host wiring and other events; TC-211, TC-212.
 5. Full run; merge.
+
+## Result (11 December 2026)
+
+- **TC-211** (`connector.tc211_audit_of_writes`): 100 writes with two account names, 50 each, give 100 records, each with the right peer, account, server, item, value and result.
+- **Facade** (`facade.write_audited_with_caller_account`): a synchronous and an asynchronous write through the tunnel are recorded on the server-side node with the calling Windows account (this process's own, for a call from inside it). The asynchronous one is recorded at its completion, before the completion goes on.
+- **TC-212** (`connector.tc212_audit_failure_refuses_writes`):
+  - with the audit file read-only, a synchronous write is refused with TUNNEL_E_AUDIT_FAILED for each item, and an asynchronous one completes with it;
+  - neither is carried out (the server's write count is unchanged);
+  - reads continue;
+  - once the file is writable again, writes work.
+- **Audit module** (`security.audit_*`): record format and escaping, append-only, refusal of an unwritable file, recovery.
+- **Also recorded:**
+  - link up and down, and certificates refused by pairing; written off the network threads (ADR-0016);
+  - writes refused as read-only or by an item rule (they are write attempts).
+- **Decision record:** ADR-0030 (*provisional*), the account in WRITE and ASYNC_WRITE.
+- **Open, for the owner:** TC-211 with two real Windows accounts needs a second local user (lab action).
+- **Disclosed:**
+  - The first full run stopped on TC-407 in the legacy step, straight after the fresh build; the re-run passed legacy and stopped on TC-407 in the modern step, again straight after its fresh build; the modern tests then passed when re-run without rebuilding. This is the pattern already recorded in "Owner actions open".
+  - The AddressSanitizer run then passed, and static analysis found an unchecked `CoRevertToSelf` in the new facade code. Fixed: no account is given if the impersonation cannot be ended.
+  - The final run below is a single clean run.
+
+`build.cmd full`, at the merge:
+
+```
+===== modern-com32: configure, build, test
+100% tests passed, 0 tests failed out of 7
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 293
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 293
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 293
+===== legacy-analyze: static analysis build
+===== modern-com32-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```

@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
 #include <new>
 #include <thread>
@@ -18,6 +19,7 @@
 #include "codec/messages.h"
 #include "codec/session.h"
 #include "codec/tunnel_errors.h"
+#include "core/text.h"
 #include "discovery/discovery.h"
 #include "opc/opc_da.h"
 #include "opc/opc_error.h"
@@ -342,6 +344,91 @@ struct DeniedWrites {
     }
 };
 
+// The audit of writes (SEC-008, WP-3.2; Part 2, 5.9): one record per item
+// with time, peer, account, server, item, value and result. Asynchronous
+// writes are recorded when the real server reports their completion, before
+// the completion goes to the facade; the details wait here until then.
+std::string hex_result(std::uint32_t r) {
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "0x%08X", r);
+    return buf;
+}
+
+std::string value_text(const codec::Value& v) {
+    VARIANT var;
+    VariantInit(&var);
+    std::string out = "(type " + std::to_string(v.vt) + ")";
+    if (SUCCEEDED(codec::to_variant(v, &var))) {
+        VARIANT text;
+        VariantInit(&text);
+        if (SUCCEEDED(VariantChangeTypeEx(&text, &var, LOCALE_INVARIANT, 0, VT_BSTR)) && text.bstrVal != nullptr) {
+            out = to_utf8(text.bstrVal);
+        }
+        VariantClear(&text);
+    }
+    VariantClear(&var);
+    return out;
+}
+
+struct WriteAudit {
+    std::shared_ptr<security::AuditLog> log;  // null: no audit
+    std::string peer;
+    std::string server;
+    std::shared_ptr<std::atomic<std::uint64_t>> failures;
+    struct Item {
+        std::string id;
+        std::string value;
+    };
+    struct Pending {
+        std::string account;
+        std::map<std::uint32_t, Item> by_client;  // the facade's item handle
+    };
+    std::mutex mutex;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, Pending> pending;  // (client group, transaction)
+
+    // Appends the records; a failure is counted (the write has happened).
+    void record(const std::string& account, const std::vector<Item>& items, const std::vector<std::uint32_t>& results) {
+        if (!log) return;
+        std::vector<std::string> lines;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            lines.push_back(security::AuditLog::line(
+                "write", {{"peer", peer}, {"account", account}, {"server", server}, {"item", items[i].id},
+                          {"value", items[i].value}, {"result", hex_result(i < results.size() ? results[i] : 0)}}));
+        }
+        if (!lines.empty() && !log->append(lines) && failures) ++*failures;
+    }
+    void put(std::uint32_t group, std::uint32_t transaction, Pending p) {
+        std::lock_guard<std::mutex> lock(mutex);
+        pending[std::make_pair(group, transaction)] = std::move(p);
+    }
+    // The completion of an asynchronous write: its records, if it was audited.
+    void complete(std::uint32_t group, std::uint32_t transaction, std::uint32_t master,
+                  const std::vector<std::uint32_t>& clients, const std::vector<std::uint32_t>& errors) {
+        Pending p;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it = pending.find(std::make_pair(group, transaction));
+            if (it == pending.end()) return;
+            p = std::move(it->second);
+            pending.erase(it);
+        }
+        std::vector<Item> items;
+        std::vector<std::uint32_t> results;
+        for (std::size_t i = 0; i < clients.size(); ++i) {
+            auto it = p.by_client.find(clients[i]);
+            if (it == p.by_client.end()) continue;
+            items.push_back(it->second);
+            results.push_back(i < errors.size() ? errors[i] : master);
+            p.by_client.erase(it);
+        }
+        for (const auto& kv : p.by_client) {  // not reported per item: the call's result
+            items.push_back(kv.second);
+            results.push_back(master);
+        }
+        record(p.account, items, results);
+    }
+};
+
 // ------------------------------------------------------------ callback sinks
 
 // Receives the real server's callbacks for one session and sends them on.
@@ -352,12 +439,13 @@ public:
     // completed (its cancel ID can go, review M-05).
     Sink(std::shared_ptr<Outbox> outbox, std::shared_ptr<ValueCache> cache,
          std::function<void()> on_shutdown, std::function<void(std::uint32_t, std::uint32_t)> on_complete,
-         std::shared_ptr<DeniedWrites> denied)
+         std::shared_ptr<DeniedWrites> denied, std::shared_ptr<WriteAudit> audit)
         : outbox_(std::move(outbox)),
           cache_(std::move(cache)),
           on_shutdown_(std::move(on_shutdown)),
           on_complete_(std::move(on_complete)),
-          denied_(std::move(denied)) {}
+          denied_(std::move(denied)),
+          audit_(std::move(audit)) {}
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (ppv == nullptr) return E_POINTER;
@@ -424,6 +512,8 @@ public:
             m.errors.insert(m.errors.end(), refused.errors.begin(), refused.errors.end());
             if (SUCCEEDED(error)) m.master_error = static_cast<std::uint32_t>(S_FALSE);
         }
+        // The records before the result goes on (Part 2, 5.9).
+        if (audit_) audit_->complete(group, transid, m.master_error, m.clients, m.errors);
         outbox_->send(msg::kWriteComplete, codec::encode(m));
         if (on_complete_) on_complete_(group, transid);
         return S_OK;
@@ -451,6 +541,7 @@ private:
     std::function<void()> on_shutdown_;
     std::function<void(std::uint32_t, std::uint32_t)> on_complete_;
     std::shared_ptr<DeniedWrites> denied_;
+    std::shared_ptr<WriteAudit> audit_;
 };
 
 // A call that failed because the real server process has gone (RPC_E_ and
@@ -495,6 +586,9 @@ public:
           channel_(channel),
           on_open_failed_(std::move(on_open_failed)),
           settings_(settings) {
+        audit_->log = settings_.audit;
+        audit_->peer = to_utf8(settings_.peer);
+        audit_->failures = settings_.audit_failures;
         target_->post = [this](std::function<void()> job) { post(std::move(job)); };
         thread_ = std::thread([this] { run(); });
     }
@@ -837,7 +931,7 @@ private:
             [target, self](std::uint32_t client_group, std::uint32_t transaction) {
                 target->send([self, client_group, transaction] { self->forget_cancel(client_group, transaction); });
             },
-            denied_));
+            denied_, audit_));
         ComPtr<IConnectionPointContainer> cpc;
         shutdown_point_.Reset();
         shutdown_cookie_ = 0;
@@ -874,6 +968,24 @@ private:
         auto it = groups_.find(handle);
         return it == groups_.end() ? nullptr : &it->second;
     }
+
+    // The item IDs and values of a write, for its records.
+    std::vector<WriteAudit::Item> audit_items(const Group* g, const std::vector<std::uint32_t>& handles,
+                                              const std::vector<codec::Value>& values) const {
+        std::vector<WriteAudit::Item> out;
+        for (std::size_t i = 0; i < handles.size(); ++i) {
+            WriteAudit::Item it;
+            auto r = g != nullptr ? g->rec.find(handles[i]) : std::map<std::uint32_t, Item>::const_iterator();
+            it.id = g != nullptr && r != g->rec.end() ? to_utf8(r->second.def.item_id)
+                                                     : "(unknown handle " + std::to_string(handles[i]) + ")";
+            it.value = i < values.size() ? value_text(values[i]) : std::string();
+            out.push_back(it);
+        }
+        return out;
+    }
+    // Whether a write may go ahead: the audit log can be written (Part 2,
+    // 5.9: a write that cannot be audited is refused).
+    bool audit_ready() const { return !settings_.audit || settings_.audit->ready(); }
 
     // A completed asynchronous call: its cancel ID is no longer needed
     // (review M-05).
@@ -1016,6 +1128,7 @@ private:
     bool read_only_ = true;
     std::shared_ptr<const security::ItemRules> rules_;  // null: no item rules (WP-3.1)
     std::shared_ptr<DeniedWrites> denied_ = std::make_shared<DeniedWrites>();
+    std::shared_ptr<WriteAudit> audit_ = std::make_shared<WriteAudit>();
     std::map<std::uint32_t, Group> groups_;  // by the connector's group handle
     std::uint32_t next_group_ = 1;
 };
@@ -1330,6 +1443,7 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
         if (server_) {
             read_only_ = exposure.read_only;
             rules_ = exposure.rules;
+            audit_->server = to_utf8(exposure.prog_id);
             prog_id_ = exposure.prog_id;
             client_name_ = m.client_name;
             lcid_ = m.lcid;
@@ -1661,6 +1775,11 @@ void Connector::Session::do_write(std::uint32_t id, const codec::Write& m) {
         // A read-only exposure never writes (SEC-006; the rules: WP-3.1).
         r.result = codec::TUNNEL_E_READ_ONLY;
         r.errors.assign(m.handles.size(), codec::TUNNEL_E_READ_ONLY);
+    } else if (!audit_ready()) {
+        // A write that cannot be audited is refused, and not carried out
+        // (Part 2, 5.9; TC-212).
+        r.result = codec::TUNNEL_E_AUDIT_FAILED;
+        r.errors.assign(m.handles.size(), codec::TUNNEL_E_AUDIT_FAILED);
     } else {
         const Known k = known_items(*g, m.handles, true);  // the write rule (SEC-007)
         std::vector<opc::OPCHANDLE> h = k.real;
@@ -1687,6 +1806,15 @@ void Connector::Session::do_write(std::uint32_t id, const codec::Write& m) {
             if (SUCCEEDED(hr) && (n == 0 || errors.p != nullptr)) r.errors = all_errors(m.handles.size(), k, errors.p);
         }
         for (VARIANT& v : values) VariantClear(&v);
+    }
+    // One record per item, before the result goes back (SEC-008; refusals
+    // included). A write refused because the log failed cannot be recorded.
+    if (g != nullptr && r.result != codec::TUNNEL_E_AUDIT_FAILED) {
+        std::vector<std::uint32_t> results;
+        for (std::size_t i = 0; i < m.handles.size(); ++i) {
+            results.push_back(r.errors.size() == m.handles.size() ? r.errors[i] : r.result);
+        }
+        audit_->record(to_utf8(m.account), audit_items(g, m.handles, m.values), results);
     }
     respond(msg::kWriteResult, id, codec::encode(r));
 }
@@ -1954,8 +2082,11 @@ void Connector::Session::do_async_read(const codec::AsyncRead& m) {
 void Connector::Session::do_async_write(const codec::AsyncWrite& m) {
     Group* g = group(m.server_group);
     HRESULT hr = E_INVALIDARG;
+    const std::string account = to_utf8(m.account);
     if (read_only_) {
         hr = static_cast<HRESULT>(codec::TUNNEL_E_READ_ONLY);
+    } else if (!audit_ready()) {
+        hr = static_cast<HRESULT>(codec::TUNNEL_E_AUDIT_FAILED);  // not carried out (Part 2, 5.9)
     } else if (g != nullptr && g->async && !m.handles.empty()) {
         const Known k = known_items(*g, m.handles, true);  // the write rule (SEC-007)
         // Items the rule refused: reported in the completion (ADR-0029).
@@ -1986,6 +2117,8 @@ void Connector::Session::do_async_write(const codec::AsyncWrite& m) {
             c.master_error = static_cast<std::uint32_t>(S_FALSE);
             c.clients = refused.clients;
             c.errors = refused.errors;
+            audit_->record(account, audit_items(g, m.handles, m.values),
+                           std::vector<std::uint32_t>(m.handles.size(), codec::TUNNEL_E_RULE_DENIED));
             outbox_->send(msg::kWriteComplete, codec::encode(c));
             hr = S_OK;
         } else if (n == 0) {
@@ -1995,17 +2128,36 @@ void Connector::Session::do_async_write(const codec::AsyncWrite& m) {
         } else {
             const bool any_refused = !refused.clients.empty();
             if (any_refused) denied_->put(g->def.client_group, m.transaction, refused);
+            if (settings_.audit) {
+                // Recorded at the completion, with the real server's results.
+                WriteAudit::Pending pending;
+                pending.account = account;
+                const std::vector<WriteAudit::Item> items = audit_items(g, m.handles, m.values);
+                for (std::size_t i = 0; i < m.handles.size(); ++i) {
+                    auto r = g->rec.find(m.handles[i]);
+                    if (r != g->rec.end()) pending.by_client[r->second.def.client] = items[i];
+                }
+                audit_->put(g->def.client_group, m.transaction, std::move(pending));
+            }
             DWORD cancel = 0;
             CoArray<HRESULT> errors;
             hr = g->async->Write(n, h.data(), values.data(), m.transaction, &cancel, errors.out());
             if (SUCCEEDED(hr)) {
                 g->cancel_ids[m.transaction] = cancel;
-            } else if (any_refused) {
-                DeniedWrites::Entry dropped;
-                denied_->take(g->def.client_group, m.transaction, &dropped);
+            } else {
+                if (any_refused) {
+                    DeniedWrites::Entry dropped;
+                    denied_->take(g->def.client_group, m.transaction, &dropped);
+                }
+                // The call failed as a whole: recorded with its result now.
+                audit_->complete(g->def.client_group, m.transaction, static_cast<std::uint32_t>(hr), {}, {});
             }
         }
         for (VARIANT& v : values) VariantClear(&v);
+    }
+    if (hr == static_cast<HRESULT>(codec::TUNNEL_E_READ_ONLY) && g != nullptr) {
+        audit_->record(account, audit_items(g, m.handles, m.values),
+                       std::vector<std::uint32_t>(m.handles.size(), codec::TUNNEL_E_READ_ONLY));
     }
     check(hr);
     if (FAILED(hr)) {
@@ -2058,6 +2210,7 @@ std::shared_ptr<Connector> Connector::create(std::shared_ptr<SessionTransport> t
 Connector::Connector(std::shared_ptr<SessionTransport> transport, ExposureLookup lookup,
                      const ConnectorSettings& settings)
     : transport_(std::move(transport)), lookup_(std::move(lookup)), settings_(settings) {
+    if (!settings_.audit_failures) settings_.audit_failures = std::make_shared<std::atomic<std::uint64_t>>(0);
     supervisor_ = std::thread([this] { supervise(); });
 }
 

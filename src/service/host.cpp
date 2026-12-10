@@ -28,6 +28,17 @@ namespace service {
 
 namespace {
 
+// An audit record of a link or pairing event, written off the calling
+// thread: those events come from the shared network threads, which must not
+// wait for the disk (ADR-0016). Such events are rare.
+void append_soon(const std::shared_ptr<security::AuditLog>& audit, std::string line) {
+    std::thread([audit, line] { audit->append({line}); }).detach();
+}
+
+}  // namespace
+
+namespace {
+
 std::uint64_t now_ms() { return link::TimerService::now_ms(); }
 
 bool exists(const std::wstring& path) {
@@ -73,6 +84,7 @@ struct Host::Parts {
     std::unique_ptr<security::PeerStore> peers;
     std::unique_ptr<security::EnrolmentStore> enrolments;
     std::shared_ptr<security::NodeAuthority> authority;
+    std::shared_ptr<security::AuditLog> audit;  // SEC-008, WP-3.2
     std::unique_ptr<transport::IoService> io;
     std::unique_ptr<link::TimerService> timers;
     struct LinkPart {
@@ -191,9 +203,15 @@ Error Host::start() {
         e = p->enrolments->load();
         if (!e.ok()) p->notes.push_back("enrolment list: " + e.to_string());
     }
+    // The audit log (SEC-008, WP-3.2): data\audit.log, append-only.
+    p->audit = std::make_shared<security::AuditLog>(root_ + L"\\data\\audit.log");
+    std::shared_ptr<security::AuditLog> audit = p->audit;
     p->authority = std::make_shared<security::NodeAuthority>(
         *p->peers, *p->enrolments,
-        [](const std::string&, const std::string&, const std::string&) {});  // audit: WP-3.2
+        [audit](const std::string& link, const std::string& fingerprint, const std::string& reason) {
+            append_soon(audit, security::AuditLog::line(
+                                   "refused", {{"link", link}, {"fingerprint", fingerprint}, {"reason", reason}}));
+        });
 
     // 5. Threads.
     p->winsock.reset(new transport::WinsockScope);
@@ -244,7 +262,11 @@ Error Host::start() {
                 c->on_message(ch, t, b);
             }
         };
-        h.on_link = [conn_holder, fh](bool up) {
+        std::shared_ptr<security::AuditLog> audit_log = p->audit;
+        const std::string link_name = cl.name;
+        h.on_link = [conn_holder, fh, audit_log, link_name](bool up) {
+            append_soon(audit_log,
+                        security::AuditLog::line("link", {{"link", link_name}, {"state", up ? "up" : "down"}}));
             if (fh.on_link) fh.on_link(up);
             if (auto c = conn_holder->lock()) c->on_link(up);
         };
@@ -257,6 +279,8 @@ Error Host::start() {
             connector::ConnectorSettings cs;
             cs.call_timeout_ms = cl.call_timeout_ms;  // the hang guard (REL-005)
             cs.write_wait_ms = cl.call_timeout_ms / 3;  // review C-01, ADR-0025
+            cs.audit = p->audit;                        // SEC-008, WP-3.2
+            cs.peer = from_utf8(cl.name);
             // The item rules of each exposure, made once (SEC-007, WP-3.1).
             std::vector<std::shared_ptr<const security::ItemRules>> rules;
             for (const config::Exposure& x : exposures) {

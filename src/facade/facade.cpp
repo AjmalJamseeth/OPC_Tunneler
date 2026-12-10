@@ -86,7 +86,11 @@ std::wstring caller_account() {
     HANDLE token = nullptr;
     if (SUCCEEDED(CoImpersonateClient())) {
         if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) token = nullptr;
-        CoRevertToSelf();
+        if (FAILED(CoRevertToSelf())) {
+            // Still impersonating: give no account rather than go on.
+            if (token != nullptr) CloseHandle(token);
+            return std::wstring();
+        }
     }
     if (token == nullptr && !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return std::wstring();
     const std::wstring account = token_account(token);
