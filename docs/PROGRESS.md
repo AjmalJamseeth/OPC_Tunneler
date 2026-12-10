@@ -4,7 +4,12 @@
 
 **10 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5, WP-2.7, WP-2.9, WP-2.8, WP-2.12 and WP-2.13 merged; gate G-3 passed. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
-- **Now:** WP-2.10, 32-bit helper for in-process servers (modern build). Branch `wp/2.10-com32-helper`; the brief is the first sub-task.
+- **Now:** WP-2.10, 32-bit helper for in-process servers (modern build). Branch `wp/2.10-com32-helper`.
+  - [x] 1. Brief (`docs/wp/WP-2.10.md`), ADR-0026 (third build preset, provisional), progress
+  - [ ] 2. The `modern-com32` preset and the 32-bit test server DLL; `build.cmd` and CI
+  - [ ] 3. The helper program and its unit tests
+  - [ ] 4. The connector's fallback to the helper; the acceptance test
+  - [ ] 5. Full run; merge
 - **Then:** Phase 3 (WP-3.1 onward) only after the owner's word (see "Owner actions open": Phase 3 before the lab runs).
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; the allow-list fix.
