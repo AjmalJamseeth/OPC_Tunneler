@@ -2,18 +2,13 @@
 
 ## Current position
 
-**10 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5, WP-2.7, WP-2.9, WP-2.8, WP-2.12 and WP-2.13 merged; gate G-3 passed. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
+**10 December 2026: Phase 2 finished (except WP-2.6, DA 3.0, parked by the owner until he has the specification); gate G-3 passed. Phase 3 under the owner exception ADR-0027.**
 
-- **Now:** WP-2.10, 32-bit helper for in-process servers (modern build). Branch `wp/2.10-com32-helper`.
-  - [x] 1. Brief (`docs/wp/WP-2.10.md`), ADR-0026 (third build preset, provisional), progress
-  - [x] 2. The `modern-com32` preset and the 32-bit test server DLL; `build.cmd` and CI
-  - [x] 3. The helper program and its unit tests
-  - [ ] 4. The connector's fallback to the helper; the acceptance test. **Code and test committed, not yet closed.** `connector.inproc32_server_reached` passes in the legacy build (the DLL loads directly). The last two `build.cmd full` runs stopped in the legacy step: `facade.tc407_hung_server` could not open its first test session and then crashed on the empty result. It passed 3 of 3 times alone, and in a complete re-run of all 276 legacy tests without rebuilding. TC-407 does not use the new code; its session open has a 2 s limit, and the failure appears only straight after a fresh build. The next full run, the deciding one, was stopped by Claude Code because the computer was low on memory. **Next action:** run `build.cmd full`. If TC-407 fails again, investigate before closing (do not change the test). If everything passes, tick this, record the result, and merge.
-  - [ ] 5. Full run; merge
-- **Then:** Phase 3 under ADR-0027 (owner: "continue phase 3", 10 Dec 2026): WP-3.1, then WP-3.2 and WP-3.3 (Part 3, 5.4).
+- **Now:** WP-3.1, exposure list, read-only exposures and item rules (SEC-005 to SEC-007). Branch `wp/3.1-access-rules`; the brief is the first sub-task.
+- **Then:** WP-3.2 (audit log) and WP-3.3 (store-and-forward buffer), under ADR-0027.
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; the allow-list fix.
-- **Last full run (`build.cmd full`, WP-2.13 merge):** `100% tests passed, 0 tests failed out of 275` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; the allow-list fix.
+- **Last full run (`build.cmd full`, WP-2.10 merge):** `100% tests passed, 0 tests failed out of 278` in the legacy, modern and AddressSanitizer builds, 7/7 in modern-com32; all three static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -103,6 +98,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 2.10 | Done | 10 Dec 2026 | 32-bit helper `spancom-com32.exe` for 32-bit in-process servers in the modern build (TUN-007); third preset modern-com32 (ADR-0026). Found and fixed: the connector's stop did not wait for sessions stopping after a link loss; the initial callback after a late Advise was lost through the tunnel (DA 4.5.6.3), which explains the intermittent TC-407 failures. Full run 278/278 in all three builds |
 | 2.13 | Done | 10 Dec 2026 | Independent review of COM, threading and lifetime: 3 critical, 11 major, 10 minor, 6 notes. Closed: queued writes never carried out late (ADR-0025), refused sends kept and resent, handles bound to the session generation, rebuild retries, exactly-once completions, exception guards, bounded callback queue, and more; M-09 waits for an owner lab check. TC-315 one hour: 0 differences. Full run 275/275 in all three builds |
 | 2.12 | Done (TC-314 open: tool) | 10 Dec 2026 | Conformance for DA 2.05a. Public groups are absent (TC-313, ADR-0023). Group and item enumerators added (item attributes come from the real server, ADR-0024), plus CloneGroup and the connection-point enumerators. TC-315: the short version gives 0 differences in every run; the one-hour run now retries server start-up, logged (test change disclosed in the brief). Full run 266/266 in all three builds |
 | 2.8 | Done | 9 Dec 2026 | Link loss: bad quality once (TC-401), sessions kept and status "suspended" (TC-402, ADR-0022), writes refused at once (TC-403), automatic rebuild with no client call (TC-404), 50 000 items rebuilt well under 30 s on the bench (TC-405), clock difference shown, timestamps unchanged (TC-406). Full run 262/262 in all three builds |

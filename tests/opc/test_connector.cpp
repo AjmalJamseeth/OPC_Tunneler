@@ -764,3 +764,46 @@ TEST_CASE("connector.inproc32_server_reached") {
     if (SUCCEEDED(com)) CoUninitialize();
     CHECK(regsvr32(false));
 }
+
+TEST_CASE("connector.close_all_waits_for_sessions_stopping_after_link_loss") {
+    // Found in WP-2.10: after a link loss the sessions stop on threads of
+    // their own. close_all (the service's stop) must wait until they have
+    // released the real server's objects; otherwise the real server keeps
+    // them until COM's clean-up, minutes later. Here session A is inside a
+    // hung read when the link breaks; the hang is released after 1 s from a
+    // second connector; close_all must not return before that.
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    auto connector = conn::Connector::create(rec, lookup);
+    auto rec2 = std::make_shared<Recorder>();
+    auto other = conn::Connector::create(rec2, lookup);
+    Client a{connector, rec, 7};
+    Client b{other, rec2, 9};
+    b.next_id = 1000;
+    std::uint32_t ga = 0;
+    std::uint32_t gb = 0;
+    std::vector<std::uint32_t> ha;
+    std::vector<std::uint32_t> hb;
+    CHECK(open_with_items(a, L"Sim", {L"Hang.Read"}, &ga, &ha));
+    CHECK(open_with_items(b, L"Sim", {L"Control.ReleaseHang"}, &gb, &hb));
+    if (ha.size() != 1 || hb.size() != 1) return;
+    codec::Read r;
+    r.server_group = ga;
+    r.source = 2;
+    r.handles = {ha[0]};
+    connector->on_request(7, msg::kRead, a.next_id++, codec::encode(r));
+    Sleep(300);
+    connector->on_link(false);
+    std::thread releaser([&] {
+        Sleep(1000);
+        codec::ItemErrors we;
+        write_one(b, gb, hb[0], true_value(), &we);
+    });
+    const ULONGLONG t0 = GetTickCount64();
+    connector->close_all();
+    const ULONGLONG took = GetTickCount64() - t0;
+    releaser.join();
+    std::printf("    close_all after the link loss returned after %llu ms (the hang was released after 1000 ms)\n", took);
+    CHECK(took >= 800);
+    other->close_all();
+}

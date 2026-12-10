@@ -124,6 +124,7 @@ private:
               const ConnectorSettings& settings);
     std::shared_ptr<Session> session_for(std::uint32_t channel, bool create);
     void end_session(std::uint32_t channel);
+    void stop_in_background(std::shared_ptr<Session> s);
     void supervise();
 
     std::shared_ptr<SessionTransport> transport_;
@@ -132,6 +133,14 @@ private:
     std::shared_ptr<std::atomic<std::uint64_t>> dropped_ = std::make_shared<std::atomic<std::uint64_t>>(0);
     mutable std::mutex mutex_;
     std::map<std::uint32_t, std::shared_ptr<Session>> sessions_;
+    // Sessions stopping on threads of their own (shared: such a thread may
+    // outlive the connector when close_all's wait runs out).
+    struct StopCount {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::size_t running = 0;
+    };
+    std::shared_ptr<StopCount> stops_ = std::make_shared<StopCount>();
     std::mutex supervisor_mutex_;
     std::condition_variable supervisor_cv_;
     bool supervisor_stop_ = false;

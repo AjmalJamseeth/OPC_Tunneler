@@ -42,3 +42,39 @@ Nothing to start. The lab run of the modern build later includes a real 32-bit i
 3. The helper program and its unit tests.
 4. The connector's fallback to the helper; the acceptance test.
 5. Full run; merge.
+
+## Result (10 December 2026)
+
+- **Acceptance:** `connector.inproc32_server_reached` passes in both builds.
+  - In the modern (64-bit) build, the 32-bit in-process test server cannot be loaded (0x800700C1). The connector reaches it through `spancom-com32.exe`: read, write and subscription work.
+  - In the legacy (32-bit) build it loads directly, and no helper is used (TUN-007).
+- **The helper:**
+  - its own tests pass (start, readiness, the object living in the helper, the end on stop and with the parent, refusal of a bad start);
+  - only its own account and LocalSystem may call into it;
+  - it touches no vendor registration.
+- **Build:**
+  - the `modern-com32` preset (ADR-0026) is built first by `build.cmd`, because the tests of both builds use its 32-bit test server DLL;
+  - CI does the same through `build.cmd ci`.
+- **Found and fixed while closing (each with a test that failed on the old code):**
+  - **The connector's stop did not wait for sessions still stopping after a link loss.** A service that stopped right after a link break left the real server's objects held until COM's own clean-up, minutes later. A test server left over this way (by TC-405 under AddressSanitizer) could serve the next run's tests. `close_all` now waits for them, for at most a call time-out and 5 s. Test: `connector.close_all_waits_for_sessions_stopping_after_link_loss` (old code: returned after 0 ms).
+  - **The initial callback after a late Advise was lost through the tunnel.** The remote group has a callback from the start, so its first values can reach the facade before the client connects its own; the facade dropped them. DA 2.05a 4.5.6.3 (page 106, cited) expects an initial OnDataChange after Advise. The facade now keeps note of values that arrived while no callback was connected, and gives them to the client once when it connects. This explains the TC-407 runs that missed the first good value. The runs where TC-407 could not open its session fit the first fault (a leftover server answering the next run). TC-407 itself was not changed. Test: `facade.initial_callback_after_late_advise` (old code: no callback).
+- **Earlier runs, disclosed:**
+  - TC-407 failed in four full runs before the second fix: twice it could not open its session (a crash on the empty result followed), twice it missed the first good value. Each time it passed alone.
+  - One full run was stopped by the session because the computer was low on memory.
+
+`build.cmd full`, at the merge:
+
+```
+===== modern-com32: configure, build, test
+100% tests passed, 0 tests failed out of 7
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 278
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 278
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 278
+===== legacy-analyze: static analysis build
+===== modern-com32-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```

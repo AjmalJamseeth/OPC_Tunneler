@@ -102,12 +102,14 @@ HRESULT Com32Helper::start(const std::wstring& helper_path, const CLSID& clsid, 
 }
 
 Com32Helper::~Com32Helper() {
-    if (stop_ != nullptr) SetEvent(stop_);
-    if (process_ != nullptr) {
-        WaitForSingleObject(process_, 5000);
-        CloseHandle(process_);
+    const HANDLE stop = stop_;
+    const HANDLE process = process_;
+    if (stop != nullptr) SetEvent(stop);
+    if (process != nullptr) {
+        WaitForSingleObject(process, 5000);
+        CloseHandle(process);
     }
-    if (stop_ != nullptr) CloseHandle(stop_);
+    if (stop != nullptr) CloseHandle(stop);
 }
 
 std::wstring default_com32_helper() {

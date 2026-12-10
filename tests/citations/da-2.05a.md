@@ -48,6 +48,7 @@ Entries are added here by the sub-tasks that use them, each with section and pag
 | 4.5.6.1 IOPCAsyncIO2::Read, return codes | 100–101 | same | CONNECT_E_NOCONNECTION when no callback is connected; otherwise the result arrives through OnReadComplete with the client's transaction ID |
 | 4.5.6.2 IOPCAsyncIO2::Write | 102–103 | same | The result arrives through OnWriteComplete with the client's transaction ID |
 | 4.5.6.3 IOPCAsyncIO2::Refresh2 | 103–104 | same | OnDataChange for every active item with the client's transaction ID; E_FAIL for an inactive group or a group without active items |
+| 4.5.6.3 IOPCAsyncIO2::Refresh2, comments: the initial callback | 106 | WP-2.10 (`facade.initial_callback_after_late_advise`) | Connecting a callback (Advise) gives an initial OnDataChange with the group's values and transaction 0; Refresh2 behaves the same, with the client's transaction ID |
 | 4.5.6.4 IOPCAsyncIO2::Cancel2, return codes and comments | 108 | WP-2.13, review M-05 (`facade.async_completion_once_and_cancel_ids_released`) | E_FAIL when the cancel ID is not valid or the transaction can no longer be cancelled; after a failed cancel, the call's own completion may come or may already have come |
 | 4.4.5 IConnectionPointContainer on OPCServer; 4.6.2 IOPCShutdown | 40; 140 | same | The client connects IOPCShutdown through the server's connection point and receives ShutdownRequest with a reason |
 

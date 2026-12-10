@@ -30,7 +30,7 @@ public:
     const CLSID& token() const { return token_; }
 
 private:
-    Com32Helper() {}
+    Com32Helper() : process_(nullptr), stop_(nullptr), token_() {}
     HANDLE process_ = nullptr;
     HANDLE stop_ = nullptr;
     CLSID token_ = {};

@@ -2056,7 +2056,7 @@ void Connector::on_message(std::uint32_t channel, std::uint16_t type, const std:
         }
         // Stopped off the link's thread: the session's COM thread may be
         // inside a slow call to the real server.
-        std::thread([s] { s->stop(); }).detach();
+        stop_in_background(s);
         return;
     }
     std::shared_ptr<Session> s = session_for(channel, false);
@@ -2072,7 +2072,7 @@ void Connector::on_link(bool up) {
     }
     for (auto& kv : old) {
         std::shared_ptr<Session> s = kv.second;
-        std::thread([s] { s->stop(); }).detach();
+        stop_in_background(s);
     }
 }
 
@@ -2106,6 +2106,31 @@ void Connector::close_all() {
         old.swap(sessions_);
     }
     for (auto& kv : old) kv.second->stop();
+    // Sessions already stopping in the background (after a link loss or a
+    // CLOSE_SESSION) release the real server's objects too before this
+    // returns, for at most a call time-out and 5 s: otherwise a service that
+    // stops right after a link loss leaves those objects held in the real
+    // server until COM's own clean-up, minutes later (found in WP-2.10).
+    std::unique_lock<std::mutex> lock(stops_->mutex);
+    stops_->cv.wait_for(lock, std::chrono::milliseconds(settings_.call_timeout_ms + 5000u),
+                        [this] { return stops_->running == 0; });
+}
+
+// Stops a session on a thread of its own (its COM thread may be inside a
+// slow call to the real server), counted so that close_all can wait for it.
+void Connector::stop_in_background(std::shared_ptr<Session> s) {
+    std::shared_ptr<StopCount> stops = stops_;
+    {
+        std::lock_guard<std::mutex> lock(stops->mutex);
+        ++stops->running;
+    }
+    std::thread([s, stops]() mutable {
+        s->stop();
+        s.reset();  // the session's last reference here: its objects are gone
+        std::lock_guard<std::mutex> lock(stops->mutex);
+        --stops->running;
+        stops->cv.notify_all();
+    }).detach();
 }
 
 }  // namespace connector
