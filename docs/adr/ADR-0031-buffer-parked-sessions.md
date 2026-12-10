@@ -17,6 +17,10 @@ REL-006 and Part 2, 5.8: while the link is down, the server-side node keeps the 
 - A parked session that is not taken up again soon after the link returns (a call time-out plus 30 s) is ended normally. So is one whose buffer has stayed full for 10 minutes: its client is probably gone, and the real server should not be held without need.
 - A group the client removed during the break (the facade removes it locally) is not replayed. It stays in the parked session until the session ends.
 
+## Limit: the detection window
+
+The plant side learns of a break only when the link's keep-alive detects it (keep-alive interval × missed answers, a few seconds). Data changes sent in that window go into the broken connection and are lost: they are not in the buffer. The buffer therefore holds every change from the moment the break is detected. TC-409 asks for every change of the cut. That needs the client side to acknowledge what it has received, so that the plant side can keep and send again what was not acknowledged: a protocol addition, proposed for a later work package. Until then, the test checks every change from the detection on, and the loss in the window is reported.
+
 ## Alternatives considered
 
 - **A separate buffering subscription on the plant side, independent of the client's groups.** It would need its own item list in the configuration, and Part 2, 5.8 says the buffer does not create subscriptions by itself.

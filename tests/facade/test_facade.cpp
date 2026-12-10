@@ -87,6 +87,7 @@ struct Bench {
     // Review M-02: while above 0, the connector refuses that many OPENs
     // (as an exposure it cannot find), then accepts again.
     std::shared_ptr<std::atomic<int>> refuse_opens = std::make_shared<std::atomic<int>>(0);
+    std::uint64_t buffer_bytes = 0;  // WP-3.3: the exposure's store-and-forward buffer
 
     static link::LinkSettings settings(const char* name, spancom::config::LinkMode mode) {
         link::LinkSettings s;
@@ -121,11 +122,13 @@ struct Bench {
         };
         server_mux = link::Mux::create(timers, link::Mux::Settings(), sh);
         std::shared_ptr<std::atomic<int>> refuse = refuse_opens;
+        const std::uint64_t buffer = buffer_bytes;
         connector = conn::Connector::create(std::make_shared<conn::MuxTransport>(server_mux),
-                                            [refuse](const std::wstring& n, conn::Exposure* e) {
+                                            [refuse, buffer](const std::wstring& n, conn::Exposure* e) {
                                                 // By exposure name, or by ProgID as the host's lookup does.
                                                 if (n != L"Plant.Sim" && n != L"SpanCOM.TestSim.1") return false;
                                                 if (refuse->load() > 0 && refuse->fetch_sub(1) > 0) return false;
+                                                e->buffer_bytes = buffer;
                                                 e->prog_id = L"SpanCOM.TestSim.1";
                                                 e->read_only = false;
                                                 return true;
@@ -3340,6 +3343,208 @@ TEST_CASE("facade.write_audited_with_caller_account") {
         async.Reset();
         a = Session();
         bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// Records the Tick.Int4 values (good quality only) in arrival order, with
+// their timestamps.
+class TickSink : public opc::IOPCDataCallback {
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == opc::IID_IOPCDataCallback) {
+            *ppv = static_cast<opc::IOPCDataCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP OnDataChange(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n, opc::OPCHANDLE*, VARIANT* v, WORD* q,
+                              FILETIME* t, HRESULT* e) override {
+        std::lock_guard<std::mutex> lock(m_);
+        for (DWORD i = 0; i < n; ++i) {
+            if (FAILED(e[i]) || q[i] != opc::OPC_QUALITY_GOOD || v[i].vt != VT_I4) continue;
+            values_.push_back(v[i].lVal);
+            stamps_.push_back((static_cast<std::uint64_t>(t[i].dwHighDateTime) << 32) | t[i].dwLowDateTime);
+        }
+        return S_OK;
+    }
+    STDMETHODIMP OnReadComplete(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD, opc::OPCHANDLE*, VARIANT*, WORD*,
+                                FILETIME*, HRESULT*) override {
+        return S_OK;
+    }
+    STDMETHODIMP OnWriteComplete(DWORD, opc::OPCHANDLE, HRESULT, DWORD, opc::OPCHANDLE*, HRESULT*) override {
+        return S_OK;
+    }
+    STDMETHODIMP OnCancelComplete(DWORD, opc::OPCHANDLE) override { return S_OK; }
+    void get(std::vector<LONG>* v, std::vector<std::uint64_t>* t) {
+        std::lock_guard<std::mutex> lock(m_);
+        *v = values_;
+        *t = stamps_;
+    }
+    LONG last() {
+        std::lock_guard<std::mutex> lock(m_);
+        return values_.empty() ? 0 : values_.back();
+    }
+
+private:
+    std::atomic<ULONG> refs_{0};
+    std::mutex m_;
+    std::vector<LONG> values_;
+    std::vector<std::uint64_t> stamps_;
+};
+
+struct CutResult {
+    std::size_t received = 0;
+    bool in_order = true;          // values strictly increasing in arrival order
+    bool stamps_in_order = true;   // timestamps never go back
+    std::size_t gaps = 0;          // places where numbers are missing
+    long missing = 0;              // how many numbers are missing in all
+    LONG at_cut = 0;               // the last value before the cut
+    LONG first_after = 0;          // the first value after it
+};
+
+CutResult analyse(TickSink& sink, LONG at_cut) {
+    std::vector<LONG> v;
+    std::vector<std::uint64_t> t;
+    sink.get(&v, &t);
+    CutResult r;
+    r.received = v.size();
+    r.at_cut = at_cut;
+    for (std::size_t i = 1; i < v.size(); ++i) {
+        if (v[i] <= v[i - 1]) r.in_order = false;
+        if (t[i] < t[i - 1]) r.stamps_in_order = false;
+        if (v[i] > v[i - 1] + 1) {
+            ++r.gaps;
+            r.missing += v[i] - v[i - 1] - 1;
+        }
+        if (v[i - 1] <= at_cut && v[i] > at_cut && r.first_after == 0) r.first_after = v[i];
+    }
+    return r;
+}
+
+// A cut of the given length with 10 subscribed Tick.Int4 handles at 100 ms
+// (100 changes per second); the buffer limit in bytes.
+CutResult tick_cut(unsigned cut_s, std::uint64_t buffer_bytes, const std::wstring& audit_path,
+                   conn::Connector::BufferTotals* totals) {
+    CutResult result;
+    Bench bench;
+    bench.use_relay = true;
+    bench.buffer_bytes = buffer_bytes;
+    spancom::test::TempDir dir;
+    bench.connector_settings.buffer_dir = dir.path();
+    if (!audit_path.empty()) bench.connector_settings.audit = std::make_shared<spancom::security::AuditLog>(audit_path);
+    if (!bench.start()) return result;
+    ComPtr<IClassFactory> factory;
+    bench.facade->create_factory(L"Plant.Sim", &factory);
+    Session a;
+    std::vector<std::wstring> ids(10, L"Tick.Int4");
+    if (!factory || !open_session(factory.Get(), ids, 95, 100, &a)) return result;
+    ComPtr<IConnectionPointContainer> cpc;
+    a.items.As(&cpc);
+    ComPtr<IConnectionPoint> cp;
+    if (cpc) cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp);
+    ComPtr<TickSink> sink(new TickSink);
+    DWORD cookie = 0;
+    if (cp) cp->Advise(sink.Get(), &cookie);
+    Sleep(2000);  // live data
+    bench.relay->cut();
+    wait_until([&] { return !bench.facade->link_up(); }, 10000);
+    const LONG at_detection = sink->last();
+    std::printf("    cut; detected; parked sessions: %zu\n", bench.connector->parked_count());
+    Sleep(cut_s * 1000);
+    const conn::Connector::BufferTotals before = bench.connector->buffer_totals();
+    std::printf("    after %u s: %llu entries buffered, %llu item changes dropped\n", cut_s,
+                static_cast<unsigned long long>(before.buffered), static_cast<unsigned long long>(before.dropped));
+    if (totals != nullptr) *totals = before;
+    bench.relay->restore();
+    // The buffer, then live data: wait until live values follow.
+    wait_until([&] { return bench.facade->link_up(); }, 20000);
+    const ULONGLONG t0 = GetTickCount64();
+    LONG seen = 0;
+    while (GetTickCount64() - t0 < 30000) {
+        Sleep(1000);
+        const conn::Connector::BufferTotals now = bench.connector->buffer_totals();
+        const LONG last = sink->last();
+        if (now.buffered == 0 && last > seen && seen != 0) break;  // the buffer is empty and live data flow
+        seen = last;
+    }
+    Sleep(1000);
+    result = analyse(*sink.Get(), at_detection);
+    if (cp) cp->Unadvise(cookie);
+    cp.Reset();
+    cpc.Reset();
+    a = Session();
+    bench.stop();
+    return result;
+}
+
+}  // namespace
+
+TEST_CASE("facade.tc409_buffer_delivers_in_order") {
+    // TC-409 (REL-006): a cut at 100 changes per second with the buffer on.
+    // Every change from the moment the break was detected arrives, in order,
+    // with its original timestamp, then live data (ADR-0031; the 30-second
+    // cut here; 5 minutes in tests/facade/run-buffer-5min.cmd). Changes sent
+    // into the broken connection before the detection are lost on the wire:
+    // the one gap allowed, at the cut.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        unsigned minutes_s = 30;
+        char env[16] = {};
+        if (GetEnvironmentVariableA("SPANCOM_TC409_SECONDS", env, sizeof env) > 0) minutes_s = static_cast<unsigned>(std::atoi(env));
+        conn::Connector::BufferTotals totals;
+        const CutResult r = tick_cut(minutes_s, 64ull << 20, std::wstring(), &totals);
+        std::printf("    TC-409 (%u s cut): %zu values received; in order: %s; timestamps in order: %s; gaps: %zu "
+                    "(%ld values lost before the break was detected); buffered: %llu entries\n",
+                    minutes_s, r.received, r.in_order ? "yes" : "NO", r.stamps_in_order ? "yes" : "NO", r.gaps,
+                    r.missing, static_cast<unsigned long long>(totals.buffered));
+        CHECK(r.in_order);
+        CHECK(r.stamps_in_order);
+        CHECK(r.gaps <= 1);  // only the detection window
+        CHECK(totals.buffered >= static_cast<std::uint64_t>(minutes_s) * 10u * 8u / 10u);  // about 10 entries a second
+        CHECK(totals.dropped == 0);
+        CHECK(r.received >= static_cast<std::size_t>(minutes_s) * 100u * 8u / 10u);
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("facade.tc410_buffer_overflow_drops_oldest") {
+    // TC-410 (REL-006): a cut longer than the buffer holds. The oldest
+    // changes are dropped; the count is kept and audited; what remains
+    // arrives in order and joins the live data without a second gap.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        spancom::test::TempDir dir;
+        const std::wstring audit = dir.path() + L"\\audit.log";
+        conn::Connector::BufferTotals totals;
+        const CutResult r = tick_cut(10, 16 * 1024, audit, &totals);
+        const std::string text = spancom::test::read_all(audit);
+        const std::size_t at = text.find("\tbuffer\t");
+        std::uint64_t audited = 0;
+        if (at != std::string::npos) {
+            const std::size_t d = text.find("dropped=", at);
+            if (d != std::string::npos) audited = std::strtoull(text.c_str() + d + 8, nullptr, 10);
+        }
+        std::printf("    TC-410: %llu item changes dropped, %llu audited; %zu values received; in order: %s; gaps: %zu\n",
+                    static_cast<unsigned long long>(totals.dropped), static_cast<unsigned long long>(audited), r.received,
+                    r.in_order ? "yes" : "NO", r.gaps);
+        CHECK(totals.dropped > 0);
+        CHECK(audited >= totals.dropped);  // audited when taken up, at least what had been dropped when counted here
+        CHECK(r.in_order);
+        CHECK(r.gaps <= 1);  // the oldest are gone: one gap at the cut, none later
     }
     run_sim(L"-unregserver");
 }

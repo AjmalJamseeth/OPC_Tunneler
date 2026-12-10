@@ -21,6 +21,10 @@
 //                         written (from any client), or for 60 s at most
 //   Control.ReleaseHang   write anything: releases one blocked read
 //   Control.Shutdown      write anything: the server sends IOPCShutdown
+//   Tick.Int4             each read gives the next number (1, 2, 3, ...), for
+//                         the whole server object: a subscription with
+//                         several handles on it shows any gap or reordering
+//                         (TC-409)
 //   Control.WriteCount    read: how many writes this server object has
 //                         carried out on its other items (TC-209, TC-210)
 //   Shared.Int4           read and write; one value for the whole process
@@ -141,6 +145,7 @@ public:
         add(L"Control.RefuseAddGroup", VT_I4, true)->value.lVal = 0;
         add(L"Shared.Int4", VT_I4, true)->value.lVal = 0;
         add(L"Control.WriteCount", VT_I4, false)->value.lVal = 0;
+        add(L"Tick.Int4", VT_I4, false)->value.lVal = 0;
         add(L"Burst.Int4", VT_I4, false)->value.lVal = 0;
         add(L"Control.Burst", VT_I4, true)->value.lVal = 0;
         start_ = GetTickCount64();
@@ -184,6 +189,10 @@ public:
         SimItem& it = *items_.at(id);
         if (id == L"Shared.Int4") it.value.lVal = g_shared;
         if (id == L"Control.WriteCount") it.value.lVal = writes_;
+        if (id == L"Tick.Int4") {
+            it.value.lVal = ++ticks_;
+            it.stamp = now_ft();
+        }
         if (id == L"Ramp.Int4") {
             it.value.lVal = static_cast<LONG>((GetTickCount64() - start_) / 100);
             it.stamp = now_ft();
@@ -234,6 +243,7 @@ public:
 
 private:
     LONG writes_ = 0;  // Control.WriteCount (under mutex_)
+    LONG ticks_ = 0;   // Tick.Int4 (under mutex_)
     SimItem* add(const wchar_t* id, VARTYPE vt, bool writable) {
         std::unique_ptr<SimItem> it(new SimItem);
         it->canonical = vt;
@@ -976,6 +986,12 @@ private:
     void subscription_cycle(IOPCDataCallback* cb, const std::vector<Item>& active) {
         std::vector<Item> changed;
         for (const Item& it : active) {
+            if (it.id == L"Tick.Int4") {
+                // Always a change; read once only, when sent (each read gives
+                // the next number).
+                changed.push_back(it);
+                continue;
+            }
             VARIANT v;
             FILETIME ft;
             if (FAILED(space_->read(it.id, it.requested, &v, &ft))) continue;
