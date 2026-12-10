@@ -114,7 +114,8 @@
         "strategy": "set"
       },
       "cacheVariables": {
-        "SPANCOM_VARIANT": "legacy"
+        "SPANCOM_VARIANT": "legacy",
+        "SPANCOM_COM32_DIR": "${sourceDir}/build/ci-modern-com32"
       }
     },
     {

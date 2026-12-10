@@ -32,15 +32,15 @@ if errorlevel 1 (
 )
 cmake --version | findstr /b "cmake"
 
-rem The modern build's 32-bit parts (modern-com32, ADR-0026) are built before
-rem the modern build, whose tests use them.
+rem The modern build's 32-bit parts (modern-com32, ADR-0026) are built first:
+rem the tests of both builds use its 32-bit in-process test server.
 if /i "%MODE%"=="ci" (
-  set "TESTED=ci-legacy ci-modern-com32 ci-modern"
+  set "TESTED=ci-modern-com32 ci-legacy ci-modern"
   set "ANALYZED=ci-legacy-analyze ci-modern-com32-analyze ci-modern-analyze"
 ) else (
-  set "TESTED=legacy modern-com32 modern"
+  set "TESTED=modern-com32 legacy modern"
   set "ANALYZED=legacy-analyze modern-com32-analyze modern-analyze"
-  if /i "%MODE%"=="full" set "TESTED=legacy modern-com32 modern modern-asan"
+  if /i "%MODE%"=="full" set "TESTED=modern-com32 legacy modern modern-asan"
 )
 
 for %%p in (%TESTED%) do (

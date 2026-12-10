@@ -86,6 +86,9 @@ struct ConnectorSettings {
     std::uint32_t status_poll_ms = 5000;     // 0: no poll
     std::uint32_t reconnect_first_ms = 2000;
     std::uint32_t reconnect_max_ms = 30000;
+    // The 32-bit helper for in-process servers (WP-2.10); empty: the one next
+    // to the running program, if any.
+    std::wstring com32_helper;
 };
 
 class Connector : public std::enable_shared_from_this<Connector> {

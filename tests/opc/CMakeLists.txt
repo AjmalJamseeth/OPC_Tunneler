@@ -7,11 +7,13 @@ spancom_console_executable(spancom_opcsim)
 
 set(_sources test_opc_defs.cpp test_opcsim.cpp test_connector.cpp test_connector_link.cpp)
 add_executable(spancom_opc_tests ../link/link_main.cpp ${_sources})
-target_include_directories(spancom_opc_tests PRIVATE ../unit)
+target_include_directories(spancom_opc_tests PRIVATE ../unit ../opcsim)
 target_link_libraries(spancom_opc_tests PRIVATE
   spancom_opc spancom_connector spancom_link spancom_build_flags dbghelp ole32 oleaut32 advapi32)
 target_compile_definitions(spancom_opc_tests PRIVATE
-  SPANCOM_OPCSIM_PATH=L"$<TARGET_FILE:spancom_opcsim>")
+  SPANCOM_OPCSIM_PATH=L"$<TARGET_FILE:spancom_opcsim>"
+  SPANCOM_OPCSIM32_PATH=L"${SPANCOM_COM32_DIR}/tests/com32/Release/spancom_opcsim32.dll"
+  SPANCOM_COM32_HELPER_PATH=L"${SPANCOM_COM32_DIR}/src/com32/Release/spancom-com32.exe")
 add_dependencies(spancom_opc_tests spancom_opcsim)
 spancom_console_executable(spancom_opc_tests)
 

@@ -8,7 +8,7 @@
   - [x] 1. Brief (`docs/wp/WP-2.10.md`), ADR-0026 (third build preset, provisional), progress
   - [x] 2. The `modern-com32` preset and the 32-bit test server DLL; `build.cmd` and CI
   - [x] 3. The helper program and its unit tests
-  - [ ] 4. The connector's fallback to the helper; the acceptance test
+  - [ ] 4. The connector's fallback to the helper; the acceptance test. **Code and test committed, not yet closed.** `connector.inproc32_server_reached` passes in the legacy build (the DLL loads directly). The last two `build.cmd full` runs stopped in the legacy step: `facade.tc407_hung_server` could not open its first test session and then crashed on the empty result. It passed 3 of 3 times alone, and in a complete re-run of all 276 legacy tests without rebuilding. TC-407 does not use the new code; its session open has a 2 s limit, and the failure appears only straight after a fresh build. The next full run, the deciding one, was stopped by Claude Code because the computer was low on memory. **Next action:** run `build.cmd full`. If TC-407 fails again, investigate before closing (do not change the test). If everything passes, tick this, record the result, and merge.
   - [ ] 5. Full run; merge
 - **Then:** Phase 3 (WP-3.1 onward): **owner said "continue phase 3" on 10 Dec 20:49** (see "Owner actions open").
 - **Finished:**

@@ -49,7 +49,9 @@ endif()
 
 include(SpanComMbedTls)
 
-# Where the modern build finds the 32-bit parts (built first by build.cmd).
+# Where both builds find the 32-bit parts: the modern build uses the helper,
+# and the tests of both use the 32-bit in-process test server (built first by
+# build.cmd).
 set(SPANCOM_COM32_DIR "${PROJECT_SOURCE_DIR}/build/modern-com32" CACHE PATH
     "Build tree of the modern-com32 preset (WP-2.10)")
 
