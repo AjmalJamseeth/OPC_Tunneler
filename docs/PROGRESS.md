@@ -6,7 +6,7 @@
 
 - **Now:** WP-3.1, exposure list, read-only exposures and item rules (SEC-005 to SEC-007). Branch `wp/3.1-access-rules`.
   - [x] 1. Brief (`docs/wp/WP-3.1.md`), ADR-0028 (rule pattern syntax, provisional), progress
-  - [ ] 2. The rule matcher and its tests
+  - [x] 2. The rule matcher and its tests
   - [ ] 3. Read, write and properties rules in the connector; TC-209, TC-210
   - [ ] 4. Browse filtering; TC-208; order of checks
   - [ ] 5. Full run; merge

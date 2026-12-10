@@ -16,7 +16,7 @@ SEC-007 asks for "allow and deny patterns for browse, read and write separately"
   - with rules: an item is allowed when it matches at least one allow pattern in that operation's list and no deny pattern in it;
   - an empty or missing list allows nothing;
   - so `["*", "!Plant.Breaker*"]` means "everything except the breakers", and `["!X"]` alone allows nothing.
-- **Matching** is done in time proportional to the lengths, without backtracking, so that a long pattern with many `*` cannot slow the service.
+- **Matching** takes at most the product of the two lengths (pattern and item ID), never the exponential time of naive backtracking, so a long pattern with many `*` cannot slow the service. The configuration limits patterns to 1024 characters.
 
 ## Alternatives considered
 

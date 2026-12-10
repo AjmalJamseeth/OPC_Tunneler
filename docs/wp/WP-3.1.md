@@ -30,7 +30,7 @@
      - no `rules` object on the exposure: everything is allowed;
      - with rules, an item is allowed when it matches at least one allow pattern of that operation's list and no deny pattern;
      - an empty or missing list allows nothing (WP-1.1, SEC-007: "a write to an item with no write rule is refused when rules exist").
-   - Limits: at most 1024 patterns per list and 1024 characters per pattern (WP-1.1). Matching is linear in time: no backtracking explosion on patterns like `*a*a*a*`.
+   - Limits: at most 1024 patterns per list and 1024 characters per pattern (WP-1.1). Matching takes at most the product of the two lengths: no backtracking explosion on patterns like `*a*a*a*`.
 3. **Where each rule applies (connector):**
    - **read:** AddItems and ValidateItems refuse an item that may not be read, per item, with TUNNEL_E_RULE_DENIED. An item never added can be neither read nor subscribed. GetItemProperties and LookupItemIDs check the read rule on their item ID.
    - **write:** WRITE and ASYNC_WRITE check each item's ID. Refused items get TUNNEL_E_RULE_DENIED and are never sent to the server; the others are written, and the result is S_FALSE with per-item errors (TC-210). If no item may be written, the server is not called.
