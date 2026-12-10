@@ -4,7 +4,12 @@
 
 **10 December 2026: Phase 2 finished (except WP-2.6, DA 3.0, parked by the owner until he has the specification); gate G-3 passed. Phase 3 under the owner exception ADR-0027.**
 
-- **Now:** WP-3.2, audit log with the calling Windows account; a write is refused if its audit record cannot be written (SEC-008). Branch `wp/3.2-audit`; the brief is the first sub-task.
+- **Now:** WP-3.2, audit log with the calling Windows account (SEC-008). Branch `wp/3.2-audit`.
+  - [x] 1. Brief (`docs/wp/WP-3.2.md`), ADR-0030 (account in WRITE and ASYNC_WRITE, provisional), progress
+  - [ ] 2. The audit log module and its tests
+  - [ ] 3. The account in WRITE and ASYNC_WRITE; the facade reads it; codec tests
+  - [ ] 4. The connector writes the records and refuses writes when the log fails; host wiring and other events; TC-211, TC-212
+  - [ ] 5. Full run; merge
 - **Then:** WP-3.3 (store-and-forward buffer), under ADR-0027.
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; the allow-list fix.
