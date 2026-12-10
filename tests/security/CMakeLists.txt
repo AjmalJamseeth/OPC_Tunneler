@@ -1,7 +1,7 @@
 # WP-1.3 and WP-1.6 security tests: secrets at rest, node identity, pairing
 # stores. Each TEST_CASE is registered separately with CTest.
 
-set(_sources test_security.cpp test_pairing_store.cpp test_rules.cpp)
+set(_sources test_security.cpp test_pairing_store.cpp test_rules.cpp test_audit.cpp)
 add_executable(spancom_security_tests security_main.cpp ${_sources})
 target_include_directories(spancom_security_tests PRIVATE ../unit)
 target_link_libraries(spancom_security_tests PRIVATE spancom_security spancom_build_flags)

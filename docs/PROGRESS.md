@@ -6,7 +6,7 @@
 
 - **Now:** WP-3.2, audit log with the calling Windows account (SEC-008). Branch `wp/3.2-audit`.
   - [x] 1. Brief (`docs/wp/WP-3.2.md`), ADR-0030 (account in WRITE and ASYNC_WRITE, provisional), progress
-  - [ ] 2. The audit log module and its tests
+  - [x] 2. The audit log module and its tests
   - [ ] 3. The account in WRITE and ASYNC_WRITE; the facade reads it; codec tests
   - [ ] 4. The connector writes the records and refuses writes when the log fails; host wiring and other events; TC-211, TC-212
   - [ ] 5. Full run; merge
