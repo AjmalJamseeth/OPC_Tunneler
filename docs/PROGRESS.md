@@ -7,7 +7,15 @@
 - **Now:** WP-2.13, independent review of COM semantics, threading and lifetime rules. Branch `wp/2.13-review`.
   - [x] 1. Brief and progress entry
   - [ ] 2. Independent review, with the findings recorded in `docs/reviews/WP-2.13-review.md`; the one-hour TC-315 run repeated
-  - [ ] 3. Findings closed
+  - [ ] 3. Findings closed. The review found 3 critical, 11 major, 10 minor and 6 notes (`docs/reviews/WP-2.13-review.md`). They are closed in this order:
+    - [ ] 3a. C-01: the connector must not execute queued writes after link loss, stop or a deadline
+    - [ ] 3b. C-02: refused sends in the connector (data changes, completions, responses)
+    - [ ] 3c. C-03: old-session handles after a rebuild
+    - [ ] 3d. M-01, M-02, M-03, M-04: failures during the rebuild
+    - [ ] 3e. M-05, M-10, N-10: cancel tables and completions delivered exactly once
+    - [ ] 3f. M-06, M-07: exception barrier; callback queue limit
+    - [ ] 3g. M-08, M-09, M-11: SetName, process security, handle 0
+    - [ ] 3h. Minors and notes: fixed, or recorded with a reason
   - [ ] 4. Full run; merge; gate G-3 summary
 - **Then:** WP-2.10 (32-bit helper) together with Phase 3 (Part 3, 5.4).
 - **Finished:**
