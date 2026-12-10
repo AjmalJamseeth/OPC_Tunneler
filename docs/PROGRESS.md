@@ -5,7 +5,7 @@
 **10 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5, WP-2.7, WP-2.9, WP-2.8 and WP-2.12 merged. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
 
 - **Now:** WP-2.13, independent review of COM semantics, threading and lifetime rules. Branch `wp/2.13-review`.
-  - [ ] 1. Brief and progress entry
+  - [x] 1. Brief and progress entry
   - [ ] 2. Independent review, with the findings recorded in `docs/reviews/WP-2.13-review.md`; the one-hour TC-315 run repeated
   - [ ] 3. Findings closed
   - [ ] 4. Full run; merge; gate G-3 summary
