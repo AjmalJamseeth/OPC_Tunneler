@@ -55,3 +55,28 @@ All four are required for a 2.0 server object (4.2.1). The test simulation serve
 3. Facade: enumerators, ITEM_ATTRIBUTES, CloneGroup, connection point enumerators; TC-313; equality tests.
 4. TC-315 equality run (short in the suite, one hour manual).
 5. Full run; merge.
+
+## Result (10 December 2026)
+
+- **TC-313:** passes. Public-group interfaces are absent (E_NOINTERFACE), and the public group enumerator is empty (S_FALSE). See ADR-0023.
+- **Enumerators, CloneGroup, connection-point enumerators:** in the facade and the test server. Through the tunnel they give the same results as a direct connection, server handles excepted. One protocol message was added (ITEM_ATTRIBUTES, ADR-0024).
+- **TC-315, short version, in every run:** 0 differences in all three builds.
+- **TC-315, one hour (`tests/facade/run-equality-hour.cmd`):**
+  - The first run found no behavioural difference. But 11 of 1503 scripts could not start a copy of the test server: COM's start time limit (0x80080005) directly, and the tunnel's call time-out while the server started.
+  - **Test change, disclosed:** the equality helper now tries to start the server up to three times, as a client would, and logs every retry. A script that still cannot start counts as a difference. The comparison of results was not changed.
+  - The one-hour run is repeated after the merge (WP-2.13 record).
+- **TC-314:** the OPC Foundation compliance tool is not on this laptop. Owner action.
+
+`build.cmd full`, at the merge:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 266
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 266
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 266
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
