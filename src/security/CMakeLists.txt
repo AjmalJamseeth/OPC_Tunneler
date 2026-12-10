@@ -9,6 +9,8 @@ add_library(spancom_security STATIC
   pairing.h
   rules.cpp
   rules.h
+  audit.cpp
+  audit.h
   secret_store.cpp
   secret_store.h
 )

@@ -32,6 +32,7 @@
 #include "opc/opc_da.h"
 #include "opc/opc_error.h"
 #include "security/identity.h"
+#include "test_files.h"
 #include "testrunner.h"
 #include "transport/io_service.h"
 #include "transport/tls.h"
@@ -3249,6 +3250,94 @@ TEST_CASE("facade.initial_callback_after_late_advise") {
         if (cp) cp->Unadvise(cookie);
         cp.Reset();
         cpc.Reset();
+        a = Session();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// This process's own account as DOMAIN\user, escaped as the audit log
+// writes a backslash.
+std::string own_account_in_log() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return std::string();
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    std::vector<BYTE> buf(size == 0 ? 1 : size);
+    std::string out;
+    if (size != 0 && GetTokenInformation(token, TokenUser, buf.data(), size, &size)) {
+        wchar_t name[256] = {};
+        wchar_t domain[256] = {};
+        DWORD nl = 256;
+        DWORD dl = 256;
+        SID_NAME_USE use;
+        if (LookupAccountSidW(nullptr, reinterpret_cast<TOKEN_USER*>(buf.data())->User.Sid, name, &nl, domain, &dl,
+                              &use)) {
+            out = spancom::to_utf8(domain) + "\\\\" + spancom::to_utf8(name);
+        }
+    }
+    CloseHandle(token);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("facade.write_audited_with_caller_account") {
+    // SEC-008, ADR-0030: a write through the tunnel is recorded on the
+    // server-side node with the calling Windows account (here a call from
+    // inside this process: its own account), synchronous and asynchronous.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        spancom::test::TempDir dir;
+        const std::wstring path = dir.path() + L"\\audit.log";
+        Bench bench;
+        bench.connector_settings.audit = std::make_shared<spancom::security::AuditLog>(path);
+        bench.connector_settings.peer = L"client-node";
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        Session a;
+        CHECK(open_session(factory.Get(), {L"Writable.Int4"}, 93, 1000, &a));
+        ComPtr<IConnectionPointContainer> cpc;
+        a.items.As(&cpc);
+        ComPtr<IConnectionPoint> cp;
+        CHECK(cpc && SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<CountSink> sink(new CountSink);
+        DWORD cookie = 0;
+        CHECK(cp && SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+        if (a.h.empty()) return;
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_I4;
+        v.lVal = 4711;
+        opc::OPCHANDLE h = a.h[0];
+        HRESULT* e = nullptr;
+        CHECK(a.sync->Write(1, &h, &v, &e) == S_OK);
+        CoTaskMemFree(e);
+        ComPtr<opc::IOPCAsyncIO2> async;
+        a.items.As(&async);
+        v.lVal = 4712;
+        DWORD cancel = 0;
+        e = nullptr;
+        CHECK(async && async->Write(1, &h, &v, 61, &cancel, &e) == S_OK);
+        CoTaskMemFree(e);
+        CHECK(wait_until([&] { return sink->writes(61) == 1; }, 5000));
+        const std::string text = spancom::test::read_all(path);
+        const std::string account = "account=" + own_account_in_log();
+        std::printf("    records: %s", text.c_str());
+        CHECK(!own_account_in_log().empty());
+        CHECK(text.find(account + "\tserver=SpanCOM.TestSim.1\titem=Writable.Int4\tvalue=4711\tresult=0x00000000") !=
+              std::string::npos);
+        CHECK(text.find(account + "\tserver=SpanCOM.TestSim.1\titem=Writable.Int4\tvalue=4712\tresult=0x00000000") !=
+              std::string::npos);
+        CHECK(text.find("peer=client-node") != std::string::npos);
+        cp->Unadvise(cookie);
+        cp.Reset();
+        cpc.Reset();
+        async.Reset();
         a = Session();
         bench.stop();
     }

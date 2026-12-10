@@ -456,12 +456,14 @@ std::string encode(const Write& m) {
     w.u32(m.server_group);
     put_handles(w, m.handles);
     put_values(w, m.values);
+    w.string(m.account);
     return w.take();
 }
 bool decode(const std::string& p, Write* m, CodecError* e, const Limits& l) {
     return decode_with(p, m, e, l, [](Reader& r, Write* x) {
         return r.u32(&x->server_group) && get_handles(r, &x->handles, "handles") &&
-               get_values(r, &x->values, x->handles.size());
+               get_values(r, &x->values, x->handles.size()) &&
+               get_text(r, &x->account, kMaxAccountBytes, "account");
     });
 }
 
@@ -485,13 +487,15 @@ std::string encode(const AsyncWrite& m) {
     w.u32(m.transaction);
     put_handles(w, m.handles);
     put_values(w, m.values);
+    w.string(m.account);
     return w.take();
 }
 bool decode(const std::string& p, AsyncWrite* m, CodecError* e, const Limits& l) {
     return decode_with(p, m, e, l, [](Reader& r, AsyncWrite* x) {
         return r.u32(&x->server_group) && r.u32(&x->transaction) &&
                get_handles(r, &x->handles, "handles") &&
-               get_values(r, &x->values, x->handles.size());
+               get_values(r, &x->values, x->handles.size()) &&
+               get_text(r, &x->account, kMaxAccountBytes, "account");
     });
 }
 

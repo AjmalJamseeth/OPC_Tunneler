@@ -238,9 +238,9 @@ Capability bits: bit 0 = compression (used from WP-1.7). Other bits are reserved
 | REMOVE_ITEMS_RESULT, SET_ACTIVE_RESULT, SET_DATATYPE_RESULT, WRITE_RESULT | result u32, n× error u32 (one per item, in order) |
 | READ | server group u32, source u8 (1 cache, 2 device), n× server handle u32 |
 | READ_RESULT | result u32, n× item value |
-| WRITE | server group u32, n× server handle u32, n× value (the same n; check `format.count`) |
+| WRITE | server group u32, n× server handle u32, n× value (the same n; check `format.count`), account text (the calling Windows account, at most 512 bytes; ADR-0030) |
 | ASYNC_READ | server group u32, transaction u32, n× server handle u32 |
-| ASYNC_WRITE | server group u32, transaction u32, n× server handle u32, n× value (the same n) |
+| ASYNC_WRITE | server group u32, transaction u32, n× server handle u32, n× value (the same n), account text (as in WRITE) |
 | REFRESH | server group u32, transaction u32, source u8 |
 | CANCEL | server group u32, transaction u32 |
 | DATA_CHANGE, READ_COMPLETE | client group u32, transaction u32 (0 for a change), master quality u32, master error u32, n× item value |

@@ -22,6 +22,7 @@
 #include <thread>
 
 #include "link/mux.h"
+#include "security/audit.h"
 #include "security/rules.h"
 
 namespace spancom {
@@ -91,6 +92,14 @@ struct ConnectorSettings {
     // The 32-bit helper for in-process servers (WP-2.10); empty: the one next
     // to the running program, if any.
     std::wstring com32_helper;
+    // The audit log (SEC-008, WP-3.2); null: no audit (tests that do not
+    // look at it). With it, a write is refused when the log cannot be
+    // written, and every write gets one record per item.
+    std::shared_ptr<security::AuditLog> audit;
+    std::wstring peer;  // how the records name the peer (the link)
+    // Set by the connector: records that could not be written after the
+    // write was carried out.
+    std::shared_ptr<std::atomic<std::uint64_t>> audit_failures;
 };
 
 class Connector : public std::enable_shared_from_this<Connector> {
@@ -117,6 +126,9 @@ public:
     // or the session's outbox over its limit); counted, never silent
     // (review C-02). The log entry follows with the log work package.
     std::uint64_t dropped_messages() const;
+    // Audit records that could not be written after their write had been
+    // carried out (the write cannot be undone; WP-3.2).
+    std::uint64_t audit_failures() const { return settings_.audit_failures->load(); }
     // Ends every session and waits for their threads.
     void close_all();
 
