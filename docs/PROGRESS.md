@@ -6,7 +6,7 @@
 
 - **Now:** WP-3.3, store-and-forward buffer (REL-006). Branch `wp/3.3-buffer`.
   - [x] 1. Brief (`docs/wp/WP-3.3.md`), ADR-0031 (parked sessions, provisional), progress
-  - [ ] 2. The buffer and its tests
+  - [x] 2. The buffer and its tests
   - [ ] 3. Parking and taking up again in the connector; host wiring
   - [ ] 4. TC-409, TC-410; the 5-minute manual run
   - [ ] 5. Full run; merge
