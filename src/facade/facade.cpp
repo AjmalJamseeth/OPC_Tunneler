@@ -60,6 +60,40 @@ void job_guard(F& job) noexcept {
 // (review M-08).
 std::wstring remote_group_name(opc::OPCHANDLE handle) { return L"SpanCOM " + std::to_wstring(handle); }
 
+// The account of a token as DOMAIN\user; empty when it cannot be read.
+std::wstring token_account(HANDLE token) {
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    if (size == 0) return std::wstring();
+    std::vector<BYTE> buf(size);
+    if (!GetTokenInformation(token, TokenUser, buf.data(), size, &size)) return std::wstring();
+    const TOKEN_USER* user = reinterpret_cast<const TOKEN_USER*>(buf.data());
+    wchar_t name[256] = {};
+    wchar_t domain[256] = {};
+    DWORD name_len = 256;
+    DWORD domain_len = 256;
+    SID_NAME_USE use;
+    if (!LookupAccountSidW(nullptr, user->User.Sid, name, &name_len, domain, &domain_len, &use)) {
+        return std::wstring();
+    }
+    return std::wstring(domain) + L"\\" + name;
+}
+
+// The calling client's Windows account, for the audit log (SEC-008,
+// ADR-0030): from COM while the client's call runs; for a call from inside
+// this process (no COM caller), this process's own account.
+std::wstring caller_account() {
+    HANDLE token = nullptr;
+    if (SUCCEEDED(CoImpersonateClient())) {
+        if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) token = nullptr;
+        CoRevertToSelf();
+    }
+    if (token == nullptr && !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return std::wstring();
+    const std::wstring account = token_account(token);
+    CloseHandle(token);
+    return account;
+}
+
 LPWSTR co_string(const std::wstring& s) {
     LPWSTR p = static_cast<LPWSTR>(CoTaskMemAlloc((s.size() + 1) * sizeof(wchar_t)));
     if (p != nullptr) std::memcpy(p, s.c_str(), (s.size() + 1) * sizeof(wchar_t));
@@ -1402,6 +1436,7 @@ public:
         }
         m.handles = handles;
         m.server_group = b.group;
+        m.account = caller_account();  // for the audit log (SEC-008)
         return relay_errors(msg::kWrite, codec::encode(m), b.gen, n, sendable, local, errors,
                             [](DWORD) {});
     }); }
@@ -1451,6 +1486,7 @@ public:
         }
         m.server_group = b.group;
         m.transaction = transid;
+        m.account = caller_account();  // for the audit log (SEC-008)
         return start_async(msg::kAsyncWrite, codec::encode(m), b.gen, transid, n, h, sendable, local, cancel,
                            errors);
     }); }

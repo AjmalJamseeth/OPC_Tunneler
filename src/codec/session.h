@@ -31,6 +31,7 @@ namespace codec {
 
 // Field limits of the session messages.
 const std::size_t kMaxExposureBytes = 256;     // UTF-16 code units, as text
+const std::size_t kMaxAccountBytes = 512;      // the calling Windows account (ADR-0030)
 const std::size_t kMaxItemIdChars = 4096;
 const std::size_t kMaxBlobBytes = 64 * 1024;
 const std::size_t kMaxGroupNameChars = 256;
@@ -201,6 +202,7 @@ struct Write {
     std::uint32_t server_group = 0;
     std::vector<std::uint32_t> handles;
     std::vector<Value> values;  // same length as handles
+    std::wstring account;       // the calling client's Windows account (SEC-008, ADR-0030)
 };
 
 // ASYNC_READ (message).
@@ -215,6 +217,7 @@ struct AsyncWrite {
     std::uint32_t transaction = 0;
     std::vector<std::uint32_t> handles;
     std::vector<Value> values;
+    std::wstring account;  // as in Write (ADR-0030)
 };
 // REFRESH (message).
 struct Refresh {

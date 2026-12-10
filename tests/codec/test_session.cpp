@@ -176,6 +176,8 @@ TEST_CASE("codec.session_round_trip") {
     wr.handles = {55, 56};
     wr.values = {int_value(7), string_value(L"x")};
     CHECK(round_trip(wr, "WRITE"));
+    wr.account = L"SITE\\operator";  // ADR-0030
+    CHECK(round_trip(wr, "WRITE with account"));
     codec::AsyncRead ar;
     ar.server_group = 3;
     ar.transaction = 42;
@@ -187,6 +189,8 @@ TEST_CASE("codec.session_round_trip") {
     aw.handles = {56};
     aw.values = {int_value(9)};
     CHECK(round_trip(aw, "ASYNC_WRITE"));
+    aw.account = L"SITE\\operator";
+    CHECK(round_trip(aw, "ASYNC_WRITE with account"));
     codec::Refresh rf;
     rf.server_group = 3;
     rf.transaction = 44;
@@ -248,6 +252,16 @@ TEST_CASE("codec.session_limits") {
     d.item_id = std::wstring(codec::kMaxItemIdChars + 1, L'x');
     big.items.push_back(d);
     CHECK_STR_EQ(check_of(codec::encode(big), add_items), "limit.string");
+    // The account of a write is limited (ADR-0030).
+    codec::Write long_account;
+    long_account.handles = {1};
+    long_account.values = {int_value(1)};
+    long_account.account = std::wstring(codec::kMaxAccountBytes + 1, L'a');
+    auto write_check = [](const std::string& bytes, codec::CodecError* e) {
+        codec::Write m;
+        return codec::decode(bytes, &m, e);
+    };
+    CHECK_STR_EQ(check_of(codec::encode(long_account), write_check), "limit.string");
     // Values and handles must agree in number.
     codec::Writer w3;
     w3.u32(3);
