@@ -4,7 +4,12 @@
 
 **10 December 2026: Phase 2 finished (except WP-2.6, DA 3.0, parked by the owner until he has the specification); gate G-3 passed. Phase 3 under the owner exception ADR-0027.**
 
-- **Now:** WP-3.3, store-and-forward buffer: ring and file, limits, overflow rule, ordered delivery after reconnection (REL-006). Branch `wp/3.3-buffer`; the brief is the first sub-task.
+- **Now:** WP-3.3, store-and-forward buffer (REL-006). Branch `wp/3.3-buffer`.
+  - [x] 1. Brief (`docs/wp/WP-3.3.md`), ADR-0031 (parked sessions, provisional), progress
+  - [ ] 2. The buffer and its tests
+  - [ ] 3. Parking and taking up again in the connector; host wiring
+  - [ ] 4. TC-409, TC-410; the 5-minute manual run
+  - [ ] 5. Full run; merge
 - **Then:** Phase 4 (tools and diagnostics), WP-4.1 first (Part 3, 5.4).
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; the allow-list fix.
