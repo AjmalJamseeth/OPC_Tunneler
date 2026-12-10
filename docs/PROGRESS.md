@@ -10,7 +10,7 @@
   - [x] 3. The helper program and its unit tests
   - [ ] 4. The connector's fallback to the helper; the acceptance test. **Code and test committed, not yet closed.** `connector.inproc32_server_reached` passes in the legacy build (the DLL loads directly). The last two `build.cmd full` runs stopped in the legacy step: `facade.tc407_hung_server` could not open its first test session and then crashed on the empty result. It passed 3 of 3 times alone, and in a complete re-run of all 276 legacy tests without rebuilding. TC-407 does not use the new code; its session open has a 2 s limit, and the failure appears only straight after a fresh build. The next full run, the deciding one, was stopped by Claude Code because the computer was low on memory. **Next action:** run `build.cmd full`. If TC-407 fails again, investigate before closing (do not change the test). If everything passes, tick this, record the result, and merge.
   - [ ] 5. Full run; merge
-- **Then:** Phase 3 (WP-3.1 onward): **owner said "continue phase 3" on 10 Dec 20:49** (see "Owner actions open").
+- **Then:** Phase 3 under ADR-0027 (owner: "continue phase 3", 10 Dec 2026): WP-3.1, then WP-3.2 and WP-3.3 (Part 3, 5.4).
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; the allow-list fix.
 - **Last full run (`build.cmd full`, WP-2.13 merge):** `100% tests passed, 0 tests failed out of 275` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
