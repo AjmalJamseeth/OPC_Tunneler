@@ -617,6 +617,7 @@ private:
     void do_write(std::uint32_t id, const codec::Write& m);
     void do_browse(std::uint32_t id, const codec::Browse& m);
     void do_properties(std::uint32_t id, const codec::GetProperties& m);
+    void do_item_attributes(std::uint32_t id, const codec::ItemAttributesRequest& m);
     void do_async_read(const codec::AsyncRead& m);
     void do_async_write(const codec::AsyncWrite& m);
     void do_refresh(const codec::Refresh& m);
@@ -705,6 +706,7 @@ void Connector::Session::refuse_now(std::uint16_t type, std::uint32_t id, std::u
     case msg::kRead: { codec::ReadResult r; r.result = code; body = codec::encode(r); break; }
     case msg::kBrowse: { codec::BrowseResult r; r.result = code; body = codec::encode(r); break; }
     case msg::kGetProperties: { codec::Properties r; r.result = code; body = codec::encode(r); break; }
+    case msg::kItemAttributes: { codec::ItemAttributesResult r; r.result = code; body = codec::encode(r); break; }
     default: { codec::ResultOnly r; r.result = code; body = codec::encode(r); break; }
     }
     respond(static_cast<std::uint16_t>(type + 1), id, body);  // every response is request + 1
@@ -873,6 +875,16 @@ void Connector::Session::handle_request(std::uint16_t type, std::uint32_t id,
             return refuse(msg::kProperties, codec::encode(r));
         }
         self->do_properties(id, m);
+        return;
+    }
+    case msg::kItemAttributes: {
+        codec::ItemAttributesRequest m;
+        if (!codec::decode(body, &m, &e)) {
+            codec::ItemAttributesResult r;
+            r.result = codec::TUNNEL_E_PROTOCOL;
+            return refuse(msg::kItemAttributesResult, codec::encode(r));
+        }
+        self->do_item_attributes(id, m);
         return;
     }
     default: {
@@ -1274,6 +1286,64 @@ HRESULT read_all(IEnumString* e, std::vector<std::wstring>* out) {
 
 // BROWSE: one IOPCBrowseServerAddressSpace call (DA 4.4.8). The browse
 // position stays in the real server, per session.
+// The real group's item enumerator (DA 2.05a 4.5.2.7, 4.5.8; ADR-0024). The
+// client handles it reports are the facade's item handles.
+void Connector::Session::do_item_attributes(std::uint32_t id, const codec::ItemAttributesRequest& m) {
+    codec::ItemAttributesResult r;
+    Group* g = group(m.server_group);
+    if (g == nullptr || !g->items) {
+        r.result = static_cast<std::uint32_t>(E_INVALIDARG);
+        respond(msg::kItemAttributesResult, id, codec::encode(r));
+        return;
+    }
+    ComPtr<IUnknown> unk;
+    HRESULT hr = g->items->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, unk.GetAddressOf());
+    check(hr);
+    ComPtr<opc::IEnumOPCItemAttributes> e;
+    if (hr == S_OK && unk) unk.As(&e);
+    if (hr == S_OK && !e) hr = E_FAIL;
+    r.result = static_cast<std::uint32_t>(hr);
+    while (e) {
+        const ULONG kBatch = 1000;
+        opc::OPCITEMATTRIBUTES* a = nullptr;
+        ULONG got = 0;
+        const HRESULT nx = e->Next(kBatch, &a, &got);
+        if (FAILED(nx)) {
+            r.result = static_cast<std::uint32_t>(nx);
+            r.items.clear();
+            got = 0;
+        }
+// The server fills the first "got" entries; the analyser cannot see that.
+#pragma warning(push)
+#pragma warning(disable : 6001)
+        for (ULONG i = 0; i < got && a != nullptr; ++i) {
+            opc::OPCITEMATTRIBUTES& x = a[i];
+            codec::ItemAttribute t;
+            t.access_path = x.szAccessPath != nullptr ? x.szAccessPath : L"";
+            t.item_id = x.szItemID != nullptr ? x.szItemID : L"";
+            t.active = x.bActive != FALSE;
+            t.client = x.hClient;
+            t.access_rights = x.dwAccessRights;
+            if (x.pBlob != nullptr && x.dwBlobSize > 0) {
+                t.blob.assign(reinterpret_cast<const char*>(x.pBlob), x.dwBlobSize);
+            }
+            t.requested_type = x.vtRequestedDataType;
+            t.canonical_type = x.vtCanonicalDataType;
+            t.eu_type = static_cast<std::uint32_t>(x.dwEUType);
+            if (FAILED(codec::to_value(x.vEUInfo, &t.eu_info))) t.eu_info = codec::Value();
+            r.items.push_back(t);
+            CoTaskMemFree(x.szAccessPath);
+            CoTaskMemFree(x.szItemID);
+            CoTaskMemFree(x.pBlob);
+            VariantClear(&x.vEUInfo);
+        }
+#pragma warning(pop)
+        CoTaskMemFree(a);
+        if (nx != S_OK || got < kBatch) break;
+    }
+    respond(msg::kItemAttributesResult, id, codec::encode(r));
+}
+
 void Connector::Session::do_browse(std::uint32_t id, const codec::Browse& m) {
     codec::BrowseResult r;
     if (!browse_) {

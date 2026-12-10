@@ -335,6 +335,11 @@ std::vector<std::string> seeds_session() {
     codec::ValidateItems vi;
     vi.items.items.resize(1);
     add_seed(&s, 30, vi);
+    add_seed(&s, 31, codec::ItemAttributesRequest());
+    codec::ItemAttributesResult iar;
+    iar.items.resize(2);
+    iar.items[0].eu_info = sample_value(1);
+    add_seed(&s, 32, iar);
     return s;
 }
 
@@ -357,7 +362,7 @@ void run_session(const std::string& in) {
         return;
     }
     const std::string p = in.substr(1);
-    switch (static_cast<unsigned char>(in[0]) % 31) {
+    switch (static_cast<unsigned char>(in[0]) % 33) {
     case 0: decode_as<codec::Open>(p); break;
     case 1: decode_as<codec::OpenAck>(p); break;
     case 2: decode_as<codec::CloseSession>(p); break;
@@ -388,6 +393,8 @@ void run_session(const std::string& in) {
     case 27: decode_as<codec::BrowseResult>(p); break;
     case 28: decode_as<codec::GetProperties>(p); break;
     case 29: decode_as<codec::Properties>(p); break;
+    case 31: decode_as<codec::ItemAttributesRequest>(p); break;
+    case 32: decode_as<codec::ItemAttributesResult>(p); break;
     default: decode_as<codec::ValidateItems>(p); break;
     }
 }

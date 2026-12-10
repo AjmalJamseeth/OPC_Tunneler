@@ -271,6 +271,103 @@ private:
 
 // ------------------------------------------------------------ group
 
+class SimGroup;
+
+// A server object's groups, shared with the groups for CloneGroup and SetName
+// (a group may outlive its server object).
+struct GroupTable {
+    std::mutex mutex;
+    std::map<OPCHANDLE, ComPtr<SimGroup>> groups;
+    OPCHANDLE next = 1;
+    bool name_taken(const std::wstring& n, const SimGroup* except) const;
+};
+
+// The attributes of an item (6.7.4), as the item enumerator returns them.
+struct ItemAttributes {
+    std::wstring path;
+    std::wstring id;
+    BOOL active = TRUE;
+    OPCHANDLE client = 0;
+    OPCHANDLE server = 0;
+    DWORD rights = 0;
+    VARTYPE requested = VT_EMPTY;
+    VARTYPE canonical = VT_EMPTY;
+};
+
+// IEnumOPCItemAttributes (4.5.8): a snapshot of the group's items.
+class AttributeEnum : public IEnumOPCItemAttributes {
+public:
+    explicit AttributeEnum(std::vector<ItemAttributes> items) : items_(std::move(items)) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IEnumOPCItemAttributes) {
+            *ppv = static_cast<IEnumOPCItemAttributes*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP Next(ULONG celt, OPCITEMATTRIBUTES** out, ULONG* fetched) override {
+        if (out == nullptr || fetched == nullptr) return E_INVALIDARG;
+        *out = nullptr;
+        *fetched = 0;
+        const std::size_t left = items_.size() - pos_;
+        const ULONG n = static_cast<ULONG>(celt < left ? celt : left);
+        if (n > 0) {
+            *out = co_array<OPCITEMATTRIBUTES>(n);
+            if (*out == nullptr) return E_OUTOFMEMORY;
+            for (ULONG i = 0; i < n; ++i) {
+                const ItemAttributes& a = items_[pos_ + i];
+                OPCITEMATTRIBUTES& o = (*out)[i];
+                o.szAccessPath = co_string(a.path);
+                o.szItemID = co_string(a.id);
+                o.bActive = a.active;
+                o.hClient = a.client;
+                o.hServer = a.server;
+                o.dwAccessRights = a.rights;
+                o.vtRequestedDataType = a.requested == VT_EMPTY ? a.canonical : a.requested;
+                o.vtCanonicalDataType = a.canonical;
+                o.dwEUType = OPC_NOENUM;
+                VariantInit(&o.vEUInfo);
+            }
+            pos_ += n;
+        }
+        *fetched = n;
+        return n == celt ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP Skip(ULONG celt) override {
+        pos_ += celt;
+        if (pos_ > items_.size()) {
+            pos_ = items_.size();
+            return S_FALSE;
+        }
+        return S_OK;
+    }
+    STDMETHODIMP Reset() override {
+        pos_ = 0;
+        return S_OK;
+    }
+    STDMETHODIMP Clone(IEnumOPCItemAttributes** out) override {
+        if (out == nullptr) return E_INVALIDARG;
+        ComPtr<AttributeEnum> c(new AttributeEnum(items_));
+        c->pos_ = pos_;
+        *out = c.Detach();
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> refs_{0};
+    std::vector<ItemAttributes> items_;
+    std::size_t pos_ = 0;
+};
+
 class SimGroup : public IOPCItemMgt,
                  public IOPCGroupStateMgt,
                  public IOPCSyncIO,
@@ -323,6 +420,7 @@ public:
     }
 
     const std::wstring& name() const { return name_; }
+    void set_table(std::weak_ptr<GroupTable> t) { table_ = std::move(t); }
 
     // IOPCItemMgt
     STDMETHODIMP AddItems(DWORD n, OPCITEMDEF* defs, OPCITEMRESULT** results,
@@ -356,6 +454,7 @@ public:
             }
             Item it;
             it.id = id;
+            it.path = defs[i].szAccessPath ? defs[i].szAccessPath : L"";
             it.client = defs[i].hClient;
             it.active = defs[i].bActive;
             it.requested = defs[i].vtRequestedDataType;
@@ -419,20 +518,46 @@ public:
         return all_ok ? S_OK : S_FALSE;
     }
     STDMETHODIMP SetActiveState(DWORD n, OPCHANDLE* h, BOOL active, HRESULT** errors) override {
-        return for_each(n, h, errors, [active](Item& it) { it.active = active; });
+        return for_each(n, h, errors, [active](Item& it, DWORD) { it.active = active; });
     }
     STDMETHODIMP SetClientHandles(DWORD n, OPCHANDLE* h, OPCHANDLE* client,
                                   HRESULT** errors) override {
         if (client == nullptr) return E_INVALIDARG;
-        DWORD i = 0;
-        return for_each(n, h, errors, [&i, client](Item& it) { it.client = client[i++]; });
+        // By position in the request: an invalid handle before it must not
+        // shift the others (found by the TC-315 equality run, WP-2.12).
+        return for_each(n, h, errors, [client](Item& it, DWORD i) { it.client = client[i]; });
     }
     STDMETHODIMP SetDatatypes(DWORD n, OPCHANDLE* h, VARTYPE* types, HRESULT** errors) override {
         if (types == nullptr) return E_INVALIDARG;
-        DWORD i = 0;
-        return for_each(n, h, errors, [&i, types](Item& it) { it.requested = types[i++]; });
+        return for_each(n, h, errors, [types](Item& it, DWORD i) { it.requested = types[i]; });
     }
-    STDMETHODIMP CreateEnumerator(REFIID, LPUNKNOWN*) override { return E_NOTIMPL; }
+    // 4.5.2.7: IEnumOPCItemAttributes only; S_FALSE (and no enumerator)
+    // when the group has no items.
+    STDMETHODIMP CreateEnumerator(REFIID riid, LPUNKNOWN* unk) override {
+        if (unk == nullptr) return E_INVALIDARG;
+        *unk = nullptr;
+        if (riid != IID_IEnumOPCItemAttributes) return E_INVALIDARG;
+        std::vector<ItemAttributes> list;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto& kv : items_) {
+                ItemAttributes a;
+                a.path = kv.second.path;
+                a.id = kv.second.id;
+                a.active = kv.second.active;
+                a.client = kv.second.client;
+                a.server = kv.first;
+                a.rights = space_->rights(kv.second.id);
+                a.requested = kv.second.requested;
+                a.canonical = space_->canonical(kv.second.id);
+                list.push_back(a);
+            }
+        }
+        if (list.empty()) return S_FALSE;
+        ComPtr<AttributeEnum> e(new AttributeEnum(std::move(list)));
+        *unk = static_cast<IEnumOPCItemAttributes*>(e.Detach());
+        return S_OK;
+    }
 
     // IOPCGroupStateMgt
     STDMETHODIMP GetState(DWORD* rate, BOOL* active, LPWSTR* name, LONG* bias, FLOAT* deadband,
@@ -463,8 +588,27 @@ public:
         if (client) client_handle_ = *client;
         return hr;
     }
-    STDMETHODIMP SetName(LPCWSTR) override { return E_NOTIMPL; }
-    STDMETHODIMP CloneGroup(LPCWSTR, REFIID, LPUNKNOWN*) override { return E_NOTIMPL; }
+    STDMETHODIMP SetName(LPCWSTR name) override;
+    STDMETHODIMP CloneGroup(LPCWSTR name, REFIID riid, LPUNKNOWN* unk) override;
+    // For CloneGroup: the settings and items (4.5.3.4), under the lock.
+    void copy_into(SimGroup& out) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        out.deadband_ = deadband_;
+        out.items_ = items_;
+        out.next_item_ = next_item_;
+    }
+    DWORD rate() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return rate_;
+    }
+    OPCHANDLE client_group() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return client_handle_;
+    }
+    DWORD lcid() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return lcid_;
+    }
 
     // IOPCSyncIO
     STDMETHODIMP Read(OPCDATASOURCE source, DWORD n, OPCHANDLE* h, OPCITEMSTATE** values,
@@ -650,6 +794,7 @@ private:
     static const DWORD kMinRateMs = 100;
     struct Item {
         std::wstring id;
+        std::wstring path;
         OPCHANDLE server = 0;
         OPCHANDLE client = 0;
         BOOL active = TRUE;
@@ -668,7 +813,7 @@ private:
                 (*errors)[i] = OPC_E_INVALIDHANDLE;
                 all_ok = false;
             } else {
-                f(it->second);
+                f(it->second, i);
             }
         }
         return all_ok ? S_OK : S_FALSE;
@@ -812,7 +957,51 @@ private:
     std::map<OPCHANDLE, Item> items_;
     OPCHANDLE next_item_ = 1;
     SinkPoint<IOPCDataCallback> point_;
+    std::weak_ptr<GroupTable> table_;
 };
+
+bool GroupTable::name_taken(const std::wstring& n, const SimGroup* except) const {
+    for (const auto& kv : groups) {
+        if (kv.second.Get() != except && kv.second->name() == n) return true;
+    }
+    return false;
+}
+
+// 4.5.3.6: unique among the client's groups.
+STDMETHODIMP SimGroup::SetName(LPCWSTR name) {
+    if (name == nullptr || *name == 0) return E_INVALIDARG;
+    std::shared_ptr<GroupTable> t = table_.lock();
+    if (!t) return E_FAIL;
+    std::lock_guard<std::mutex> lock(t->mutex);
+    if (t->name_taken(name, this)) return OPC_E_DUPLICATENAME;
+    name_ = name;
+    return S_OK;
+}
+
+// 4.5.3.4: a private copy with a unique name (generated when none is given),
+// the same settings and items, inactive, and no sink.
+STDMETHODIMP SimGroup::CloneGroup(LPCWSTR name, REFIID riid, LPUNKNOWN* unk) {
+    if (unk == nullptr) return E_INVALIDARG;
+    *unk = nullptr;
+    std::shared_ptr<GroupTable> t = table_.lock();
+    if (!t) return E_FAIL;
+    std::lock_guard<std::mutex> lock(t->mutex);
+    std::wstring n = name != nullptr ? name : L"";
+    if (n.empty()) {
+        do {
+            n = L"group-" + std::to_wstring(t->next++);
+        } while (t->name_taken(n, nullptr));
+    }
+    if (t->name_taken(n, nullptr)) return OPC_E_DUPLICATENAME;
+    const OPCHANDLE h = t->next++;
+    ComPtr<SimGroup> g(new SimGroup(space_, n, h, client_group(), rate(), FALSE, lcid()));
+    copy_into(*g.Get());
+    g->set_table(table_);
+    const HRESULT q = g->QueryInterface(riid, reinterpret_cast<void**>(unk));
+    if (FAILED(q)) return E_NOINTERFACE;
+    t->groups[h] = g;
+    return S_OK;
+}
 
 // ------------------------------------------------------------ string enumerator
 
@@ -865,6 +1054,64 @@ public:
 private:
     std::atomic<ULONG> refs_{0};
     std::vector<std::wstring> items_;
+    std::size_t pos_ = 0;
+};
+
+// ------------------------------------------------------------ object enumerator
+
+class UnknownEnum : public IEnumUnknown {
+public:
+    explicit UnknownEnum(std::vector<ComPtr<IUnknown>> items) : items_(std::move(items)) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IEnumUnknown) {
+            *ppv = static_cast<IEnumUnknown*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP Next(ULONG celt, IUnknown** out, ULONG* fetched) override {
+        if (out == nullptr) return E_POINTER;
+        ULONG n = 0;
+        while (n < celt && pos_ < items_.size()) {
+            out[n] = items_[pos_++].Get();
+            out[n]->AddRef();
+            ++n;
+        }
+        if (fetched != nullptr) *fetched = n;
+        return n == celt ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP Skip(ULONG celt) override {
+        pos_ += celt;
+        if (pos_ > items_.size()) {
+            pos_ = items_.size();
+            return S_FALSE;
+        }
+        return S_OK;
+    }
+    STDMETHODIMP Reset() override {
+        pos_ = 0;
+        return S_OK;
+    }
+    STDMETHODIMP Clone(IEnumUnknown** out) override {
+        if (out == nullptr) return E_POINTER;
+        ComPtr<UnknownEnum> c(new UnknownEnum(items_));
+        c->pos_ = pos_;
+        *out = c.Detach();
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> refs_{0};
+    std::vector<ComPtr<IUnknown>> items_;
     std::size_t pos_ = 0;
 };
 
@@ -1085,24 +1332,25 @@ public:
                           REFIID riid, LPUNKNOWN* unk) override {
         if (server == nullptr || revised == nullptr || unk == nullptr) return E_INVALIDARG;
         *unk = nullptr;
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> lock(table_->mutex);
         std::wstring n = name != nullptr ? name : L"";
         if (n.empty()) {
-            n = L"group-" + std::to_wstring(next_group_);
+            do {
+                n = L"group-" + std::to_wstring(table_->next++);
+            } while (table_->name_taken(n, nullptr));
         }
-        for (const auto& kv : groups_) {
-            if (kv.second->name() == n) return OPC_E_DUPLICATENAME;
-        }
-        const OPCHANDLE h = next_group_++;
+        if (table_->name_taken(n, nullptr)) return OPC_E_DUPLICATENAME;
+        const OPCHANDLE h = table_->next++;
         const DWORD r = rate < 100 ? 100 : rate;
         ComPtr<SimGroup> g(new SimGroup(space_, n, h, client, r, active, lcid));
+        g->set_table(table_);
         if (deadband != nullptr) {
             DWORD ignored = 0;
             g->SetState(nullptr, &ignored, nullptr, nullptr, deadband, nullptr, nullptr);
         }
         const HRESULT q = g->QueryInterface(riid, reinterpret_cast<void**>(unk));
         if (FAILED(q)) return q;
-        groups_[h] = g;
+        table_->groups[h] = g;
         *server = h;
         *revised = r;
         return r != rate ? OPC_S_UNSUPPORTEDRATE : S_OK;
@@ -1112,8 +1360,8 @@ public:
     }
     STDMETHODIMP GetGroupByName(LPCWSTR name, REFIID riid, LPUNKNOWN* unk) override {
         if (name == nullptr || unk == nullptr) return E_INVALIDARG;
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& kv : groups_) {
+        std::lock_guard<std::mutex> lock(table_->mutex);
+        for (const auto& kv : table_->groups) {
             if (kv.second->name() == name) {
                 return kv.second->QueryInterface(riid, reinterpret_cast<void**>(unk));
             }
@@ -1124,22 +1372,55 @@ public:
         if (status == nullptr) return E_INVALIDARG;
         *status = co_array<OPCSERVERSTATUS>(1);
         if (*status == nullptr) return E_OUTOFMEMORY;
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> lock(table_->mutex);
         (*status)->ftStartTime = start_;
         (*status)->ftCurrentTime = now_ft();
         (*status)->ftLastUpdateTime = now_ft();
         (*status)->dwServerState = OPC_STATUS_RUNNING;
-        (*status)->dwGroupCount = static_cast<DWORD>(groups_.size());
+        (*status)->dwGroupCount = static_cast<DWORD>(table_->groups.size());
         (*status)->wMajorVersion = 1;
         (*status)->szVendorInfo = co_string(L"SpanCOM test simulation server");
         return S_OK;
     }
     STDMETHODIMP RemoveGroup(OPCHANDLE h, BOOL) override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return groups_.erase(h) != 0 ? S_OK : E_INVALIDARG;
+        ComPtr<SimGroup> g;  // released after the lock
+        std::lock_guard<std::mutex> lock(table_->mutex);
+        auto it = table_->groups.find(h);
+        if (it == table_->groups.end()) return E_INVALIDARG;
+        g = it->second;
+        table_->groups.erase(it);
+        return S_OK;
     }
-    STDMETHODIMP CreateGroupEnumerator(OPCENUMSCOPE, REFIID, LPUNKNOWN*) override {
-        return E_NOTIMPL;
+    // 4.4.4.6: the client's groups (this server has no public groups), as
+    // group objects or names; S_FALSE with an empty enumerator when there is
+    // nothing to enumerate.
+    STDMETHODIMP CreateGroupEnumerator(OPCENUMSCOPE scope, REFIID riid, LPUNKNOWN* unk) override {
+        if (unk == nullptr) return E_INVALIDARG;
+        *unk = nullptr;
+        if (scope < OPC_ENUM_PRIVATE_CONNECTIONS || scope > OPC_ENUM_ALL) return E_INVALIDARG;
+        if (riid != IID_IEnumUnknown && riid != IID_IEnumString) return E_NOINTERFACE;
+        const bool privates = scope != OPC_ENUM_PUBLIC_CONNECTIONS && scope != OPC_ENUM_PUBLIC;
+        std::vector<std::wstring> names;
+        std::vector<ComPtr<IUnknown>> objects;
+        {
+            std::lock_guard<std::mutex> lock(table_->mutex);
+            for (const auto& kv : table_->groups) {
+                if (!privates) break;
+                names.push_back(kv.second->name());
+                ComPtr<IUnknown> u;
+                kv.second->QueryInterface(IID_IUnknown, reinterpret_cast<void**>(u.GetAddressOf()));
+                objects.push_back(u);
+            }
+        }
+        const HRESULT result = names.empty() ? S_FALSE : S_OK;
+        if (riid == IID_IEnumString) {
+            ComPtr<StringEnum> e(new StringEnum(std::move(names)));
+            *unk = static_cast<IEnumString*>(e.Detach());
+        } else {
+            ComPtr<UnknownEnum> e(new UnknownEnum(std::move(objects)));
+            *unk = static_cast<IEnumUnknown*>(e.Detach());
+        }
+        return result;
     }
 
     // IOPCCommon
@@ -1238,8 +1519,7 @@ private:
     std::shared_ptr<AddressSpace> space_;
     std::mutex mutex_;
     std::wstring position_;  // browse position: "" (root) or a branch
-    std::map<OPCHANDLE, ComPtr<SimGroup>> groups_;
-    OPCHANDLE next_group_ = 1;
+    std::shared_ptr<GroupTable> table_ = std::make_shared<GroupTable>();
     FILETIME start_;
     LCID lcid_ = LOCALE_SYSTEM_DEFAULT;
     SinkPoint<IOPCShutdown> point_;

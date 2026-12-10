@@ -429,6 +429,230 @@ private:
 
 namespace {
 
+// ------------------------------------------------------------ enumerators
+
+// An item's attributes for IEnumOPCItemAttributes: the real server's, with the
+// client's handle and the facade's server handle (Part 2, 5.4).
+struct ItemAttributes {
+    codec::ItemAttribute attribute;
+    opc::OPCHANDLE client = 0;
+    opc::OPCHANDLE server = 0;
+};
+
+// IEnumOPCItemAttributes (DA 2.05a 4.5.8): a snapshot.
+class AttributeEnum : public opc::IEnumOPCItemAttributes {
+public:
+    explicit AttributeEnum(std::vector<ItemAttributes> items) : items_(std::move(items)) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == opc::IID_IEnumOPCItemAttributes) {
+            *ppv = static_cast<opc::IEnumOPCItemAttributes*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP Next(ULONG celt, opc::OPCITEMATTRIBUTES** out, ULONG* fetched) override {
+        if (out == nullptr || fetched == nullptr) return E_INVALIDARG;
+        *out = nullptr;
+        *fetched = 0;
+        const std::size_t left = items_.size() - pos_;
+        const ULONG n = static_cast<ULONG>(celt < left ? celt : left);
+        if (n > 0) {
+            *out = static_cast<opc::OPCITEMATTRIBUTES*>(CoTaskMemAlloc(sizeof(opc::OPCITEMATTRIBUTES) * n));
+            if (*out == nullptr) return E_OUTOFMEMORY;
+            std::memset(*out, 0, sizeof(opc::OPCITEMATTRIBUTES) * n);
+            for (ULONG i = 0; i < n; ++i) {
+                const ItemAttributes& x = items_[pos_ + i];
+                const codec::ItemAttribute& a = x.attribute;
+#pragma warning(suppress : 6385)  // i < n, and n elements were allocated above
+                opc::OPCITEMATTRIBUTES& o = (*out)[i];
+                o.szAccessPath = co_string(a.access_path);
+                o.szItemID = co_string(a.item_id);
+                o.bActive = a.active ? TRUE : FALSE;
+                o.hClient = x.client;
+                o.hServer = x.server;
+                o.dwAccessRights = a.access_rights;
+                if (!a.blob.empty()) {
+                    o.pBlob = static_cast<BYTE*>(CoTaskMemAlloc(a.blob.size()));
+                    if (o.pBlob != nullptr) {
+                        std::memcpy(o.pBlob, a.blob.data(), a.blob.size());
+                        o.dwBlobSize = static_cast<DWORD>(a.blob.size());
+                    }
+                }
+                o.vtRequestedDataType = a.requested_type;
+                o.vtCanonicalDataType = a.canonical_type;
+                o.dwEUType = static_cast<opc::OPCEUTYPE>(a.eu_type);
+                VariantInit(&o.vEUInfo);
+                if (FAILED(codec::to_variant(a.eu_info, &o.vEUInfo))) VariantInit(&o.vEUInfo);
+            }
+            pos_ += n;
+        }
+        *fetched = n;
+        return n == celt ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP Skip(ULONG celt) override {
+        pos_ += celt;
+        if (pos_ > items_.size()) {
+            pos_ = items_.size();
+            return S_FALSE;
+        }
+        return S_OK;
+    }
+    STDMETHODIMP Reset() override {
+        pos_ = 0;
+        return S_OK;
+    }
+    STDMETHODIMP Clone(opc::IEnumOPCItemAttributes** out) override {
+        if (out == nullptr) return E_INVALIDARG;
+        ComPtr<AttributeEnum> c(new AttributeEnum(items_));
+        c->pos_ = pos_;
+        *out = c.Detach();
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> refs_{0};
+    std::vector<ItemAttributes> items_;
+    std::size_t pos_ = 0;
+};
+
+// A COM enumerator over a fixed list: IEnumUnknown (group objects),
+// IEnumConnectionPoints and IEnumConnections share this shape.
+template <typename I, typename T, const IID* Iid, typename Derived>
+class ListEnum : public I {
+public:
+    explicit ListEnum(std::vector<T> items) : items_(std::move(items)) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == *Iid) {
+            *ppv = static_cast<I*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete static_cast<Derived*>(this);  // the full object
+        return r;
+    }
+    STDMETHODIMP Skip(ULONG celt) override {
+        pos_ += celt;
+        if (pos_ > items_.size()) {
+            pos_ = items_.size();
+            return S_FALSE;
+        }
+        return S_OK;
+    }
+    STDMETHODIMP Reset() override {
+        pos_ = 0;
+        return S_OK;
+    }
+    STDMETHODIMP Clone(I** out) override {
+        if (out == nullptr) return E_POINTER;
+        ComPtr<Derived> c(new Derived(items_));
+        static_cast<ListEnum*>(c.Get())->pos_ = pos_;
+        *out = c.Detach();
+        return S_OK;
+    }
+
+protected:
+    std::atomic<ULONG> refs_{0};
+    std::vector<T> items_;
+    std::size_t pos_ = 0;
+};
+
+class UnknownEnum : public ListEnum<IEnumUnknown, ComPtr<IUnknown>, &IID_IEnumUnknown, UnknownEnum> {
+public:
+    using ListEnum::ListEnum;
+    STDMETHODIMP Next(ULONG celt, IUnknown** out, ULONG* fetched) override {
+        if (out == nullptr || (celt > 1 && fetched == nullptr)) return E_POINTER;
+        ULONG n = 0;
+        while (n < celt && pos_ < items_.size()) {
+            out[n] = items_[pos_++].Get();
+            out[n]->AddRef();
+            ++n;
+        }
+        if (fetched != nullptr) *fetched = n;
+        return n == celt ? S_OK : S_FALSE;
+    }
+};
+
+class PointEnum
+    : public ListEnum<IEnumConnectionPoints, ComPtr<IConnectionPoint>, &IID_IEnumConnectionPoints, PointEnum> {
+public:
+    using ListEnum::ListEnum;
+    STDMETHODIMP Next(ULONG celt, IConnectionPoint** out, ULONG* fetched) override {
+        if (out == nullptr || (celt > 1 && fetched == nullptr)) return E_POINTER;
+        ULONG n = 0;
+        while (n < celt && pos_ < items_.size()) {
+            out[n] = items_[pos_++].Get();
+            out[n]->AddRef();
+            ++n;
+        }
+        if (fetched != nullptr) *fetched = n;
+        return n == celt ? S_OK : S_FALSE;
+    }
+};
+
+// One connection: the sink (held) and its cookie.
+struct Connection {
+    ComPtr<IUnknown> sink;
+    DWORD cookie = 0;
+};
+
+class ConnectionEnum : public ListEnum<IEnumConnections, Connection, &IID_IEnumConnections, ConnectionEnum> {
+public:
+    using ListEnum::ListEnum;
+    STDMETHODIMP Next(ULONG celt, CONNECTDATA* out, ULONG* fetched) override {
+        if (out == nullptr || (celt > 1 && fetched == nullptr)) return E_POINTER;
+        ULONG n = 0;
+        while (n < celt && pos_ < items_.size()) {
+            const Connection& c = items_[pos_++];
+            out[n].pUnk = c.sink.Get();
+            out[n].pUnk->AddRef();
+            out[n].dwCookie = c.cookie;
+            ++n;
+        }
+        if (fetched != nullptr) *fetched = n;
+        return n == celt ? S_OK : S_FALSE;
+    }
+};
+
+// The connections of a point with at most one sink.
+HRESULT enum_connections(IUnknown* sink, IEnumConnections** out) {
+    if (out == nullptr) return E_POINTER;
+    std::vector<Connection> list;
+    if (sink != nullptr) {
+        Connection c;
+        c.sink = sink;
+        c.cookie = 1;
+        list.push_back(c);
+    }
+    ComPtr<ConnectionEnum> e(new ConnectionEnum(std::move(list)));
+    *out = e.Detach();
+    return S_OK;
+}
+
+// The one connection point of a container.
+HRESULT enum_points(IConnectionPoint* point, IEnumConnectionPoints** out) {
+    if (out == nullptr) return E_POINTER;
+    std::vector<ComPtr<IConnectionPoint>> list(1, ComPtr<IConnectionPoint>(point));
+    ComPtr<PointEnum> e(new PointEnum(std::move(list)));
+    *out = e.Detach();
+    return S_OK;
+}
+
 // ------------------------------------------------------------ connection point
 
 // The server object's connection point for IOPCShutdown (DA 2.05a 4.4.5):
@@ -480,7 +704,11 @@ public:
         core_->set_shutdown_sink(ComPtr<opc::IOPCShutdown>());
         return S_OK;
     }
-    STDMETHODIMP EnumConnections(IEnumConnections**) override { return E_NOTIMPL; }
+    STDMETHODIMP EnumConnections(IEnumConnections** out) override {
+        if (!core_) return enum_connections(nullptr, out);
+        ComPtr<opc::IOPCShutdown> sink = core_->shutdown_sink();
+        return enum_connections(sink.Get(), out);
+    }
 
 private:
     IUnknown* owner_;                       // not owned: the point is part of it
@@ -562,7 +790,14 @@ public:
         }
         return S_OK;  // released outside the lock
     }
-    STDMETHODIMP EnumConnections(IEnumConnections**) override { return E_NOTIMPL; }
+    STDMETHODIMP EnumConnections(IEnumConnections** out) override {
+        ComPtr<opc::IOPCDataCallback> sink;
+        {
+            std::lock_guard<std::mutex> lock(link_->mutex);
+            sink = link_->sink;
+        }
+        return enum_connections(sink.Get(), out);
+    }
 
 private:
     IUnknown* owner_;                       // not owned: the point is part of it
@@ -616,6 +851,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return st_.remote_group;
     }
+    opc::OPCHANDLE handle() const { return st_.handle; }  // fixed at creation
+    void set_record(std::weak_ptr<ServerRecord> r) { rec_ = std::move(r); }
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (ppv == nullptr) return E_POINTER;
@@ -786,7 +1023,7 @@ public:
                                 if (it != items_.end()) it->second.requested = types[i];
                             });
     }
-    STDMETHODIMP CreateEnumerator(REFIID, LPUNKNOWN*) override { return E_NOTIMPL; }  // WP-2.12
+    STDMETHODIMP CreateEnumerator(REFIID riid, LPUNKNOWN* unk) override;
 
     // ---- IOPCGroupStateMgt (4.5.3)
     STDMETHODIMP GetState(DWORD* rate, BOOL* active, LPWSTR* name, LONG* bias, FLOAT* deadband,
@@ -856,7 +1093,7 @@ public:
         registry_->names[st_.handle] = name;
         return S_OK;
     }
-    STDMETHODIMP CloneGroup(LPCWSTR, REFIID, LPUNKNOWN*) override { return E_NOTIMPL; }  // WP-2.12
+    STDMETHODIMP CloneGroup(LPCWSTR name, REFIID riid, LPUNKNOWN* unk) override;
 
     // ---- IOPCSyncIO (4.5.5). Reads and writes are relayed (Part 2, 5.4).
     STDMETHODIMP Read(opc::OPCDATASOURCE source, DWORD n, opc::OPCHANDLE* h,
@@ -1049,7 +1286,7 @@ public:
     }
 
     // ---- IConnectionPointContainer (4.5.7): IOPCDataCallback.
-    STDMETHODIMP EnumConnectionPoints(IEnumConnectionPoints**) override { return E_NOTIMPL; }
+    STDMETHODIMP EnumConnectionPoints(IEnumConnectionPoints** out) override { return enum_points(&point_, out); }
     STDMETHODIMP FindConnectionPoint(REFIID riid, IConnectionPoint** cp) override {
         if (cp == nullptr) return E_POINTER;
         *cp = nullptr;
@@ -1310,6 +1547,7 @@ private:
     DWORD next_cancel_ = 1;
     std::shared_ptr<GroupLink> link_;
     DataPoint point_;
+    std::weak_ptr<ServerRecord> rec_;  // for CloneGroup
 };
 
 // ------------------------------------------------------------ string enumerator
@@ -1417,6 +1655,171 @@ bool replay_session(link::Mux& mux, SessionCore& core, ServerRecord& rec, std::u
         if (FAILED(hr) && tunnel_code(hr)) return false;
     }
     return true;
+}
+
+// AddGroup on the remote side, and the facade's group object for it (DA
+// 2.05a 4.4.4.1); the caller enters it in the record. An empty name gets a
+// generated one; a name in use gives OPC_E_DUPLICATENAME.
+HRESULT create_group(const std::shared_ptr<Facade>& facade, const std::shared_ptr<SessionCore>& core,
+                     const std::shared_ptr<GroupRegistry>& registry, const std::shared_ptr<ServerRecord>& rec,
+                     LPCWSTR name, BOOL active, DWORD rate, opc::OPCHANDLE client, const LONG* bias,
+                     const FLOAT* deadband, DWORD lcid, ComPtr<FacadeGroup>* out, DWORD* revised) {
+    std::shared_ptr<link::Mux> mux = facade->mux();
+    if (!mux || !facade->session_ready(*core)) return static_cast<HRESULT>(codec::TUNNEL_E_LINK_DOWN);
+    FacadeGroup::State st;
+    {
+        std::lock_guard<std::mutex> lock(registry->mutex);
+        st.handle = registry->next_group++;
+        st.name = name != nullptr ? name : L"";
+        if (st.name.empty()) st.name = L"SpanCOM group " + std::to_wstring(st.handle);
+        if (registry->name_taken(st.name, 0)) return opc::OPC_E_DUPLICATENAME;
+        registry->names[st.handle] = st.name;  // reserved while the call runs
+    }
+    codec::AddGroup m;
+    m.name = st.name;
+    m.active = active != FALSE;
+    m.update_rate = rate;
+    m.client_group = st.handle;  // the remote server reports with the facade's handle
+    m.has_time_bias = bias != nullptr;
+    m.time_bias = bias != nullptr ? *bias : 0;
+    m.has_deadband = deadband != nullptr;
+    m.deadband = deadband != nullptr ? *deadband : 0.0f;
+    m.lcid = lcid;
+    std::string body;
+    HRESULT hr = call(*mux, core->channel(), msg::kAddGroup, codec::encode(m), facade->call_timeout_ms(), &body);
+    codec::AddGroupResult r;
+    codec::CodecError e;
+    if (SUCCEEDED(hr) && !codec::decode(body, &r, &e)) hr = static_cast<HRESULT>(codec::TUNNEL_E_PROTOCOL);
+    if (SUCCEEDED(hr)) hr = static_cast<HRESULT>(r.result);
+    if (FAILED(hr)) {
+        std::lock_guard<std::mutex> lock(registry->mutex);
+        registry->names.erase(st.handle);
+        return hr;
+    }
+    st.client_group = client;
+    st.remote_group = r.server_group;
+    st.rate = r.revised_rate;
+    st.active = active;
+    st.time_bias = m.time_bias;
+    st.deadband = m.deadband;
+    st.has_time_bias = m.has_time_bias;
+    st.has_deadband = m.has_deadband;
+    st.lcid = lcid;
+    *out = ComPtr<FacadeGroup>(new FacadeGroup(facade, core, registry, st));
+    (*out)->set_record(rec);
+    *revised = r.revised_rate;
+    return hr;  // S_OK, or OPC_S_UNSUPPORTEDRATE as the server said
+}
+
+// Undoes create_group for a group the client never received.
+void discard_group(Facade& facade, SessionCore& core, GroupRegistry& registry, FacadeGroup& g) {
+    std::shared_ptr<link::Mux> mux = facade.mux();
+    if (mux && facade.session_ready(core)) {
+        codec::RemoveGroup m;
+        m.server_group = g.remote_group();
+        m.force = true;
+        std::string body;
+        call(*mux, core.channel(), msg::kRemoveGroup, codec::encode(m), facade.call_timeout_ms(), &body);
+    }
+    g.mark_removed();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    registry.names.erase(g.handle());
+}
+
+// 4.5.3.4: "as if the same set of AddItems calls had been made for the new
+// group": a new private group with the same settings, inactive, with the same
+// items, client handles, active flags and requested types; no sink.
+STDMETHODIMP FacadeGroup::CloneGroup(LPCWSTR name, REFIID riid, LPUNKNOWN* unk) {
+    if (unk == nullptr) return E_INVALIDARG;
+    *unk = nullptr;
+    std::shared_ptr<ServerRecord> rec = rec_.lock();
+    if (!rec) return E_FAIL;
+    State st;
+    std::vector<Item> items;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (removed_) return E_FAIL;
+        st = st_;
+        for (const auto& kv : items_) items.push_back(kv.second);
+    }
+    ComPtr<FacadeGroup> g;
+    DWORD revised = 0;
+    HRESULT hr = create_group(facade_, core_, registry_, rec, name, FALSE, st.rate, st.client_group,
+                              st.has_time_bias ? &st.time_bias : nullptr,
+                              st.has_deadband ? &st.deadband : nullptr, st.lcid, &g, &revised);
+    if (FAILED(hr)) return hr;
+    if (!items.empty()) {
+        std::vector<opc::OPCITEMDEF> defs(items.size());
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            defs[i] = opc::OPCITEMDEF();
+            defs[i].szAccessPath = &items[i].path[0];
+            defs[i].szItemID = &items[i].id[0];
+            defs[i].bActive = items[i].active;
+            defs[i].hClient = items[i].client;
+            defs[i].vtRequestedDataType = items[i].requested;
+            if (!items[i].blob.empty()) {
+                defs[i].dwBlobSize = static_cast<DWORD>(items[i].blob.size());
+                defs[i].pBlob = reinterpret_cast<BYTE*>(&items[i].blob[0]);
+            }
+        }
+        opc::OPCITEMRESULT* results = nullptr;
+        HRESULT* errors = nullptr;
+        hr = g->add_or_validate(static_cast<DWORD>(defs.size()), defs.data(), FALSE, &results, &errors, false);
+// The facade filled every entry; the analyser cannot see that.
+#pragma warning(push)
+#pragma warning(disable : 6001)
+        for (std::size_t i = 0; results != nullptr && i < defs.size(); ++i) CoTaskMemFree(results[i].pBlob);
+#pragma warning(pop)
+        CoTaskMemFree(results);
+        CoTaskMemFree(errors);
+        if (FAILED(hr)) {
+            discard_group(*facade_, *core_, *registry_, *g.Get());
+            return hr;
+        }
+    }
+    hr = g->QueryInterface(riid, reinterpret_cast<void**>(unk));
+    if (FAILED(hr)) {
+        discard_group(*facade_, *core_, *registry_, *g.Get());
+        return E_NOINTERFACE;
+    }
+    std::lock_guard<std::mutex> lock(rec->mutex);
+    rec->groups[g->handle()] = g;
+    return S_OK;
+}
+
+// 4.5.2.7: relayed (ADR-0024), with the client's handles and the facade's
+// own server handles in place of the remote ones.
+STDMETHODIMP FacadeGroup::CreateEnumerator(REFIID riid, LPUNKNOWN* unk) {
+    if (unk == nullptr) return E_INVALIDARG;
+    *unk = nullptr;
+    if (riid != opc::IID_IEnumOPCItemAttributes) return E_INVALIDARG;
+    codec::ItemAttributesRequest m;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (removed_) return E_FAIL;
+        m.server_group = st_.remote_group;
+    }
+    codec::ItemAttributesResult r;
+    const HRESULT hr = request(msg::kItemAttributes, codec::encode(m), &r);
+    if (FAILED(hr)) return hr;
+    if (FAILED(static_cast<HRESULT>(r.result))) return static_cast<HRESULT>(r.result);
+    std::vector<ItemAttributes> list;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (codec::ItemAttribute& a : r.items) {
+            auto it = items_.find(a.client);
+            if (it == items_.end()) continue;  // removed meanwhile
+            ItemAttributes x;
+            x.attribute = a;
+            x.client = it->second.client;
+            x.server = it->first;
+            list.push_back(x);
+        }
+    }
+    if (list.empty()) return S_FALSE;  // 4.5.2.7: nothing to enumerate, no enumerator
+    ComPtr<AttributeEnum> e(new AttributeEnum(std::move(list)));
+    *unk = static_cast<opc::IEnumOPCItemAttributes*>(e.Detach());
+    return S_OK;
 }
 
 class FacadeServer : public opc::IOPCServer,
@@ -1536,60 +1939,21 @@ public:
                           DWORD* revised, REFIID riid, LPUNKNOWN* unk) override {
         if (server == nullptr || revised == nullptr || unk == nullptr) return E_INVALIDARG;
         *unk = nullptr;
-        std::shared_ptr<link::Mux> mux = facade_->mux();
-        if (!core_ || !mux || !facade_->session_ready(*core_)) return static_cast<HRESULT>(codec::TUNNEL_E_LINK_DOWN);
-        FacadeGroup::State st;
-        {
-            std::lock_guard<std::mutex> lock(registry_->mutex);
-            st.handle = registry_->next_group++;
-            st.name = name != nullptr ? name : L"";
-            if (st.name.empty()) st.name = L"SpanCOM group " + std::to_wstring(st.handle);
-            if (registry_->name_taken(st.name, 0)) return opc::OPC_E_DUPLICATENAME;
-            registry_->names[st.handle] = st.name;  // reserved while the call runs
-        }
-        codec::AddGroup m;
-        m.name = st.name;
-        m.active = active != FALSE;
-        m.update_rate = rate;
-        m.client_group = st.handle;  // the remote server reports with the facade's handle
-        m.has_time_bias = bias != nullptr;
-        m.time_bias = bias != nullptr ? *bias : 0;
-        m.has_deadband = deadband != nullptr;
-        m.deadband = deadband != nullptr ? *deadband : 0.0f;
-        m.lcid = lcid;
-        std::string body;
-        HRESULT hr = call(*mux, core_->channel(), msg::kAddGroup, codec::encode(m),
-                          facade_->call_timeout_ms(), &body);
-        codec::AddGroupResult r;
-        codec::CodecError e;
-        if (SUCCEEDED(hr) && !codec::decode(body, &r, &e)) hr = static_cast<HRESULT>(codec::TUNNEL_E_PROTOCOL);
-        if (SUCCEEDED(hr)) hr = static_cast<HRESULT>(r.result);
-        if (FAILED(hr)) {
-            std::lock_guard<std::mutex> lock(registry_->mutex);
-            registry_->names.erase(st.handle);
-            return hr;
-        }
-        st.client_group = client;
-        st.remote_group = r.server_group;
-        st.rate = r.revised_rate;
-        st.active = active;
-        st.time_bias = m.time_bias;
-        st.deadband = m.deadband;
-        st.lcid = lcid;
-        ComPtr<FacadeGroup> g(new FacadeGroup(facade_, core_, registry_, st));
+        if (!core_) return static_cast<HRESULT>(codec::TUNNEL_E_LINK_DOWN);
+        ComPtr<FacadeGroup> g;
+        const HRESULT hr = create_group(facade_, core_, registry_, rec_, name, active, rate, client, bias,
+                                        deadband, lcid, &g, revised);
+        if (FAILED(hr)) return hr;
         const HRESULT q = g->QueryInterface(riid, reinterpret_cast<void**>(unk));
         if (FAILED(q)) {
-            remove_remote(r.server_group);
-            std::lock_guard<std::mutex> lock(registry_->mutex);
-            registry_->names.erase(st.handle);
+            discard_group(*facade_, *core_, *registry_, *g.Get());
             return q;
         }
         {
             std::lock_guard<std::mutex> lock(rec_->mutex);
-            rec_->groups[st.handle] = g;
+            rec_->groups[g->handle()] = g;
         }
-        *server = st.handle;
-        *revised = r.revised_rate;
+        *server = g->handle();
         return hr;  // S_OK, or OPC_S_UNSUPPORTEDRATE as the server said
     }
     STDMETHODIMP GetErrorString(HRESULT error, LCID, LPWSTR* text) override {
@@ -1676,8 +2040,38 @@ public:
         g->mark_removed();
         return remove_remote(remote, force);
     }
-    STDMETHODIMP CreateGroupEnumerator(opc::OPCENUMSCOPE, REFIID, LPUNKNOWN*) override {
-        return E_NOTIMPL;
+    // 4.4.4.6: the client's groups from the facade's own record; there are
+    // no public groups (DA-010, ADR-0023): for them an empty enumerator with
+    // S_FALSE.
+    STDMETHODIMP CreateGroupEnumerator(opc::OPCENUMSCOPE scope, REFIID riid, LPUNKNOWN* unk) override {
+        if (unk == nullptr) return E_INVALIDARG;
+        *unk = nullptr;
+        if (scope < opc::OPC_ENUM_PRIVATE_CONNECTIONS || scope > opc::OPC_ENUM_ALL) return E_INVALIDARG;
+        if (riid != IID_IEnumUnknown && riid != IID_IEnumString) return E_NOINTERFACE;
+        const bool privates = scope != opc::OPC_ENUM_PUBLIC_CONNECTIONS && scope != opc::OPC_ENUM_PUBLIC;
+        std::vector<ComPtr<FacadeGroup>> groups;
+        if (privates) {
+            std::lock_guard<std::mutex> lock(rec_->mutex);
+            for (const auto& kv : rec_->groups) groups.push_back(kv.second);
+        }
+        std::vector<std::wstring> names;
+        std::vector<ComPtr<IUnknown>> objects;
+        {
+            std::lock_guard<std::mutex> lock(registry_->mutex);
+            for (const auto& g : groups) names.push_back(registry_->names[g->handle()]);
+        }
+        for (const auto& g : groups) {
+            objects.push_back(ComPtr<IUnknown>(static_cast<opc::IOPCItemMgt*>(g.Get())));
+        }
+        const HRESULT result = groups.empty() ? S_FALSE : S_OK;
+        if (riid == IID_IEnumString) {
+            ComPtr<StringEnum> e(new StringEnum(std::move(names)));
+            *unk = static_cast<IEnumString*>(e.Detach());
+        } else {
+            ComPtr<UnknownEnum> e(new UnknownEnum(std::move(objects)));
+            *unk = static_cast<IEnumUnknown*>(e.Detach());
+        }
+        return result;
     }
 
     // IOPCCommon
@@ -1847,7 +2241,7 @@ public:
     }
 
     // IConnectionPointContainer: IOPCShutdown (4.4.5).
-    STDMETHODIMP EnumConnectionPoints(IEnumConnectionPoints**) override { return E_NOTIMPL; }
+    STDMETHODIMP EnumConnectionPoints(IEnumConnectionPoints** out) override { return enum_points(&point_, out); }
     STDMETHODIMP FindConnectionPoint(REFIID riid, IConnectionPoint** cp) override {
         if (cp == nullptr) return E_POINTER;
         *cp = nullptr;

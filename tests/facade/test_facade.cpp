@@ -8,9 +8,12 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -1765,6 +1768,886 @@ TEST_CASE("facade.tc406_clock_difference") {
         CHECK(age_ms >= 0 && age_ms < 60000);
         tunnel.Reset();
         direct.Reset();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+std::string ascii(const wchar_t* w) {
+    std::string s;
+    for (; w != nullptr && *w != 0; ++w) s.push_back(*w < 128 ? static_cast<char>(*w) : '?');
+    return s;
+}
+
+// The attributes from an item enumerator's current position, as text without
+// the server handles (the facade gives its own, Part 2, 5.4).
+void list_attributes(opc::IEnumOPCItemAttributes* e, ULONG batch, std::vector<std::string>* t,
+                     const std::string& prefix) {
+    for (;;) {
+        opc::OPCITEMATTRIBUTES* a = nullptr;
+        ULONG got = 0;
+        const HRESULT hr = e->Next(batch, &a, &got);
+        t->push_back(prefix + " Next(" + std::to_string(batch) + "): " + hx(hr) + " fetched " + std::to_string(got));
+// The server fills the first "got" entries.
+#pragma warning(push)
+#pragma warning(disable : 6001)
+        for (ULONG i = 0; i < got; ++i) {
+            t->push_back(prefix + "   " + ascii(a[i].szItemID) + " path '" + ascii(a[i].szAccessPath) + "' active " +
+                         std::to_string(a[i].bActive) + " client " + std::to_string(a[i].hClient) + " rights " +
+                         std::to_string(a[i].dwAccessRights) + " requested " + std::to_string(a[i].vtRequestedDataType) +
+                         " canonical " + std::to_string(a[i].vtCanonicalDataType) + " EU " +
+                         std::to_string(static_cast<int>(a[i].dwEUType)) + " EU info vt " +
+                         std::to_string(a[i].vEUInfo.vt) + " blob " + std::to_string(a[i].dwBlobSize));
+            CoTaskMemFree(a[i].szItemID);
+            CoTaskMemFree(a[i].szAccessPath);
+            CoTaskMemFree(a[i].pBlob);
+            VariantClear(&a[i].vEUInfo);
+        }
+#pragma warning(pop)
+        CoTaskMemFree(a);
+        if (hr != S_OK || got == 0) break;
+    }
+}
+
+std::vector<std::string> enum_names(IEnumString* e) {
+    std::vector<std::string> out;
+    LPOLESTR s = nullptr;
+    ULONG got = 0;
+    while (e->Next(1, &s, &got) == S_OK && got == 1) {
+        out.push_back(ascii(s));
+        CoTaskMemFree(s);
+    }
+    return out;
+}
+
+// The scripted client for the group and item enumerators, SetName and
+// CloneGroup (DA 2.05a 4.4.4.6, 4.5.2.7, 4.5.3.3, 4.5.3.4).
+std::vector<std::string> script_enum(opc::IOPCServer* server) {
+    std::vector<std::string> t;
+    opc::OPCHANDLE hg = 0;
+    DWORD revised = 0;
+    ComPtr<opc::IOPCItemMgt> items;
+    HRESULT hr = server->AddGroup(L"g1", TRUE, 1000, 50, nullptr, nullptr, 0, &hg, &revised, opc::IID_IOPCItemMgt,
+                                  reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf()));
+    t.push_back("AddGroup g1: " + hx(hr));
+    if (!items) return t;
+    wchar_t a[] = L"Static.Int4";
+    wchar_t b[] = L"Writable.Int4";
+    wchar_t c[] = L"Static.R8";
+    opc::OPCITEMDEF defs[3] = {};
+    defs[0].szItemID = a;
+    defs[0].bActive = TRUE;
+    defs[0].hClient = 11;
+    defs[1].szItemID = b;
+    defs[1].bActive = FALSE;
+    defs[1].hClient = 12;
+    defs[1].vtRequestedDataType = VT_R8;
+    defs[2].szItemID = c;
+    defs[2].bActive = TRUE;
+    defs[2].hClient = 13;
+    opc::OPCITEMRESULT* res = nullptr;
+    HRESULT* err = nullptr;
+    hr = items->AddItems(3, defs, &res, &err);
+    t.push_back("AddItems: " + hx(hr));
+    opc::OPCHANDLE h1 = res != nullptr ? res[1].hServer : 0;
+    CoTaskMemFree(res);
+    CoTaskMemFree(err);
+    ComPtr<opc::IOPCItemMgt> empty;
+    opc::OPCHANDLE he = 0;
+    hr = server->AddGroup(L"empty", FALSE, 2000, 51, nullptr, nullptr, 0, &he, &revised, opc::IID_IOPCItemMgt,
+                          reinterpret_cast<LPUNKNOWN*>(empty.GetAddressOf()));
+    t.push_back("AddGroup empty: " + hx(hr));
+
+    // Group enumerator.
+    ComPtr<IEnumString> names;
+    hr = server->CreateGroupEnumerator(opc::OPC_ENUM_PRIVATE, IID_IEnumString,
+                                       reinterpret_cast<LPUNKNOWN*>(names.GetAddressOf()));
+    std::string line = "CreateGroupEnumerator private, names: " + hx(hr);
+    if (names) {
+        for (const std::string& n : enum_names(names.Get())) line += " " + n;
+    }
+    t.push_back(line);
+    ComPtr<IEnumUnknown> objects;
+    hr = server->CreateGroupEnumerator(opc::OPC_ENUM_ALL, IID_IEnumUnknown,
+                                       reinterpret_cast<LPUNKNOWN*>(objects.GetAddressOf()));
+    ULONG count = 0;
+    std::string kinds;
+    if (objects) {
+        IUnknown* u = nullptr;
+        ULONG got = 0;
+        while (objects->Next(1, &u, &got) == S_OK && got == 1) {
+            ++count;
+            ComPtr<opc::IOPCGroupStateMgt> st;
+            kinds += SUCCEEDED(u->QueryInterface(opc::IID_IOPCGroupStateMgt, reinterpret_cast<void**>(st.GetAddressOf())))
+                         ? " group"
+                         : " other";
+            u->Release();
+        }
+    }
+    t.push_back("CreateGroupEnumerator all, objects: " + hx(hr) + " count " + std::to_string(count) + kinds);
+    ComPtr<IEnumString> pub;
+    hr = server->CreateGroupEnumerator(opc::OPC_ENUM_PUBLIC, IID_IEnumString,
+                                       reinterpret_cast<LPUNKNOWN*>(pub.GetAddressOf()));
+    t.push_back("CreateGroupEnumerator public: " + hx(hr) + (pub ? " enumerator" : " none") + " count " +
+                std::to_string(pub ? enum_names(pub.Get()).size() : 0));
+    ComPtr<IUnknown> bad;
+    hr = server->CreateGroupEnumerator(opc::OPC_ENUM_ALL, opc::IID_IOPCServer, bad.GetAddressOf());
+    t.push_back("CreateGroupEnumerator other interface: " + hx(hr));
+    hr = server->CreateGroupEnumerator(static_cast<opc::OPCENUMSCOPE>(9), IID_IEnumString, bad.ReleaseAndGetAddressOf());
+    t.push_back("CreateGroupEnumerator bad scope: " + hx(hr));
+
+    // Item enumerator.
+    ComPtr<IUnknown> eu;
+    hr = items->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, eu.GetAddressOf());
+    t.push_back("CreateEnumerator: " + hx(hr));
+    ComPtr<opc::IEnumOPCItemAttributes> e;
+    if (eu) eu.As(&e);
+    if (e) {
+        list_attributes(e.Get(), 2, &t, "items");
+        t.push_back("Reset: " + hx(e->Reset()));
+        t.push_back("Skip(2): " + hx(e->Skip(2)));
+        ComPtr<opc::IEnumOPCItemAttributes> copy;
+        t.push_back("Clone: " + hx(e->Clone(&copy)));
+        if (copy) list_attributes(copy.Get(), 10, &t, "clone");
+        t.push_back("Skip(5): " + hx(e->Skip(5)));
+    }
+    hr = items->CreateEnumerator(opc::IID_IOPCItemMgt, bad.ReleaseAndGetAddressOf());
+    t.push_back("CreateEnumerator other interface: " + hx(hr) + (bad ? " object" : " none"));
+    if (empty) {
+        hr = empty->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, bad.ReleaseAndGetAddressOf());
+        t.push_back("CreateEnumerator empty group: " + hx(hr) + (bad ? " object" : " none"));
+    }
+
+    // SetName.
+    ComPtr<opc::IOPCGroupStateMgt> st;
+    items.As(&st);
+    if (!st) return t;
+    t.push_back("SetName to a name in use: " + hx(st->SetName(L"empty")));
+    t.push_back("SetName: " + hx(st->SetName(L"renamed")));
+    DWORD rate = 0;
+    BOOL active = FALSE;
+    LPWSTR nm = nullptr;
+    LONG bias = 0;
+    FLOAT deadband = 0.0f;
+    DWORD lcid = 0;
+    opc::OPCHANDLE client = 0;
+    opc::OPCHANDLE sh = 0;
+    hr = st->GetState(&rate, &active, &nm, &bias, &deadband, &lcid, &client, &sh);
+    t.push_back("GetState after SetName: " + hx(hr) + " name " + ascii(nm));
+    CoTaskMemFree(nm);
+
+    // CloneGroup.
+    hr = st->CloneGroup(L"empty", opc::IID_IOPCItemMgt, bad.ReleaseAndGetAddressOf());
+    t.push_back("CloneGroup to a name in use: " + hx(hr));
+    ComPtr<opc::IOPCItemMgt> clone;
+    hr = st->CloneGroup(L"copy", opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(clone.GetAddressOf()));
+    t.push_back("CloneGroup copy: " + hx(hr));
+    if (clone) {
+        ComPtr<opc::IOPCGroupStateMgt> cst;
+        clone.As(&cst);
+        nm = nullptr;
+        if (cst) hr = cst->GetState(&rate, &active, &nm, &bias, &deadband, &lcid, &client, &sh);
+        t.push_back("clone GetState: " + hx(hr) + " rate " + std::to_string(rate) + " active " + std::to_string(active) +
+                    " name " + ascii(nm) + " client " + std::to_string(client) + " deadband " +
+                    std::to_string(deadband));
+        CoTaskMemFree(nm);
+        ComPtr<IUnknown> ceu;
+        hr = clone->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, ceu.GetAddressOf());
+        t.push_back("clone CreateEnumerator: " + hx(hr));
+        ComPtr<opc::IEnumOPCItemAttributes> ce;
+        if (ceu) ceu.As(&ce);
+        if (ce) list_attributes(ce.Get(), 10, &t, "clone items");
+        // Independent of the original (4.5.3.4).
+        HRESULT* re = nullptr;
+        opc::OPCHANDLE x = h1;
+        hr = items->RemoveItems(1, &x, &re);
+        CoTaskMemFree(re);
+        t.push_back("RemoveItems from the original: " + hx(hr));
+        ceu.Reset();
+        ce.Reset();
+        hr = clone->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, ceu.GetAddressOf());
+        if (ceu) ceu.As(&ce);
+        if (ce) list_attributes(ce.Get(), 10, &t, "clone after");
+    }
+    ComPtr<opc::IOPCItemMgt> clone2;
+    hr = st->CloneGroup(L"", opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(clone2.GetAddressOf()));
+    t.push_back("CloneGroup without a name: " + hx(hr) + (clone2 ? " group" : " none"));
+    hr = st->CloneGroup(L"other", opc::IID_IOPCServer, bad.ReleaseAndGetAddressOf());
+    t.push_back("CloneGroup other interface: " + hx(hr));
+    names.Reset();
+    hr = server->CreateGroupEnumerator(opc::OPC_ENUM_PRIVATE, IID_IEnumString,
+                                       reinterpret_cast<LPUNKNOWN*>(names.GetAddressOf()));
+    line = "groups at the end: " + hx(hr);
+    std::size_t n_groups = 0;
+    if (names) {
+        for (const std::string& n : enum_names(names.Get())) {
+            ++n_groups;
+            if (n == "renamed" || n == "empty" || n == "copy") line += " " + n;
+        }
+    }
+    t.push_back(line + " count " + std::to_string(n_groups));
+    return t;
+}
+
+}  // namespace
+
+TEST_CASE("facade.enumerators_clone_equal_to_direct") {
+    // The group and item enumerators, SetName and CloneGroup through the
+    // tunnel equal to a direct connection (WP-2.12), server handles excepted.
+    // Expected results: tests/citations/da-2.05a.md.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        ComPtr<opc::IOPCServer> direct;
+        CHECK(SUCCEEDED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                         opc::IID_IOPCServer, reinterpret_cast<void**>(direct.GetAddressOf()))));
+        std::vector<std::string> a;
+        if (direct) a = script_enum(direct.Get());
+        direct.Reset();
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> tunnel;
+        CHECK(factory && SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                           reinterpret_cast<void**>(tunnel.GetAddressOf()))));
+        std::vector<std::string> b;
+        if (tunnel) b = script_enum(tunnel.Get());
+        tunnel.Reset();
+        CHECK(a.size() == b.size() && a.size() > 20);
+        for (std::size_t i = 0; i < a.size() || i < b.size(); ++i) {
+            const std::string x = i < a.size() ? a[i] : "(none)";
+            const std::string y = i < b.size() ? b[i] : "(none)";
+            std::printf("    %s %s\n", x == y ? "same" : "DIFF", x.c_str());
+            if (x != y) std::printf("         tunnel: %s\n", y.c_str());
+            CHECK(x == y);
+        }
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("facade.tc313_public_groups") {
+    // TC-313 (DA-010, ADR-0023): no public-group interfaces; the public group
+    // enumerator is empty. Also the connection point enumerators (COM).
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> s;
+        CHECK(factory && SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                           reinterpret_cast<void**>(s.GetAddressOf()))));
+        if (s) {
+            ComPtr<IUnknown> x;
+            const HRESULT q1 = s->QueryInterface(opc::IID_IOPCServerPublicGroups, reinterpret_cast<void**>(x.GetAddressOf()));
+            opc::OPCHANDLE hg = 0;
+            DWORD revised = 0;
+            ComPtr<opc::IOPCItemMgt> items;
+            CHECK(s->AddGroup(L"p", TRUE, 1000, 1, nullptr, nullptr, 0, &hg, &revised, opc::IID_IOPCItemMgt,
+                              reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf())) == S_OK);
+            HRESULT q2 = E_FAIL;
+            if (items) q2 = items->QueryInterface(opc::IID_IOPCPublicGroupStateMgt, reinterpret_cast<void**>(x.ReleaseAndGetAddressOf()));
+            ComPtr<IEnumString> pub;
+            const HRESULT pe = s->CreateGroupEnumerator(opc::OPC_ENUM_PUBLIC, IID_IEnumString,
+                                                        reinterpret_cast<LPUNKNOWN*>(pub.GetAddressOf()));
+            std::printf("    TC-313: IOPCServerPublicGroups 0x%08lX, IOPCPublicGroupStateMgt 0x%08lX, public groups enumerator 0x%08lX\n",
+                        static_cast<unsigned long>(q1), static_cast<unsigned long>(q2), static_cast<unsigned long>(pe));
+            CHECK(q1 == E_NOINTERFACE);
+            CHECK(q2 == E_NOINTERFACE);
+            CHECK(pe == S_FALSE && pub && enum_names(pub.Get()).empty());
+            // Connection point enumerators: one point; its connection once advised.
+            ComPtr<IConnectionPointContainer> cpc;
+            if (items) items.As(&cpc);
+            ComPtr<IEnumConnectionPoints> points;
+            CHECK(cpc && cpc->EnumConnectionPoints(&points) == S_OK);
+            IConnectionPoint* cp = nullptr;
+            ULONG got = 0;
+            CHECK(points && points->Next(1, &cp, &got) == S_OK && got == 1);
+            if (cp != nullptr) {
+                IID iid = {};
+                CHECK(cp->GetConnectionInterface(&iid) == S_OK && iid == opc::IID_IOPCDataCallback);
+                ComPtr<QualitySink> sink(new QualitySink);
+                DWORD cookie = 0;
+                CHECK(cp->Advise(sink.Get(), &cookie) == S_OK);
+                ComPtr<IEnumConnections> conns;
+                CHECK(cp->EnumConnections(&conns) == S_OK);
+                CONNECTDATA cd = {};
+                CHECK(conns && conns->Next(1, &cd, &got) == S_OK && got == 1 && cd.dwCookie == cookie);
+                if (cd.pUnk != nullptr) cd.pUnk->Release();
+                cp->Unadvise(cookie);
+                cp->Release();
+            }
+            ComPtr<IConnectionPointContainer> scpc;
+            s.As(&scpc);
+            ComPtr<IEnumConnectionPoints> spoints;
+            CHECK(scpc && scpc->EnumConnectionPoints(&spoints) == S_OK);
+        }
+        s.Reset();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// ------------------------------------------------------------ TC-315
+
+// Completions of asynchronous calls by transaction, as text (the plain data
+// changes of the subscription, transaction 0, depend on timing and are not
+// recorded).
+class EqSink : public opc::IOPCDataCallback {
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == opc::IID_IOPCDataCallback) {
+            *ppv = static_cast<opc::IOPCDataCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP OnDataChange(DWORD t, opc::OPCHANDLE g, HRESULT mq, HRESULT me, DWORD n, opc::OPCHANDLE* c,
+                              VARIANT* v, WORD* q, FILETIME*, HRESULT* e) override {
+        if (t != 0) put(t, "refresh", g, mq, me, n, c, v, q, e);
+        return S_OK;
+    }
+    STDMETHODIMP OnReadComplete(DWORD t, opc::OPCHANDLE g, HRESULT mq, HRESULT me, DWORD n, opc::OPCHANDLE* c,
+                                VARIANT* v, WORD* q, FILETIME*, HRESULT* e) override {
+        put(t, "read", g, mq, me, n, c, v, q, e);
+        return S_OK;
+    }
+    STDMETHODIMP OnWriteComplete(DWORD t, opc::OPCHANDLE g, HRESULT me, DWORD n, opc::OPCHANDLE* c,
+                                 HRESULT* e) override {
+        std::string s = "write group " + std::to_string(g) + " master " + hx(me);
+        for (DWORD i = 0; i < n; ++i) s += " [" + std::to_string(c[i]) + " " + hx(e[i]) + "]";
+        store(t, s);
+        return S_OK;
+    }
+    STDMETHODIMP OnCancelComplete(DWORD t, opc::OPCHANDLE g) override {
+        store(t, "cancel group " + std::to_string(g));
+        return S_OK;
+    }
+    // The completion of a transaction, waited for (at most 10 s).
+    std::string take(DWORD t) {
+        std::unique_lock<std::mutex> lock(m_);
+        cv_.wait_for(lock, std::chrono::seconds(10), [&] { return done_.count(t) != 0; });
+        auto it = done_.find(t);
+        if (it == done_.end()) return "(no completion)";
+        const std::string s = it->second;
+        done_.erase(it);
+        return s;
+    }
+
+private:
+    void put(DWORD t, const char* what, opc::OPCHANDLE g, HRESULT mq, HRESULT me, DWORD n, opc::OPCHANDLE* c,
+             VARIANT* v, WORD* q, HRESULT* e) {
+        std::string s = std::string(what) + " group " + std::to_string(g) + " quality " + hx(mq) + " master " + hx(me);
+        for (DWORD i = 0; i < n; ++i) {
+            s += " [" + std::to_string(c[i]) + " " + hx(e[i]) + " q" + std::to_string(q[i]);
+            if (SUCCEEDED(e[i])) s += " " + value_text(v[i]);
+            s += "]";
+        }
+        store(t, s);
+    }
+    void store(DWORD t, const std::string& s) {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            done_[t] = s;
+        }
+        cv_.notify_all();
+    }
+    std::atomic<ULONG> refs_{0};
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::map<DWORD, std::string> done_;
+
+public:
+    static std::string value_text(const VARIANT& v) {
+        char buf[64] = {};
+        switch (v.vt) {
+        case VT_I4: return "i4:" + std::to_string(v.lVal);
+        case VT_R8: std::snprintf(buf, sizeof buf, "r8:%.17g", v.dblVal); return buf;
+        case VT_BOOL: return std::string("bool:") + (v.boolVal ? "1" : "0");
+        case VT_BSTR: return "str:" + ascii(v.bstrVal);
+        case VT_EMPTY: return "empty";
+        default: return "vt" + std::to_string(v.vt);
+        }
+    }
+};
+
+// A deterministic pseudo-random sequence.
+struct Lcg {
+    std::uint32_t x;
+    explicit Lcg(std::uint32_t seed) : x(seed * 2654435761u + 1) {}
+    std::uint32_t next(std::uint32_t n) {
+        x = x * 1664525u + 1013904223u;
+        return (x >> 8) % n;
+    }
+};
+
+struct EqItem {
+    opc::OPCHANDLE server = 0;
+    opc::OPCHANDLE client = 0;
+    std::wstring id;
+};
+
+struct EqGroup {
+    std::string name;
+    opc::OPCHANDLE client = 0;
+    ComPtr<opc::IOPCItemMgt> items;
+    ComPtr<opc::IOPCSyncIO> sync;
+    ComPtr<opc::IOPCAsyncIO2> async;
+    ComPtr<opc::IOPCGroupStateMgt> state;
+    ComPtr<IConnectionPoint> point;
+    DWORD cookie = 0;
+    opc::OPCHANDLE handle = 0;
+    std::vector<EqItem> list;
+};
+
+// The scripted client of TC-315: "ops" mixed operations chosen by the seed,
+// recorded as text without server handles and timestamps.
+std::vector<std::string> script_mixed(opc::IOPCServer* server, std::uint32_t seed, int ops) {
+    static const wchar_t* const kIds[] = {L"Static.Int4", L"Static.R8", L"Static.String", L"Static.Bool",
+                                         L"Writable.Int4", L"Writable.R8", L"Writable.String", L"No.Such.Item"};
+    static const VARTYPE kTypes[] = {VT_EMPTY, VT_EMPTY, VT_I4, VT_R8, VT_BSTR, VT_BOOL};
+    static const DWORD kRates[] = {100, 250, 1000, 50};
+    std::vector<std::string> t;
+    Lcg r(seed);
+    ComPtr<EqSink> sink(new EqSink);
+    std::vector<EqGroup> groups;
+    opc::OPCHANDLE next_client = 1;
+    DWORD next_trans = 1;
+    int next_group = 1;
+    // Known starting values for the writable items.
+    {
+        opc::OPCHANDLE hg = 0;
+        DWORD rev = 0;
+        ComPtr<opc::IOPCItemMgt> im;
+        server->AddGroup(L"setup", FALSE, 1000, 0, nullptr, nullptr, 0, &hg, &rev, opc::IID_IOPCItemMgt,
+                         reinterpret_cast<LPUNKNOWN*>(im.GetAddressOf()));
+        if (im) {
+            opc::OPCITEMDEF d[3] = {};
+            wchar_t a[] = L"Writable.Int4";
+            wchar_t b[] = L"Writable.R8";
+            wchar_t c[] = L"Writable.String";
+            d[0].szItemID = a;
+            d[1].szItemID = b;
+            d[2].szItemID = c;
+            opc::OPCITEMRESULT* res = nullptr;
+            HRESULT* err = nullptr;
+            if (im->AddItems(3, d, &res, &err) == S_OK) {
+                opc::OPCHANDLE h[3] = {res[0].hServer, res[1].hServer, res[2].hServer};
+                VARIANT v[3];
+                for (VARIANT& x : v) VariantInit(&x);
+                v[0].vt = VT_I4;
+                v[0].lVal = 0;
+                v[1].vt = VT_R8;
+                v[1].dblVal = 0.0;
+                v[2].vt = VT_BSTR;
+                v[2].bstrVal = SysAllocString(L"");
+                ComPtr<opc::IOPCSyncIO> sio;
+                im.As(&sio);
+                HRESULT* we = nullptr;
+                if (sio) sio->Write(3, h, v, &we);
+                CoTaskMemFree(we);
+                VariantClear(&v[2]);
+            }
+            CoTaskMemFree(res);
+            CoTaskMemFree(err);
+            im.Reset();
+            server->RemoveGroup(hg, TRUE);
+        }
+    }
+    auto pick_handles = [&](EqGroup& g, std::vector<opc::OPCHANDLE>* h, std::vector<std::size_t>* idx) {
+        const std::size_t n = 1 + r.next(4);
+        for (std::size_t k = 0; k < n; ++k) {
+            if (!g.list.empty() && r.next(8) != 0) {
+                const std::size_t i = r.next(static_cast<std::uint32_t>(g.list.size()));
+                h->push_back(g.list[i].server);
+                idx->push_back(i);
+            } else {
+                h->push_back(0xFFFF0000u + static_cast<opc::OPCHANDLE>(k));  // not a handle of this group
+                idx->push_back(static_cast<std::size_t>(-1));
+            }
+        }
+    };
+    auto errs = [](HRESULT hr, DWORD n, HRESULT* e) {
+        std::string s = hx(hr);
+        for (DWORD i = 0; e != nullptr && i < n; ++i) s += " " + hx(e[i]);
+        return s;
+    };
+    for (int op = 0; op < ops; ++op) {
+        const std::string at = "#" + std::to_string(op) + " ";
+        const std::uint32_t kind = groups.empty() ? 0 : r.next(15);
+        EqGroup* g = groups.empty() ? nullptr : &groups[r.next(static_cast<std::uint32_t>(groups.size()))];
+        switch (kind) {
+        case 0: {  // AddGroup
+            if (groups.size() >= 6) break;
+            EqGroup ng;
+            ng.name = "G" + std::to_string(next_group++);
+            ng.client = 100 + static_cast<opc::OPCHANDLE>(next_group);
+            const BOOL active = r.next(4) != 0;
+            const DWORD rate = kRates[r.next(4)];
+            DWORD revised = 0;
+            std::wstring wn(ng.name.begin(), ng.name.end());
+            const HRESULT hr = server->AddGroup(wn.c_str(), active, rate, ng.client, nullptr, nullptr, 0, &ng.handle,
+                                                &revised, opc::IID_IOPCItemMgt,
+                                                reinterpret_cast<LPUNKNOWN*>(ng.items.GetAddressOf()));
+            t.push_back(at + "AddGroup " + ng.name + " active " + std::to_string(active) + " rate " +
+                        std::to_string(rate) + ": " + hx(hr) + " revised " + std::to_string(revised));
+            if (!ng.items) break;
+            ng.items.As(&ng.sync);
+            ng.items.As(&ng.async);
+            ng.items.As(&ng.state);
+            ComPtr<IConnectionPointContainer> cpc;
+            ng.items.As(&cpc);
+            if (cpc && SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &ng.point))) {
+                ng.point->Advise(sink.Get(), &ng.cookie);
+            }
+            groups.push_back(ng);
+            break;
+        }
+        case 1: {  // RemoveGroup
+            if (r.next(3) != 0) break;  // seldom
+            const std::size_t i = static_cast<std::size_t>(g - &groups[0]);
+            const opc::OPCHANDLE h = g->handle;
+            const std::string name = g->name;
+            if (g->point) g->point->Unadvise(g->cookie);
+            groups.erase(groups.begin() + static_cast<std::ptrdiff_t>(i));
+            t.push_back(at + "RemoveGroup " + name + ": " + hx(server->RemoveGroup(h, FALSE)));
+            break;
+        }
+        case 2: case 3: {  // AddItems
+            const DWORD n = 1 + r.next(4);
+            std::vector<std::wstring> ids(n);
+            std::vector<opc::OPCITEMDEF> defs(n);
+            std::string line = at + "AddItems " + g->name + ":";
+            for (DWORD i = 0; i < n; ++i) {
+                ids[i] = kIds[r.next(8)];
+                defs[i] = opc::OPCITEMDEF();
+                defs[i].szItemID = &ids[i][0];
+                defs[i].bActive = r.next(5) != 0;
+                defs[i].hClient = next_client++;
+                defs[i].vtRequestedDataType = kTypes[r.next(6)];
+                line += " " + ascii(ids[i].c_str()) + "/" + std::to_string(defs[i].vtRequestedDataType);
+            }
+            opc::OPCITEMRESULT* res = nullptr;
+            HRESULT* e = nullptr;
+            const HRESULT hr = g->items->AddItems(n, defs.data(), &res, &e);
+            line += " -> " + errs(hr, n, e);
+            for (DWORD i = 0; res != nullptr && e != nullptr && i < n; ++i) {
+                if (FAILED(e[i])) continue;
+                line += " c" + std::to_string(res[i].vtCanonicalDataType) + "r" + std::to_string(res[i].dwAccessRights);
+                EqItem it;
+                it.server = res[i].hServer;
+                it.client = defs[i].hClient;
+                it.id = ids[i];
+                g->list.push_back(it);
+                CoTaskMemFree(res[i].pBlob);
+            }
+            CoTaskMemFree(res);
+            CoTaskMemFree(e);
+            t.push_back(line);
+            break;
+        }
+        case 4: {  // RemoveItems
+            std::vector<opc::OPCHANDLE> h;
+            std::vector<std::size_t> idx;
+            pick_handles(*g, &h, &idx);
+            HRESULT* e = nullptr;
+            const HRESULT hr = g->items->RemoveItems(static_cast<DWORD>(h.size()), h.data(), &e);
+            t.push_back(at + "RemoveItems " + g->name + " " + std::to_string(h.size()) + ": " +
+                        errs(hr, static_cast<DWORD>(h.size()), e));
+            CoTaskMemFree(e);
+            if (SUCCEEDED(hr)) {
+                for (opc::OPCHANDLE x : h) {
+                    for (std::size_t k = 0; k < g->list.size(); ++k) {
+                        if (g->list[k].server == x) {
+                            g->list.erase(g->list.begin() + static_cast<std::ptrdiff_t>(k));
+                            break;
+                        }
+                    }
+                }
+            }
+            break;
+        }
+        case 5: {  // SetActiveState
+            std::vector<opc::OPCHANDLE> h;
+            std::vector<std::size_t> idx;
+            pick_handles(*g, &h, &idx);
+            const BOOL active = r.next(2);
+            HRESULT* e = nullptr;
+            const HRESULT hr = g->items->SetActiveState(static_cast<DWORD>(h.size()), h.data(), active, &e);
+            t.push_back(at + "SetActiveState " + g->name + " " + std::to_string(active) + ": " +
+                        errs(hr, static_cast<DWORD>(h.size()), e));
+            CoTaskMemFree(e);
+            break;
+        }
+        case 6: {  // SetState
+            DWORD rate = kRates[r.next(4)];
+            BOOL active = r.next(3) != 0;
+            DWORD revised = 0;
+            const HRESULT hr = g->state->SetState(&rate, &revised, &active, nullptr, nullptr, nullptr, nullptr);
+            t.push_back(at + "SetState " + g->name + " rate " + std::to_string(rate) + " active " +
+                        std::to_string(active) + ": " + hx(hr) + " revised " + std::to_string(revised));
+            break;
+        }
+        case 7: case 8: {  // sync Read
+            std::vector<opc::OPCHANDLE> h;
+            std::vector<std::size_t> idx;
+            pick_handles(*g, &h, &idx);
+            const opc::OPCDATASOURCE src = r.next(2) ? opc::OPC_DS_DEVICE : opc::OPC_DS_CACHE;
+            opc::OPCITEMSTATE* st = nullptr;
+            HRESULT* e = nullptr;
+            const HRESULT hr = g->sync->Read(src, static_cast<DWORD>(h.size()), h.data(), &st, &e);
+            std::string line = at + "Read " + g->name + (src == opc::OPC_DS_DEVICE ? " device" : " cache") + ": " +
+                               hx(hr);
+            for (std::size_t i = 0; st != nullptr && e != nullptr && i < h.size(); ++i) {
+                line += " [" + hx(e[i]);
+                if (SUCCEEDED(e[i])) {
+                    line += " c" + std::to_string(st[i].hClient) + " q" + std::to_string(st[i].wQuality) + " " +
+                            EqSink::value_text(st[i].vDataValue);
+                }
+                line += "]";
+                VariantClear(&st[i].vDataValue);
+            }
+            CoTaskMemFree(st);
+            CoTaskMemFree(e);
+            t.push_back(line);
+            break;
+        }
+        case 9: case 10: {  // sync or async Write
+            std::vector<opc::OPCHANDLE> h;
+            std::vector<std::size_t> idx;
+            pick_handles(*g, &h, &idx);
+            std::vector<VARIANT> v(h.size());
+            std::string line;
+            for (std::size_t i = 0; i < h.size(); ++i) {
+                VariantInit(&v[i]);
+                const std::uint32_t k = r.next(1000);
+                switch (r.next(3)) {
+                case 0: v[i].vt = VT_I4; v[i].lVal = static_cast<LONG>(k); break;
+                case 1: v[i].vt = VT_R8; v[i].dblVal = k * 0.25; break;
+                default: {
+                    v[i].vt = VT_BSTR;
+                    const std::wstring w = L"s" + std::to_wstring(k);
+                    v[i].bstrVal = SysAllocString(w.c_str());
+                }
+                }
+                line += " " + EqSink::value_text(v[i]);
+            }
+            HRESULT* e = nullptr;
+            if (kind == 9) {
+                const HRESULT hr = g->sync->Write(static_cast<DWORD>(h.size()), h.data(), v.data(), &e);
+                t.push_back(at + "Write " + g->name + line + ": " + errs(hr, static_cast<DWORD>(h.size()), e));
+            } else {
+                const DWORD trans = next_trans++;
+                DWORD cancel = 0;
+                const HRESULT hr =
+                    g->async->Write(static_cast<DWORD>(h.size()), h.data(), v.data(), trans, &cancel, &e);
+                std::string s = at + "AsyncWrite " + g->name + line + ": " + errs(hr, static_cast<DWORD>(h.size()), e);
+                if (hr == S_OK || (hr == S_FALSE && e != nullptr && [&] {
+                        for (std::size_t i = 0; i < h.size(); ++i) {
+                            if (SUCCEEDED(e[i])) return true;
+                        }
+                        return false;
+                    }())) {
+                    s += " | " + sink->take(trans);
+                }
+                t.push_back(s);
+            }
+            CoTaskMemFree(e);
+            for (VARIANT& x : v) VariantClear(&x);
+            break;
+        }
+        case 11: {  // async Read
+            std::vector<opc::OPCHANDLE> h;
+            std::vector<std::size_t> idx;
+            pick_handles(*g, &h, &idx);
+            const DWORD trans = next_trans++;
+            DWORD cancel = 0;
+            HRESULT* e = nullptr;
+            const HRESULT hr = g->async->Read(static_cast<DWORD>(h.size()), h.data(), trans, &cancel, &e);
+            std::string s = at + "AsyncRead " + g->name + ": " + errs(hr, static_cast<DWORD>(h.size()), e);
+            bool any = false;
+            for (std::size_t i = 0; SUCCEEDED(hr) && e != nullptr && i < h.size(); ++i) any = any || SUCCEEDED(e[i]);
+            if (any) s += " | " + sink->take(trans);
+            CoTaskMemFree(e);
+            t.push_back(s);
+            break;
+        }
+        case 12: {  // Refresh
+            const DWORD trans = next_trans++;
+            DWORD cancel = 0;
+            const opc::OPCDATASOURCE src = r.next(2) ? opc::OPC_DS_DEVICE : opc::OPC_DS_CACHE;
+            const HRESULT hr = g->async->Refresh2(src, trans, &cancel);
+            std::string s = at + "Refresh " + g->name + ": " + hx(hr);
+            if (SUCCEEDED(hr)) s += " | " + sink->take(trans);
+            t.push_back(s);
+            break;
+        }
+        case 13: {  // SetDatatypes
+            std::vector<opc::OPCHANDLE> h;
+            std::vector<std::size_t> idx;
+            pick_handles(*g, &h, &idx);
+            std::vector<VARTYPE> types(h.size());
+            for (VARTYPE& x : types) x = kTypes[r.next(6)];
+            HRESULT* e = nullptr;
+            const HRESULT hr = g->items->SetDatatypes(static_cast<DWORD>(h.size()), h.data(), types.data(), &e);
+            t.push_back(at + "SetDatatypes " + g->name + ": " + errs(hr, static_cast<DWORD>(h.size()), e));
+            CoTaskMemFree(e);
+            break;
+        }
+        default: {  // item enumerator and status
+            ComPtr<IUnknown> u;
+            const HRESULT hr = g->items->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, u.GetAddressOf());
+            std::string s = at + "CreateEnumerator " + g->name + ": " + hx(hr);
+            ComPtr<opc::IEnumOPCItemAttributes> e;
+            if (u) u.As(&e);
+            if (e) {
+                std::vector<std::string> lines;
+                list_attributes(e.Get(), 100, &lines, "");
+                for (const std::string& x : lines) s += " |" + x;
+            }
+            opc::OPCSERVERSTATUS* st = nullptr;
+            const HRESULT sh = server->GetStatus(&st);
+            s += " | GetStatus " + hx(sh);
+            if (st != nullptr) {
+                s += " state " + std::to_string(static_cast<int>(st->dwServerState)) + " groups " +
+                     std::to_string(st->dwGroupCount);
+                CoTaskMemFree(st->szVendorInfo);
+                CoTaskMemFree(st);
+            }
+            t.push_back(s);
+            break;
+        }
+        }
+    }
+    for (EqGroup& g : groups) {
+        if (g.point) g.point->Unadvise(g.cookie);
+        const opc::OPCHANDLE h = g.handle;
+        g = EqGroup();
+        server->RemoveGroup(h, FALSE);
+    }
+    return t;
+}
+
+// Runs the script directly and through the tunnel; the number of differing
+// lines, with the first ones printed.
+std::size_t equality_run(Bench& bench, std::uint32_t seed, int ops, std::size_t* lines) {
+    // A server object that cannot be created leaves its list empty, which
+    // counts as a difference below.
+    // Starting a copy of the test server can fail when the machine is slow
+    // (COM's start time limit, or the tunnel's call time-out while the server
+    // starts): as a client would, try again, up to three times, and log it.
+    // A script that still cannot start counts as a difference.
+    ComPtr<opc::IOPCServer> direct;
+    std::vector<std::string> a;
+    for (int attempt = 1; attempt <= 3 && !direct; ++attempt) {
+        const HRESULT dh = CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                            opc::IID_IOPCServer, reinterpret_cast<void**>(direct.GetAddressOf()));
+        if (FAILED(dh)) {
+            direct.Reset();
+            std::printf("    seed %u: direct server object not created (attempt %d): 0x%08lX\n", seed, attempt,
+                        static_cast<unsigned long>(dh));
+        }
+    }
+    if (direct) a = script_mixed(direct.Get(), seed, ops);
+    direct.Reset();
+    ComPtr<IClassFactory> factory;
+    ComPtr<opc::IOPCServer> tunnel;
+    std::vector<std::string> b;
+    if (SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)) && factory) {
+        for (int attempt = 1; attempt <= 3 && !tunnel; ++attempt) {
+            const HRESULT th =
+                factory->CreateInstance(nullptr, opc::IID_IOPCServer, reinterpret_cast<void**>(tunnel.GetAddressOf()));
+            if (FAILED(th)) {
+                tunnel.Reset();
+                std::printf("    seed %u: tunnel server object not created (attempt %d): 0x%08lX\n", seed, attempt,
+                            static_cast<unsigned long>(th));
+            }
+        }
+    }
+    if (tunnel) b = script_mixed(tunnel.Get(), seed, ops);
+    tunnel.Reset();
+    std::size_t diffs = 0;
+    for (std::size_t i = 0; i < a.size() || i < b.size(); ++i) {
+        const std::string x = i < a.size() ? a[i] : "(none)";
+        const std::string y = i < b.size() ? b[i] : "(none)";
+        if (x == y) continue;
+        if (++diffs <= 5) std::printf("    DIFF direct: %s\n         tunnel: %s\n", x.c_str(), y.c_str());
+    }
+    *lines = a.size();
+    if (a.empty() || b.empty()) ++diffs;
+    return diffs;
+}
+
+}  // namespace
+
+TEST_CASE("facade.tc315_equality_run_short") {
+    // TC-315, short version for every run: a scripted client with mixed
+    // operations (groups, items, active states, rates, synchronous and
+    // asynchronous reads and writes, refreshes, data types, enumerators,
+    // status) directly and through the tunnel; no difference except timing.
+    // The one-hour run is manual.tc315_equality_one_hour.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        std::size_t total = 0;
+        std::size_t diffs = 0;
+        const ULONGLONG t0 = GetTickCount64();
+        for (std::uint32_t seed = 1; seed <= 5; ++seed) {
+            std::size_t lines = 0;
+            diffs += equality_run(bench, seed, 1000, &lines);
+            total += lines;
+        }
+        std::printf("    TC-315 (short): 5 scripts of 1000 operations, %zu result lines, %zu differences, %llu ms\n",
+                    total, diffs, GetTickCount64() - t0);
+        CHECK(diffs == 0);
+        CHECK(total > 4000);
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("manual.tc315_equality_one_hour") {
+    // TC-315 as specified: one hour of scripts with new seeds, each compared
+    // directly and through the tunnel. Run by tests/facade/run-equality-hour.cmd.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        std::size_t total = 0;
+        std::size_t diffs = 0;
+        std::uint32_t seed = 1000;
+        // SPANCOM_TC315_MINUTES shortens the run for diagnosis; 60 by default.
+        unsigned minutes = 60;
+        char env[16] = {};
+        if (GetEnvironmentVariableA("SPANCOM_TC315_MINUTES", env, sizeof env) > 0) minutes = static_cast<unsigned>(std::atoi(env));
+        const ULONGLONG end = GetTickCount64() + minutes * 60ull * 1000ull;
+        while (GetTickCount64() < end) {
+            std::size_t lines = 0;
+            diffs += equality_run(bench, seed++, 1000, &lines);
+            total += lines;
+        }
+        std::printf("    TC-315 (%u minutes): %u scripts of 1000 operations, %zu result lines, %zu differences\n",
+                    minutes, seed - 1000, total, diffs);
+        CHECK(diffs == 0);
         bench.stop();
     }
     run_sim(L"-unregserver");
