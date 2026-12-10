@@ -4,6 +4,8 @@ add_library(spancom_connector STATIC
   connector.h
   com32_launch.cpp
   com32_launch.h
+  buffer.cpp
+  buffer.h
 )
 target_include_directories(spancom_connector PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(spancom_connector

@@ -1,5 +1,6 @@
 #include "connector/connector.h"
 
+#include "connector/buffer.h"
 #include "connector/com32_launch.h"
 
 #include <windows.h>
@@ -151,6 +152,18 @@ public:
         push_ordered(type, id, true, std::move(body));
     }
     void data_change(const codec::ItemValues& m) {
+        {
+            // Store-and-forward (WP-3.3, ADR-0031): while parked, the data
+            // changes of the subscription go into the buffer; while it is
+            // being emptied, every data change joins its end, so that the
+            // history goes first and nothing overtakes it.
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (closed_) return;
+            if (parked_ || draining_) {
+                if (buffer_ && (draining_ || m.transaction == 0)) buffer_->append(m);
+                return;  // while parked, a refresh's answer belongs to a call already failed
+            }
+        }
         if (m.transaction != 0) {  // the answer to a refresh: kept whole, in order
             push_ordered(msg::kDataChange, 0, false, codec::encode(m));
             return;
@@ -180,13 +193,28 @@ public:
         flush();
     }
 
-    // Sends what is waiting, until the channel layer is full again.
+    // Sends what is waiting, until the channel layer is full again. While
+    // the buffer is being emptied, its entries are taken one at a time.
     void flush() {
         for (;;) {
             Entry e;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (sending_ || closed_ || queue_.empty()) return;
+                if (sending_ || closed_ || parked_) return;
+                if (draining_ && queue_.empty()) {
+                    codec::ItemValues m;
+                    if (buffer_ && buffer_->pop(&m)) {
+                        Entry b;
+                        b.type = msg::kDataChange;
+                        b.body = codec::encode(m);
+                        ordered_bytes_ += b.body.size();
+                        delivered_ += m.items.size();
+                        queue_.push_back(std::move(b));
+                    } else {
+                        end_buffer();
+                    }
+                }
+                if (queue_.empty()) return;
                 sending_ = true;
                 e = std::move(queue_.front());
                 queue_.pop_front();
@@ -229,6 +257,43 @@ public:
         return queue_.empty() && !sending_;
     }
 
+    // ---- store-and-forward (WP-3.3, ADR-0031)
+    // The link is down: what waits to be sent is dropped (it belongs to the
+    // broken link), and the subscription's data changes go into the buffer.
+    void park(std::unique_ptr<Buffer> buffer) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        parked_ = true;
+        draining_ = false;
+        buffer_ = std::move(buffer);
+        queue_.clear();
+        ordered_bytes_ = 0;
+        delivered_ = 0;
+    }
+    // Taken up again: the buffer is emptied first, then data flow as before.
+    void resume() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            parked_ = false;
+            draining_ = buffer_ != nullptr;
+        }
+        flush();
+    }
+    struct BufferStats {
+        std::uint64_t buffered = 0;   // entries waiting
+        std::uint64_t dropped = 0;    // item changes dropped, this outage
+        std::uint64_t delivered = 0;  // item changes sent from the buffer, this outage
+        bool active = false;          // parked or emptying
+    };
+    BufferStats buffer_stats() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        BufferStats b;
+        b.buffered = buffer_ ? buffer_->entries() : 0;
+        b.dropped = buffer_ ? buffer_->dropped() : last_dropped_;
+        b.delivered = delivered_;
+        b.active = parked_ || draining_;
+        return b;
+    }
+
 private:
     struct Entry {
         std::uint16_t type = 0;
@@ -242,7 +307,7 @@ private:
     void push_ordered(std::uint16_t type, std::uint32_t id, bool is_response, std::string body) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (closed_) return;
+            if (closed_ || parked_) return;  // parked: the link is down
             if (ordered_bytes_ + body.size() > kOrderedLimit) {
                 ++*dropped_;
                 return;
@@ -256,6 +321,13 @@ private:
             queue_.push_back(std::move(e));
         }
         flush();
+    }
+
+    // The buffer is empty: data flow as before. Under mutex_.
+    void end_buffer() {
+        draining_ = false;
+        if (buffer_) last_dropped_ = buffer_->dropped();
+        buffer_.reset();  // its file is deleted
     }
 
     // Newer values replace older ones of the same item; new items are added.
@@ -300,6 +372,12 @@ private:
     bool sending_ = false;
     bool blocked_ = false;  // the channel layer refused the last message
     bool closed_ = false;
+    // Store-and-forward (WP-3.3).
+    std::unique_ptr<Buffer> buffer_;
+    bool parked_ = false;     // the link is down; data go into the buffer
+    bool draining_ = false;   // taken up again; the buffer goes first
+    std::uint64_t delivered_ = 0;
+    std::uint64_t last_dropped_ = 0;
 };
 
 // The session as its callback sink sees it (review N-07): jobs for the
@@ -643,6 +721,10 @@ private:
         // False when the real server refused the item when it was made again
         // after a restart: its handle is never sent (review M-11).
         bool known = true;
+        // As the real server answered AddItems: given again when a session
+        // taken up after a link break is rebuilt (WP-3.3).
+        std::uint16_t canonical = 0;
+        std::uint32_t rights = 0;
         codec::ItemDef def;      // as added; active and type kept current
     };
     struct Group {
@@ -715,6 +797,45 @@ public:
         }
     }
     bool unavailable() const { return suspect_ || down_; }
+
+    // ---- store-and-forward (REL-006, WP-3.3, ADR-0031)
+    // Whether the session can be kept through a link break: its exposure has
+    // a buffer, and at least one active group has active items (the buffer
+    // creates no subscription by itself, Part 2, 5.8).
+    bool can_park() {
+        if (!opened_ || buffer_bytes_.load() == 0) return false;
+        std::lock_guard<std::mutex> lock(snap_mutex_);
+        for (const auto& kv : snapshot_) {
+            if (!kv.second.empty()) return true;
+        }
+        return false;
+    }
+    void park(const std::wstring& dir) {
+        Buffer::Limits l;
+        std::wstring folder = dir;
+        if (folder.empty()) {
+            wchar_t tmp[MAX_PATH] = {};
+            if (GetTempPathW(MAX_PATH, tmp) > 0) folder = tmp;
+        }
+        if (!folder.empty() && folder.back() != L'\\' && folder.back() != L'/') folder += L'\\';
+        l.file = folder + L"spancom-buffer-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                 std::to_wstring(channel_) + L"-" + std::to_wstring(now_ms()) + L".dat";
+        l.total_bytes = buffer_bytes_.load();
+        outbox_->park(std::unique_ptr<Buffer>(new Buffer(l)));
+        parked_since_ = now_ms();
+        drop_since_ = 0;
+        parked_ = true;
+    }
+    bool parked() const { return parked_; }
+    Outbox::BufferStats buffer_stats() { return outbox_->buffer_stats(); }
+    // A parked session whose buffer has been dropping for 10 minutes: its
+    // client is probably gone (ADR-0031).
+    bool park_expired(std::uint64_t now) {
+        if (!parked_) return false;
+        if (outbox_->buffer_stats().dropped == 0) return false;
+        if (drop_since_ == 0) drop_since_ = now;
+        return now - drop_since_ > 10u * 60u * 1000u;
+    }
     // A write queued at queued_ms, when the suspect count was epoch, may no
     // longer be carried out (review C-01).
     bool write_expired(std::uint64_t queued_ms, std::uint32_t epoch) const {
@@ -1096,6 +1217,12 @@ private:
     std::shared_ptr<ValueCache> cache_ = std::make_shared<ValueCache>();
     // Supervision (REL-005): set on the COM thread, read by the supervisor.
     std::atomic<bool> opened_{false};
+    // Store-and-forward (WP-3.3).
+    std::atomic<std::uint64_t> buffer_bytes_{0};
+    std::atomic<bool> parked_{false};
+    std::uint64_t parked_since_ = 0;  // supervisor thread
+    std::uint64_t drop_since_ = 0;    // supervisor thread
+    std::wstring exposure_name_;      // COM thread
     std::atomic<std::uint64_t> job_started_{0};  // 0: idle
     std::atomic<bool> suspect_{false};
     std::atomic<std::uint32_t> suspect_epoch_{0};  // +1 each time a call becomes suspect
@@ -1126,6 +1253,7 @@ private:
     ComPtr<IConnectionPoint> shutdown_point_;
     DWORD shutdown_cookie_ = 0;
     bool read_only_ = true;
+    bool resumed_ = false;  // taken up again after a link break (WP-3.3); COM thread
     std::shared_ptr<const security::ItemRules> rules_;  // null: no item rules (WP-3.1)
     std::shared_ptr<DeniedWrites> denied_ = std::make_shared<DeniedWrites>();
     std::shared_ptr<WriteAudit> audit_ = std::make_shared<WriteAudit>();
@@ -1430,8 +1558,33 @@ void Connector::Session::handle_message(std::uint16_t type, const std::string& b
 void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
     codec::OpenAck ack;
     Exposure exposure;
+    bool resuming = false;
     if (FAILED(com_init_)) {
         ack.result = static_cast<std::uint32_t>(com_init_);
+    } else if (server_ && parked_ && m.exposure == exposure_name_) {
+        // Kept through the link break and taken up again by the facade's
+        // rebuild (WP-3.3, ADR-0031): the buffered changes go first.
+        resuming = true;
+        resumed_ = true;
+        parked_ = false;
+        ack.result = static_cast<std::uint32_t>(S_OK);
+        CoArray<opc::OPCSERVERSTATUS> st;
+        if (SUCCEEDED(server_->GetStatus(st.out())) && st.p != nullptr) {
+            ack.status = status_of(*st.p);
+            CoTaskMemFree(st.p->szVendorInfo);
+        }
+        if (browse_) ack.interfaces |= codec::kInterfaceBrowse;
+        const Outbox::BufferStats b = outbox_->buffer_stats();
+        if (settings_.audit) {
+            // One record per outage: what was kept and what was dropped
+            // (Part 2, 5.8; TC-410).
+            if (!settings_.audit->append({security::AuditLog::line(
+                    "buffer", {{"peer", to_utf8(settings_.peer)}, {"server", to_utf8(prog_id_)},
+                               {"buffered", std::to_string(b.buffered)}, {"dropped", std::to_string(b.dropped)}})}) &&
+                settings_.audit_failures) {
+                ++*settings_.audit_failures;
+            }
+        }
     } else if (server_) {
         ack.result = static_cast<std::uint32_t>(E_UNEXPECTED);  // already open
     } else if (!lookup_ || !lookup_(m.exposure, &exposure)) {
@@ -1443,6 +1596,8 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
         if (server_) {
             read_only_ = exposure.read_only;
             rules_ = exposure.rules;
+            buffer_bytes_ = exposure.buffer_bytes;
+            exposure_name_ = m.exposure;
             audit_->server = to_utf8(exposure.prog_id);
             prog_id_ = exposure.prog_id;
             client_name_ = m.client_name;
@@ -1461,6 +1616,7 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
         }
     }
     respond(msg::kOpenAck, id, codec::encode(ack));
+    if (resuming) outbox_->resume();  // after the answer: the buffer, then live data
     if (FAILED(static_cast<HRESULT>(ack.result)) && !server_ && on_open_failed_) {
         // A session whose OPEN failed ends at once (found by the WP-2.2
         // loop-back test: it used to stay, with its thread, until the link
@@ -1491,6 +1647,18 @@ void Connector::Session::do_add_group(std::uint32_t id, const codec::AddGroup& m
         r.result = static_cast<std::uint32_t>(E_UNEXPECTED);
         respond(msg::kAddGroupResult, id, codec::encode(r));
         return;
+    }
+    // A session taken up again after a link break keeps its groups: the
+    // facade's rebuild of one it already has (the same client group handle,
+    // unique per session) gets the existing group (WP-3.3, ADR-0031).
+    for (const auto& kv : groups_) {
+        if (resumed_ && kv.second.def.client_group == m.client_group && kv.second.items) {
+            r.result = static_cast<std::uint32_t>(S_OK);
+            r.server_group = kv.first;
+            r.revised_rate = kv.second.def.update_rate;
+            respond(msg::kAddGroupResult, id, codec::encode(r));
+            return;
+        }
     }
     LONG bias = m.time_bias;
     FLOAT deadband = m.deadband;
@@ -1588,13 +1756,35 @@ void Connector::Session::do_add_items(std::uint32_t id, const codec::AddItems& m
     // here, per item, and never reaches the real server; never added, it can
     // be neither read nor subscribed.
     std::vector<std::size_t> allowed;
-    for (std::size_t i = 0; i < m.items.size(); ++i) {
-        if (!rules_ || rules_->allows(security::RuleOp::read, m.items[i].item_id)) allowed.push_back(i);
-    }
     r.items.resize(m.items.size());
     for (codec::ItemResult& it : r.items) it.error = codec::TUNNEL_E_RULE_DENIED;
+    std::size_t reclaimed = 0;
+    for (std::size_t i = 0; i < m.items.size(); ++i) {
+        if (rules_ && !rules_->allows(security::RuleOp::read, m.items[i].item_id)) continue;
+        if (!validate && resumed_) {
+            // An item the session already has (the same client handle in a
+            // group kept through a link break): its existing handle and
+            // results (WP-3.3, ADR-0031).
+            bool found = false;
+            for (const auto& kv : g->rec) {
+                if (kv.second.def.client == m.items[i].client && kv.second.known) {
+                    r.items[i].error = 0;
+                    r.items[i].server = kv.first;
+                    r.items[i].canonical_type = kv.second.canonical;
+                    r.items[i].access_rights = kv.second.rights;
+                    found = true;
+                    break;
+                }
+            }
+            if (found) {
+                ++reclaimed;
+                continue;
+            }
+        }
+        allowed.push_back(i);
+    }
     if (allowed.empty()) {
-        r.result = static_cast<std::uint32_t>(S_FALSE);
+        r.result = static_cast<std::uint32_t>(reclaimed == m.items.size() ? S_OK : S_FALSE);
         respond(response, id, codec::encode(r));
         return;
     }
@@ -1625,7 +1815,7 @@ void Connector::Session::do_add_items(std::uint32_t id, const codec::AddItems& m
         validate ? g->items->ValidateItems(n, defs.data(), blob_update ? TRUE : FALSE,
                                            results.out(), errors.out())
                  : g->items->AddItems(n, defs.data(), results.out(), errors.out());
-    if (SUCCEEDED(hr) && allowed.size() != m.items.size()) hr = S_FALSE;
+    if (SUCCEEDED(hr) && allowed.size() + reclaimed != m.items.size()) hr = S_FALSE;
     r.result = static_cast<std::uint32_t>(hr);
     if (FAILED(hr) || results.p == nullptr || errors.p == nullptr) {
         r.items.clear();
@@ -1638,6 +1828,8 @@ void Connector::Session::do_add_items(std::uint32_t id, const codec::AddItems& m
                 Item rec;
                 rec.real = results.p[j].hServer;
                 rec.def = m.items[i];
+                rec.canonical = results.p[j].vtCanonicalDataType;
+                rec.rights = results.p[j].dwAccessRights;
                 const std::uint32_t mine = g->next_item++;
                 g->rec[mine] = rec;
                 it.server = mine;
@@ -2236,12 +2428,28 @@ void Connector::supervise() {
             }
         }
         std::vector<std::shared_ptr<Session>> all;
+        std::vector<std::shared_ptr<Session>> expired;
+        const std::uint64_t now = now_ms();
+        const std::uint64_t up_since = link_up_since_.load();
         {
             std::lock_guard<std::mutex> lock(mutex_);
             for (const auto& kv : sessions_) all.push_back(kv.second);
+            // Parked sessions are supervised too (their real server); one not
+            // taken up soon after the link came back, or one whose buffer has
+            // been dropping for 10 minutes, ends (ADR-0031).
+            for (auto it = parked_.begin(); it != parked_.end();) {
+                const bool late = up_since != 0 && now - up_since > settings_.call_timeout_ms + 30000u;
+                if (late || it->second->park_expired(now)) {
+                    expired.push_back(it->second);
+                    it = parked_.erase(it);
+                } else {
+                    all.push_back(it->second);
+                    ++it;
+                }
+            }
         }
-        const std::uint64_t now = now_ms();
         for (const auto& s : all) s->supervise(now);
+        for (const auto& s : expired) stop_in_background(s);
     }
 }
 
@@ -2250,6 +2458,15 @@ std::shared_ptr<Connector::Session> Connector::session_for(std::uint32_t channel
     auto it = sessions_.find(channel);
     if (it != sessions_.end()) return it->second;
     if (!create) return nullptr;
+    // An OPEN on the channel of a session kept through the link break: the
+    // facade's rebuild takes it up again (WP-3.3, ADR-0031).
+    auto parked = parked_.find(channel);
+    if (parked != parked_.end()) {
+        std::shared_ptr<Session> s = parked->second;
+        parked_.erase(parked);
+        sessions_[channel] = s;
+        return s;
+    }
     std::weak_ptr<Connector> weak = shared_from_this();
     // Runs on the session's own thread: the session is ended from another
     // thread, which holds it until its thread has finished.
@@ -2342,7 +2559,11 @@ void Connector::on_message(std::uint32_t channel, std::uint16_t type, const std:
 }
 
 void Connector::on_link(bool up) {
-    if (up) return;
+    if (up) {
+        link_up_since_ = now_ms();
+        return;
+    }
+    link_up_since_ = 0;
     std::map<std::uint32_t, std::shared_ptr<Session>> old;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2350,7 +2571,14 @@ void Connector::on_link(bool up) {
     }
     for (auto& kv : old) {
         std::shared_ptr<Session> s = kv.second;
-        stop_in_background(s);
+        if (s->can_park()) {
+            // Store-and-forward (REL-006): kept, its data into the buffer.
+            s->park(settings_.buffer_dir);
+            std::lock_guard<std::mutex> lock(mutex_);
+            parked_[kv.first] = s;
+        } else {
+            stop_in_background(s);
+        }
     }
 }
 
@@ -2372,6 +2600,28 @@ link::Mux::Handlers Connector::mux_handlers() {
 
 std::uint64_t Connector::dropped_messages() const { return dropped_->load(); }
 
+std::size_t Connector::parked_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return parked_.size();
+}
+
+Connector::BufferTotals Connector::buffer_totals() const {
+    std::vector<std::shared_ptr<Session>> all;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& kv : sessions_) all.push_back(kv.second);
+        for (const auto& kv : parked_) all.push_back(kv.second);
+    }
+    BufferTotals t;
+    for (const auto& s : all) {
+        const Outbox::BufferStats b = s->buffer_stats();
+        t.buffered += b.buffered;
+        t.dropped += b.dropped;
+        t.delivered += b.delivered;
+    }
+    return t;
+}
+
 std::size_t Connector::session_count() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return sessions_.size();
@@ -2382,6 +2632,8 @@ void Connector::close_all() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         old.swap(sessions_);
+        for (auto& kv : parked_) old[kv.first] = kv.second;
+        parked_.clear();
     }
     for (auto& kv : old) kv.second->stop();
     // Sessions already stopping in the background (after a link loss or a

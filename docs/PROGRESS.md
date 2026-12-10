@@ -2,13 +2,13 @@
 
 ## Current position
 
-**10 December 2026: Phase 2 finished (except WP-2.6, DA 3.0, parked by the owner until he has the specification); gate G-3 passed. Phase 3 under the owner exception ADR-0027.**
+**11 December 2026: Phases 2 and 3 finished (WP-2.6, DA 3.0, parked by the owner until he has the specification); gate G-3 passed. Phase 4 waits for the owner's word (see "Owner actions open").**
 
-- **Now:** WP-3.3, store-and-forward buffer: ring and file, limits, overflow rule, ordered delivery after reconnection (REL-006). Branch `wp/3.3-buffer`; the brief is the first sub-task.
-- **Then:** Phase 4 (tools and diagnostics), WP-4.1 first (Part 3, 5.4).
+- **Now:** stopped, waiting for the owner. Phase 3 is finished. Phase 4 (tools and diagnostics, WP-4.1 first) is outside the owner exception ADR-0027, which covers Phase 3 only.
+- **Next action:** after the owner's reply "continue phase 4", start WP-4.1 (command line, CFG-003, CFG-009) on branch `wp/4.1-command-line`.
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; the allow-list fix.
-- **Last full run (`build.cmd full`, WP-3.2 merge):** `100% tests passed, 0 tests failed out of 293` in the legacy, modern and AddressSanitizer builds, 7/7 in modern-com32; all three static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; the allow-list fix.
+- **Last full run (WP-3.3 merge):** `100% tests passed, 0 tests failed out of 299` in the legacy, modern (on a re-run without rebuilding, see the TC-407 note) and AddressSanitizer builds, 7/7 in modern-com32; all three static-analysis builds clean.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -76,6 +76,9 @@
   - `docs/adr/ADR-0023-public-groups-absent.md`: confirm that public groups are simply absent (the interfaces are not offered; recommended), or ask for interfaces that answer "not implemented" to every call.
   - `docs/adr/ADR-0024-item-attributes-message.md`: for information. One protocol message added for the item enumerator, so that engineering units come from the real server.
   - `docs/adr/ADR-0016-shared-io-and-timer-threads.md`: for information only. The links share threads instead of one thread per link; nothing visible changes.
+- **Phase 4 before the lab runs? (decision; 1 minute).** Phase 3 is finished (WP-3.1 access rules, WP-3.2 audit log, WP-3.3 store-and-forward buffer). Your exception ADR-0027 covered Phase 3. Phase 4 (command line, configuration tool, pairing wizard, diagnostics) comes next in the plan. Gates G-1 and G-2 are still open (the lab runs and the 24-hour fuzz run). Reply "continue phase 4", or "wait for the lab runs".
+- **Store-and-forward: changes in the detection window (for information; a later decision).** When the cable is cut, the plant side notices only after the keep-alive detection time (about 1.6 s in the test). Data changes it sent in that time are lost; the buffer keeps everything after it. The test showed exactly one gap of 100 values. Closing this needs the client side to acknowledge received data: a protocol addition, which a later work package can take up (ADR-0031). Say if it is needed for R1.
+- **Store-and-forward, 5-minute run (TC-409, any time; about 6 minutes).** In a command prompt in `D:\Dev\OPC_Tunneler`, after `build.cmd`, run `tests\facade\run-buffer-5min.cmd`, and paste the line starting "TC-409".
 - **Audit with two Windows accounts, TC-211 (weekend; about 10 minutes; administrator).** The automated test proves the records carry the account each write brings, and that the facade reads the real caller's account. A run with two real Windows users needs a second local user. When convenient: create a local user, run your OPC test client once as yourself and once as that user (Run as different user), write a value each time through the tunnel, and look at `data\audit.log` on the server-side node: each write must show the right account. A later session will prepare a script for this.
 - **TC-407 right after a fresh build (for information; one decision).** TC-407 (the hung-server test) has the shortest time limits in the suite: 2 s to open a session. In 5 of about 12 full runs it failed straight after the programs were rebuilt, and it passed every time it was run alone or re-run without rebuilding. The scanner on the laptop (Kaspersky) checks each freshly built program when it first starts: a fresh copy of the test server took 385 ms to start, a second start 80 ms. The test is not changed. If you agree, add an exclusion for `D:\Dev\OPC_Tunneler\build` in the scanner. That is your security setting, so it is your decision. Otherwise the sessions re-run the tests and report both runs.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
@@ -101,6 +104,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 3.3 | Done (5-minute run open) | 11 Dec 2026 | Store-and-forward (REL-006): a buffered exposure keeps its plant-side session through a link break (parked), its data changes in a memory-and-file buffer (drop oldest, counted and audited), delivered in order with original timestamps when the facade rebuilds the session, then live data. TC-409 (30 s cut, one gap: the detection window, ADR-0031) and TC-410 pass. Full run 299/299 in all three builds |
 | 3.2 | Done (two-account lab run open) | 11 Dec 2026 | Audit log on the server-side node (SEC-008): one record per written item with peer, calling Windows account, server, item, value and result; a write is refused when the log cannot be written (TC-212); link and pairing events. The account travels in WRITE and ASYNC_WRITE (ADR-0030). TC-211, TC-212 pass. Full run 293/293 in all three builds |
 | 3.1 | Done | 11 Dec 2026 | Exposure list, read-only exposures and item rules on the server-side node (SEC-005 to SEC-007): TC-208 to TC-210 pass; browse filtering; order of checks. ADR-0028 (pattern syntax) and ADR-0029 (refusals of asynchronous writes in the completion), provisional. Full run 287/287 in all three builds |
 | 2.10 | Done | 10 Dec 2026 | 32-bit helper `spancom-com32.exe` for 32-bit in-process servers in the modern build (TUN-007); third preset modern-com32 (ADR-0026). Found and fixed: the connector's stop did not wait for sessions stopping after a link loss; the initial callback after a late Advise was lost through the tunnel (DA 4.5.6.3), which explains the intermittent TC-407 failures. Full run 278/278 in all three builds |

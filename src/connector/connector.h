@@ -74,6 +74,8 @@ struct Exposure {
     std::wstring prog_id;
     bool read_only = true;
     std::shared_ptr<const security::ItemRules> rules;
+    // Store-and-forward (REL-006, WP-3.3): the buffer limit in bytes; 0: off.
+    std::uint64_t buffer_bytes = 0;
 };
 typedef std::function<bool(const std::wstring& name, Exposure* out)> ExposureLookup;
 
@@ -97,6 +99,8 @@ struct ConnectorSettings {
     // written, and every write gets one record per item.
     std::shared_ptr<security::AuditLog> audit;
     std::wstring peer;  // how the records name the peer (the link)
+    // Where buffer files go (WP-3.3); empty: the user's temporary folder.
+    std::wstring buffer_dir;
     // Set by the connector: records that could not be written after the
     // write was carried out.
     std::shared_ptr<std::atomic<std::uint64_t>> audit_failures;
@@ -122,6 +126,15 @@ public:
     link::Mux::Handlers mux_handlers();
 
     std::size_t session_count() const;
+    // Store-and-forward (REL-006, WP-3.3): sessions kept through a link break,
+    // and the buffers' totals (for the status items).
+    std::size_t parked_count() const;
+    struct BufferTotals {
+        std::uint64_t buffered = 0;   // entries waiting
+        std::uint64_t dropped = 0;    // item changes dropped (current outages)
+        std::uint64_t delivered = 0;  // item changes delivered from buffers
+    };
+    BufferTotals buffer_totals() const;
     // Messages the connector had to give up (larger than the peer accepts,
     // or the session's outbox over its limit); counted, never silent
     // (review C-02). The log entry follows with the log work package.
@@ -147,6 +160,8 @@ private:
     std::shared_ptr<std::atomic<std::uint64_t>> dropped_ = std::make_shared<std::atomic<std::uint64_t>>(0);
     mutable std::mutex mutex_;
     std::map<std::uint32_t, std::shared_ptr<Session>> sessions_;
+    std::map<std::uint32_t, std::shared_ptr<Session>> parked_;  // by channel (WP-3.3)
+    std::atomic<std::uint64_t> link_up_since_{0};               // 0: the link is down
     // Sessions stopping on threads of their own (shared: such a thread may
     // outlive the connector when close_all's wait runs out).
     struct StopCount {

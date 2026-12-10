@@ -143,6 +143,7 @@ Error Host::start() {
     Error e = make_folder(root_, std::wstring());
     if (e.ok()) e = make_folder(identity_folder(), std::wstring());
     if (e.ok()) e = make_folder(root_ + L"\\data", std::wstring());
+    if (e.ok()) e = make_folder(root_ + L"\\data\\buffer", std::wstring());  // WP-3.3
     if (e.ok()) e = make_folder(dumps_folder(), dump_sddl);
     if (!e.ok()) {
         return e;
@@ -281,6 +282,7 @@ Error Host::start() {
             cs.write_wait_ms = cl.call_timeout_ms / 3;  // review C-01, ADR-0025
             cs.audit = p->audit;                        // SEC-008, WP-3.2
             cs.peer = from_utf8(cl.name);
+            cs.buffer_dir = root_ + L"\\data\\buffer";  // WP-3.3
             // The item rules of each exposure, made once (SEC-007, WP-3.1).
             std::vector<std::shared_ptr<const security::ItemRules>> rules;
             for (const config::Exposure& x : exposures) {
@@ -299,6 +301,10 @@ Error Host::start() {
                             out->prog_id = name;
                             out->read_only = e.read_only;
                             out->rules = rules[i];
+                            // Store-and-forward (REL-006, WP-3.3): off by default.
+                            out->buffer_bytes = e.buffer.enabled
+                                                    ? static_cast<std::uint64_t>(e.buffer.max_mb) * 1024u * 1024u
+                                                    : 0;
                             return true;
                         }
                     }
