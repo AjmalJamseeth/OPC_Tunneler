@@ -3,6 +3,7 @@
 // tests/citations/da-2.05a.md, "Behaviour".
 #include <windows.h>
 #include <tlhelp32.h>
+#include <objbase.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -18,6 +19,7 @@
 #include "codec/tunnel_errors.h"
 #include "connector/connector.h"
 #include "opc/opc_error.h"
+#include "opcsim_ids.h"
 #include "testrunner.h"
 
 namespace codec = spancom::codec;
@@ -141,6 +143,11 @@ struct Client {
 bool lookup(const std::wstring& name, conn::Exposure* out) {
     if (name == L"Sim") {
         out->prog_id = L"SpanCOM.TestSim.1";
+        out->read_only = false;
+        return true;
+    }
+    if (name == L"Sim32") {  // the 32-bit in-process test server (WP-2.10)
+        out->prog_id = L"SpanCOM.TestSim32.1";
         out->read_only = false;
         return true;
     }
@@ -679,4 +686,124 @@ TEST_CASE("connector.group_refused_after_restart_no_crash") {
     CHECK(c.call(msg::kSetDatatype, sd, &ie) && FAILED(static_cast<HRESULT>(ie.result)));
     connector->close_all();
     kill_sim_processes();
+}
+
+namespace {
+
+// Registers (or removes) the 32-bit in-process test server for the current
+// user with the 32-bit regsvr32.
+bool regsvr32(bool reg) {
+    wchar_t dir[MAX_PATH] = {};
+    if (GetSystemWow64DirectoryW(dir, MAX_PATH) == 0) {
+        // A 32-bit Windows (not a test target), or a 32-bit view already.
+        GetSystemDirectoryW(dir, MAX_PATH);
+    }
+    std::wstring cmd = L"\"" + std::wstring(dir) + L"\\regsvr32.exe\" /s " + (reg ? L"" : L"/u ") + L"\"" +
+                       std::wstring(SPANCOM_OPCSIM32_PATH) + L"\"";
+    STARTUPINFOW si = {};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, 20000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    return code == 0;
+}
+
+}  // namespace
+
+TEST_CASE("connector.inproc32_server_reached") {
+    // WP-2.10 acceptance (TUN-007): a 32-bit in-process server is reached.
+    // The 64-bit build cannot load it and goes through the helper
+    // spancom-com32.exe; the 32-bit legacy build loads it directly.
+    CHECK(regsvr32(true));
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+        IUnknown* direct = nullptr;
+        const HRESULT dh = CoCreateInstance(spancom::opcsim::CLSID_TestSim32, nullptr, CLSCTX_INPROC_SERVER,
+                                            IID_IUnknown, reinterpret_cast<void**>(&direct));
+        if (direct != nullptr) direct->Release();
+        std::printf("    loading the DLL into this %d-bit process: 0x%08lX\n", static_cast<int>(sizeof(void*) * 8),
+                    static_cast<unsigned long>(dh));
+#ifdef _WIN64
+        CHECK(FAILED(dh));  // hence the helper
+#else
+        CHECK(SUCCEEDED(dh));
+#endif
+    }
+    {
+        auto rec = std::make_shared<Recorder>();
+        conn::ConnectorSettings settings;
+        settings.com32_helper = SPANCOM_COM32_HELPER_PATH;
+        auto connector = conn::Connector::create(rec, lookup, settings);
+        Client c{connector, rec, 3};
+        std::uint32_t group = 0;
+        std::vector<std::uint32_t> h;
+        CHECK(open_with_items(c, L"Sim32", {L"Static.Int4", L"Writable.Int4"}, &group, &h, 100));
+        if (h.size() == 2) {
+            std::int32_t v = 0;
+            CHECK(read_writable(c, group, h[0], &v) && v == 1234);
+            codec::ItemErrors we;
+            CHECK(write_one(c, group, h[1], int_value(77), &we) && we.result == 0);
+            CHECK(read_writable(c, group, h[1], &v) && v == 77);
+            codec::ItemValues dc;
+            CHECK(rec->message<codec::ItemValues>(3, msg::kDataChange, &dc, [](const codec::ItemValues& m) {
+                for (const codec::ItemValue& x : m.items) {
+                    if (x.client == 11 && as_int(x.value) == 77) return true;
+                }
+                return false;
+            }));
+            std::printf("    read 1234, wrote and read back 77, data change received\n");
+        }
+        connector->close_all();
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    CHECK(regsvr32(false));
+}
+
+TEST_CASE("connector.close_all_waits_for_sessions_stopping_after_link_loss") {
+    // Found in WP-2.10: after a link loss the sessions stop on threads of
+    // their own. close_all (the service's stop) must wait until they have
+    // released the real server's objects; otherwise the real server keeps
+    // them until COM's clean-up, minutes later. Here session A is inside a
+    // hung read when the link breaks; the hang is released after 1 s from a
+    // second connector; close_all must not return before that.
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    auto connector = conn::Connector::create(rec, lookup);
+    auto rec2 = std::make_shared<Recorder>();
+    auto other = conn::Connector::create(rec2, lookup);
+    Client a{connector, rec, 7};
+    Client b{other, rec2, 9};
+    b.next_id = 1000;
+    std::uint32_t ga = 0;
+    std::uint32_t gb = 0;
+    std::vector<std::uint32_t> ha;
+    std::vector<std::uint32_t> hb;
+    CHECK(open_with_items(a, L"Sim", {L"Hang.Read"}, &ga, &ha));
+    CHECK(open_with_items(b, L"Sim", {L"Control.ReleaseHang"}, &gb, &hb));
+    if (ha.size() != 1 || hb.size() != 1) return;
+    codec::Read r;
+    r.server_group = ga;
+    r.source = 2;
+    r.handles = {ha[0]};
+    connector->on_request(7, msg::kRead, a.next_id++, codec::encode(r));
+    Sleep(300);
+    connector->on_link(false);
+    std::thread releaser([&] {
+        Sleep(1000);
+        codec::ItemErrors we;
+        write_one(b, gb, hb[0], true_value(), &we);
+    });
+    const ULONGLONG t0 = GetTickCount64();
+    connector->close_all();
+    const ULONGLONG took = GetTickCount64() - t0;
+    releaser.join();
+    std::printf("    close_all after the link loss returned after %llu ms (the hang was released after 1000 ms)\n", took);
+    CHECK(took >= 800);
+    other->close_all();
 }

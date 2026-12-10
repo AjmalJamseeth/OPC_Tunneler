@@ -3216,3 +3216,41 @@ TEST_CASE("facade.set_name_then_reuse_equal_to_direct") {
     }
     run_sim(L"-unregserver");
 }
+
+TEST_CASE("facade.initial_callback_after_late_advise") {
+    // DA 2.05a 4.5.6.3 (page 106): Advise gives an initial OnDataChange
+    // (transaction 0) with the group's values. Through the tunnel the first
+    // values can reach the facade before the client connects its callback
+    // (the remote group has one from the start); they must still reach the
+    // client once it connects. Found by TC-407 in WP-2.10.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        Session a;
+        CHECK(open_session(factory.Get(), {L"Static.Int4"}, 63, 100, &a));
+        Sleep(1000);  // the first data change has reached the facade, with no callback connected
+        ComPtr<IConnectionPointContainer> cpc;
+        a.items.As(&cpc);
+        ComPtr<IConnectionPoint> cp;
+        CHECK(cpc && SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<QualitySink> sink(new QualitySink);
+        DWORD cookie = 0;
+        CHECK(cp && SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+        const bool got = wait_until([&] { return contains(sink->qualities(700), opc::OPC_QUALITY_GOOD); }, 3000);
+        Sleep(500);
+        const std::size_t n = sink->qualities(700).size();
+        std::printf("    initial callback after a late Advise: %s; callbacks for the item: %zu\n", got ? "yes" : "NO", n);
+        CHECK(got);
+        CHECK(n == 1);  // once, as from a direct server
+        if (cp) cp->Unadvise(cookie);
+        cp.Reset();
+        cpc.Reset();
+        a = Session();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}

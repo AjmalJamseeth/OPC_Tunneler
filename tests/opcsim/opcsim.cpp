@@ -1,5 +1,10 @@
 // SpanCOM test simulation server (WP-2.1). Test equipment, never shipped.
 //
+// Built twice: as an out-of-process server (spancom_opcsim.exe, below), and,
+// with SPANCOM_OPCSIM_INPROC, as a 32-bit in-process server DLL
+// (spancom_opcsim32.dll, WP-2.10) with its own class identifier and ProgID
+// (opcsim_ids.h), registered for the current user by DllRegisterServer.
+//
 // An out-of-process COM server implementing the OPC DA 2.05a custom
 // interface for a small address space. Registered for the current user only
 // (HKEY_CURRENT_USER\Software\Classes), so no administrator rights are
@@ -62,11 +67,21 @@ HANDLE g_release = nullptr;  // releases one read of Hang.Read
 std::atomic<long> g_refuse_add_group{0};  // Control.RefuseAddGroup countdown
 std::atomic<long> g_shared{0};             // Shared.Int4
 
-// Every object holds the server process: the process ends with the last one.
+// Every object holds the server: an out-of-process server ends with its last
+// object; a DLL may be unloaded when the count is 0 (DllCanUnloadNow).
+#ifdef SPANCOM_OPCSIM_INPROC
+std::atomic<long> g_locks{0};
+ULONG sim_addref() { return static_cast<ULONG>(++g_locks); }
+ULONG sim_release() { return static_cast<ULONG>(--g_locks); }
+#else
+ULONG sim_addref() { return CoAddRefServerProcess(); }
+ULONG sim_release() { return CoReleaseServerProcess(); }
+#endif
+
 struct ProcessRef {
-    ProcessRef() { CoAddRefServerProcess(); }
+    ProcessRef() { sim_addref(); }
     ~ProcessRef() {
-        if (CoReleaseServerProcess() == 0) {
+        if (sim_release() == 0) {
             SetEvent(g_done);
         }
     }
@@ -1183,14 +1198,14 @@ public:
         space_->set_shutdown_hook([point] {
             ComPtr<IOPCShutdown> sink = point->sink();
             if (!sink) return;
-            CoAddRefServerProcess();
+            sim_addref();
             std::thread([sink]() mutable {
                 const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
                 wchar_t reason[] = L"test shutdown requested";
                 if (SUCCEEDED(com)) sink->ShutdownRequest(reason);
                 sink.Reset();
                 if (SUCCEEDED(com)) CoUninitialize();
-                if (CoReleaseServerProcess() == 0) SetEvent(g_done);
+                if (sim_release() == 0) SetEvent(g_done);
             }).detach();
         });
     }
@@ -1595,8 +1610,8 @@ public:
     }
     STDMETHODIMP LockServer(BOOL lock) override {
         if (lock) {
-            CoAddRefServerProcess();
-        } else if (CoReleaseServerProcess() == 0) {
+            sim_addref();
+        } else if (sim_release() == 0) {
             SetEvent(g_done);
         }
         return S_OK;
@@ -1620,18 +1635,46 @@ LONG set_value(const std::wstring& key, const std::wstring& value) {
     return r;
 }
 
+#ifdef SPANCOM_OPCSIM_INPROC
+HMODULE g_module = nullptr;
+const CLSID& kClsid = spancom::opcsim::CLSID_TestSim32;
+const wchar_t* const kProg = spancom::opcsim::kProgId32;
+#else
+const CLSID& kClsid = spancom::opcsim::CLSID_TestSim;
+const wchar_t* const kProg = spancom::opcsim::kProgId;
+#endif
+
+LONG set_named(const std::wstring& key, const wchar_t* name, const std::wstring& value) {
+    HKEY k = nullptr;
+    LONG r = RegCreateKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr);
+    if (r != ERROR_SUCCESS) return r;
+    r = RegSetValueExW(k, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+                       static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+    return r;
+}
+
 int register_server() {
     wchar_t exe[MAX_PATH] = {};
+#ifdef SPANCOM_OPCSIM_INPROC
+    GetModuleFileNameW(g_module, exe, MAX_PATH);
+#else
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    const std::wstring clsid = guid_text(spancom::opcsim::CLSID_TestSim);
+#endif
+    const std::wstring clsid = guid_text(kClsid);
     const std::wstring base = L"Software\\Classes\\";
     LONG r = set_value(base + L"CLSID\\" + clsid, L"SpanCOM test simulation server");
+#ifdef SPANCOM_OPCSIM_INPROC
+    // In-process: the DLL, free-threaded like the server's code.
+    if (r == ERROR_SUCCESS) r = set_value(base + L"CLSID\\" + clsid + L"\\InprocServer32", exe);
+    if (r == ERROR_SUCCESS) r = set_named(base + L"CLSID\\" + clsid + L"\\InprocServer32", L"ThreadingModel", L"Both");
+#else
     if (r == ERROR_SUCCESS) r = set_value(base + L"CLSID\\" + clsid + L"\\LocalServer32",
                                           L"\"" + std::wstring(exe) + L"\"");
-    if (r == ERROR_SUCCESS) r = set_value(base + L"CLSID\\" + clsid + L"\\ProgID",
-                                          spancom::opcsim::kProgId);
-    if (r == ERROR_SUCCESS) r = set_value(base + spancom::opcsim::kProgId + L"\\CLSID", clsid);
-    if (r == ERROR_SUCCESS) r = set_value(base + spancom::opcsim::kProgId + L"\\OPC", L"");
+#endif
+    if (r == ERROR_SUCCESS) r = set_value(base + L"CLSID\\" + clsid + L"\\ProgID", kProg);
+    if (r == ERROR_SUCCESS) r = set_value(base + kProg + L"\\CLSID", clsid);
+    if (r == ERROR_SUCCESS) r = set_value(base + kProg + L"\\OPC", L"");
     // Registered under the OPC DA 2.0 category, as a real server is (5.1).
     if (r == ERROR_SUCCESS) r = set_value(base + L"CLSID\\" + clsid + L"\\Implemented Categories\\" +
                                               guid_text(CATID_OPCDAServer20), L"");
@@ -1641,15 +1684,47 @@ int register_server() {
 }
 
 int unregister_server() {
-    const std::wstring clsid = guid_text(spancom::opcsim::CLSID_TestSim);
+    const std::wstring clsid = guid_text(kClsid);
     RegDeleteTreeW(HKEY_CURRENT_USER, (L"Software\\Classes\\CLSID\\" + clsid).c_str());
-    RegDeleteTreeW(HKEY_CURRENT_USER,
-                   (std::wstring(L"Software\\Classes\\") + spancom::opcsim::kProgId).c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(L"Software\\Classes\\") + kProg).c_str());
     std::printf("unregistered\n");
     return 0;
 }
 
 }  // namespace
+
+#ifdef SPANCOM_OPCSIM_INPROC
+
+// ------------------------------------------------------------ DLL entry points
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_module = module;
+        DisableThreadLibraryCalls(module);
+        g_release = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // auto-reset: one read each
+        if (g_release == nullptr) return FALSE;
+    }
+    return TRUE;
+}
+
+_Check_return_ STDAPI DllGetClassObject(_In_ REFCLSID clsid, _In_ REFIID riid, _Outptr_ LPVOID* ppv) {
+    if (ppv == nullptr) return E_POINTER;
+    *ppv = nullptr;
+    if (clsid != kClsid) return CLASS_E_CLASSNOTAVAILABLE;
+    static Factory factory;
+    return factory.QueryInterface(riid, ppv);
+}
+
+__control_entrypoint(DllExport) STDAPI DllCanUnloadNow() { return g_locks.load() == 0 ? S_OK : S_FALSE; }
+
+STDAPI DllRegisterServer() { return register_server() == 0 ? S_OK : SELFREG_E_CLASS; }
+
+STDAPI DllUnregisterServer() {
+    unregister_server();
+    return S_OK;
+}
+
+#else
 
 int wmain(int argc, wchar_t** argv) {
     const std::wstring arg = argc > 1 ? argv[1] : L"";
@@ -1707,3 +1782,5 @@ int wmain(int argc, wchar_t** argv) {
     CoUninitialize();
     return SUCCEEDED(hr) ? 0 : 1;
 }
+
+#endif  // SPANCOM_OPCSIM_INPROC

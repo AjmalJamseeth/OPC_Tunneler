@@ -57,7 +57,12 @@ else()
     WINVER=0x0A00
     NTDDI_VERSION=0x0A000000
     SPANCOM_MODERN=1)
-  target_link_options(spancom_build_flags INTERFACE /CETCOMPAT)
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_link_options(spancom_build_flags INTERFACE /CETCOMPAT)
+  else()
+    # com32 (x86): the same safe exception handlers as the legacy build.
+    target_link_options(spancom_build_flags INTERFACE /SAFESEH)
+  endif()
   set(SPANCOM_SUBSYSTEM_VERSION "6.00")
 endif()
 

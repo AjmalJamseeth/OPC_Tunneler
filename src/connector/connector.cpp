@@ -1,5 +1,7 @@
 #include "connector/connector.h"
 
+#include "connector/com32_launch.h"
+
 #include <windows.h>
 #include <ocidl.h>
 #include <olectl.h>
@@ -664,9 +666,45 @@ private:
         browse_.Reset();
         properties_.Reset();
         server_.Reset();
+        helper_.reset();  // a hosted server went with its helper (WP-2.10)
         send_bad_quality();
         reconnect_delay_ = settings_.reconnect_first_ms;
         next_reconnect_ = now_ms() + reconnect_delay_;
+    }
+
+    // The real server object for the ProgID, in server_. A 32-bit in-process
+    // server that this 64-bit process cannot load is hosted by the helper
+    // spancom-com32.exe, when it is installed (WP-2.10, TUN-007); every other
+    // server is created as before. known: whether the ProgID is registered.
+    HRESULT create_server(const std::wstring& prog_id, bool* known) {
+        CLSID clsid;
+        HRESULT hr = CLSIDFromProgID(prog_id.c_str(), &clsid);
+        *known = SUCCEEDED(hr);
+        if (SUCCEEDED(hr)) {
+            hr = CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER | CLSCTX_INPROC_SERVER, opc::IID_IOPCServer,
+                                  reinterpret_cast<void**>(server_.GetAddressOf()));
+        }
+        CLSID clsid32;
+        if (FAILED(hr) && needs_com32_helper(hr, prog_id, &clsid32)) {
+            *known = true;
+            const std::wstring path = settings_.com32_helper.empty() ? default_com32_helper() : settings_.com32_helper;
+            if (path.empty()) return hr;  // no helper installed: the original reason
+            helper_.reset();
+            std::unique_ptr<Com32Helper> h;
+            HRESULT hh = Com32Helper::start(path, clsid32, 10000, &h);
+            if (SUCCEEDED(hh)) {
+                hh = CoCreateInstance(h->token(), nullptr, CLSCTX_LOCAL_SERVER, opc::IID_IOPCServer,
+                                      reinterpret_cast<void**>(server_.GetAddressOf()));
+            }
+            if (SUCCEEDED(hh) && server_) {
+                helper_ = std::move(h);
+                hr = S_OK;
+            } else {
+                server_.Reset();
+                hr = FAILED(hh) ? hh : E_FAIL;
+            }
+        }
+        return hr;
     }
 
     // Creates the server object again and rebuilds the groups and items from
@@ -674,12 +712,8 @@ private:
     void reconnect() {
         reconnect_pending_ = false;
         if (!down_) return;
-        CLSID clsid;
-        HRESULT hr = CLSIDFromProgID(prog_id_.c_str(), &clsid);
-        if (SUCCEEDED(hr)) {
-            hr = CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER | CLSCTX_INPROC_SERVER,
-                                  opc::IID_IOPCServer, reinterpret_cast<void**>(server_.GetAddressOf()));
-        }
+        bool known = false;
+        const HRESULT hr = create_server(prog_id_, &known);
         if (FAILED(hr) || !server_) {
             server_.Reset();
             reconnect_delay_ = reconnect_delay_ * 2 > settings_.reconnect_max_ms
@@ -875,6 +909,7 @@ private:
         properties_.Reset();
         server_.Reset();
         sink_.Reset();
+        helper_.reset();  // after the server's objects (WP-2.10)
     }
 
     void do_open(std::uint32_t id, const codec::Open& m);
@@ -928,6 +963,7 @@ private:
     // COM thread only:
     HRESULT com_init_ = E_FAIL;
     ComPtr<opc::IOPCServer> server_;
+    std::unique_ptr<Com32Helper> helper_;  // hosts server_ when it is 32-bit in-process (WP-2.10)
     ComPtr<opc::IOPCBrowseServerAddressSpace> browse_;
     ComPtr<opc::IOPCItemProperties> properties_;
     ComPtr<Sink> sink_;
@@ -1242,16 +1278,9 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
     } else if (!lookup_ || !lookup_(m.exposure, &exposure)) {
         ack.result = codec::TUNNEL_E_NOT_EXPOSED;
     } else {
-        CLSID clsid;
-        HRESULT hr = CLSIDFromProgID(exposure.prog_id.c_str(), &clsid);
-        if (FAILED(hr)) {
-            ack.result = codec::TUNNEL_E_SERVER_UNAVAILABLE;
-        } else {
-            hr = CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER | CLSCTX_INPROC_SERVER,
-                                  opc::IID_IOPCServer,
-                                  reinterpret_cast<void**>(server_.GetAddressOf()));
-            ack.result = static_cast<std::uint32_t>(hr);
-        }
+        bool known = false;
+        const HRESULT hr = create_server(exposure.prog_id, &known);
+        ack.result = known ? static_cast<std::uint32_t>(hr) : codec::TUNNEL_E_SERVER_UNAVAILABLE;
         if (server_) {
             read_only_ = exposure.read_only;
             prog_id_ = exposure.prog_id;
@@ -2027,7 +2056,7 @@ void Connector::on_message(std::uint32_t channel, std::uint16_t type, const std:
         }
         // Stopped off the link's thread: the session's COM thread may be
         // inside a slow call to the real server.
-        std::thread([s] { s->stop(); }).detach();
+        stop_in_background(s);
         return;
     }
     std::shared_ptr<Session> s = session_for(channel, false);
@@ -2043,7 +2072,7 @@ void Connector::on_link(bool up) {
     }
     for (auto& kv : old) {
         std::shared_ptr<Session> s = kv.second;
-        std::thread([s] { s->stop(); }).detach();
+        stop_in_background(s);
     }
 }
 
@@ -2077,6 +2106,31 @@ void Connector::close_all() {
         old.swap(sessions_);
     }
     for (auto& kv : old) kv.second->stop();
+    // Sessions already stopping in the background (after a link loss or a
+    // CLOSE_SESSION) release the real server's objects too before this
+    // returns, for at most a call time-out and 5 s: otherwise a service that
+    // stops right after a link loss leaves those objects held in the real
+    // server until COM's own clean-up, minutes later (found in WP-2.10).
+    std::unique_lock<std::mutex> lock(stops_->mutex);
+    stops_->cv.wait_for(lock, std::chrono::milliseconds(settings_.call_timeout_ms + 5000u),
+                        [this] { return stops_->running == 0; });
+}
+
+// Stops a session on a thread of its own (its COM thread may be inside a
+// slow call to the real server), counted so that close_all can wait for it.
+void Connector::stop_in_background(std::shared_ptr<Session> s) {
+    std::shared_ptr<StopCount> stops = stops_;
+    {
+        std::lock_guard<std::mutex> lock(stops->mutex);
+        ++stops->running;
+    }
+    std::thread([s, stops]() mutable {
+        s->stop();
+        s.reset();  // the session's last reference here: its objects are gone
+        std::lock_guard<std::mutex> lock(stops->mutex);
+        --stops->running;
+        stops->cv.notify_all();
+    }).detach();
 }
 
 }  // namespace connector

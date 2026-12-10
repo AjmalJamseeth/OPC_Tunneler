@@ -72,6 +72,30 @@
       }
     },
     {
+      "name": "modern-com32",
+      "displayName": "Modern build's 32-bit parts: x86, v145 (helper and 32-bit test server; ADR-0026)",
+      "inherits": "base",
+      "architecture": {
+        "value": "Win32",
+        "strategy": "set"
+      },
+      "toolset": {
+        "value": "v145,host=x64",
+        "strategy": "set"
+      },
+      "cacheVariables": {
+        "SPANCOM_VARIANT": "com32"
+      }
+    },
+    {
+      "name": "modern-com32-analyze",
+      "displayName": "Modern build's 32-bit parts with static analysis",
+      "inherits": "modern-com32",
+      "cacheVariables": {
+        "SPANCOM_ANALYZE": "ON"
+      }
+    },
+    {
       "name": "ci-base",
       "hidden": true,
       "generator": "Visual Studio 17 2022",
@@ -90,7 +114,8 @@
         "strategy": "set"
       },
       "cacheVariables": {
-        "SPANCOM_VARIANT": "legacy"
+        "SPANCOM_VARIANT": "legacy",
+        "SPANCOM_COM32_DIR": "${sourceDir}/build/ci-modern-com32"
       }
     },
     {
@@ -106,7 +131,8 @@
         "strategy": "set"
       },
       "cacheVariables": {
-        "SPANCOM_VARIANT": "modern"
+        "SPANCOM_VARIANT": "modern",
+        "SPANCOM_COM32_DIR": "${sourceDir}/build/ci-modern-com32"
       }
     },
     {
@@ -119,6 +145,29 @@
     {
       "name": "ci-modern-analyze",
       "inherits": "ci-modern",
+      "cacheVariables": {
+        "SPANCOM_ANALYZE": "ON"
+      }
+    },
+    {
+      "name": "ci-modern-com32",
+      "displayName": "CI modern build's 32-bit parts (VS 2022 generator, v143)",
+      "inherits": "ci-base",
+      "architecture": {
+        "value": "Win32",
+        "strategy": "set"
+      },
+      "toolset": {
+        "value": "v143,host=x64",
+        "strategy": "set"
+      },
+      "cacheVariables": {
+        "SPANCOM_VARIANT": "com32"
+      }
+    },
+    {
+      "name": "ci-modern-com32-analyze",
+      "inherits": "ci-modern-com32",
       "cacheVariables": {
         "SPANCOM_ANALYZE": "ON"
       }
@@ -179,6 +228,26 @@
       "name": "ci-modern-analyze",
       "configurePreset": "ci-modern-analyze",
       "configuration": "Release"
+    },
+    {
+      "name": "modern-com32",
+      "configurePreset": "modern-com32",
+      "configuration": "Release"
+    },
+    {
+      "name": "modern-com32-analyze",
+      "configurePreset": "modern-com32-analyze",
+      "configuration": "Release"
+    },
+    {
+      "name": "ci-modern-com32",
+      "configurePreset": "ci-modern-com32",
+      "configuration": "Release"
+    },
+    {
+      "name": "ci-modern-com32-analyze",
+      "configurePreset": "ci-modern-com32-analyze",
+      "configuration": "Release"
     }
   ],
   "testPresets": [
@@ -233,6 +302,22 @@
     {
       "name": "ci-modern",
       "configurePreset": "ci-modern",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "modern-com32",
+      "configurePreset": "modern-com32",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "ci-modern-com32",
+      "configurePreset": "ci-modern-com32",
       "configuration": "Release",
       "output": {
         "outputOnFailure": true

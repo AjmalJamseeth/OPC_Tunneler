@@ -136,6 +136,11 @@ struct GroupLink {
     bool active = true;
     std::set<opc::OPCHANDLE> inactive;
     std::map<opc::OPCHANDLE, codec::ItemValue> last;
+    // Items whose data change arrived while no callback was connected: their
+    // last values form the initial callback when the client connects one
+    // (DA 2.05a 4.5.6.3, page 106: the initial OnDataChange after Advise,
+    // transaction 0; found by TC-407 in WP-2.10).
+    std::set<opc::OPCHANDLE> undelivered;
     std::list<Pending> pending;
 
     // Removes the first outstanding call of that type and transaction (0:
@@ -264,6 +269,32 @@ public:
         }
     }
 
+    // The client has connected its callback to the group: the values that
+    // arrived before, and were never delivered, go to it once as the initial
+    // OnDataChange (transaction 0), in order behind everything queued.
+    void replay_undelivered(const std::shared_ptr<GroupLink>& g) {
+        post([g] {
+            codec::ItemValues m;
+            {
+                std::lock_guard<std::mutex> lock(g->mutex);
+                if (!g->active) {
+                    g->undelivered.clear();
+                    return;
+                }
+                m.client_group = g->client_group;
+                m.master_quality = static_cast<std::uint32_t>(S_OK);
+                for (opc::OPCHANDLE h : g->undelivered) {
+                    if (g->inactive.count(h) != 0) continue;
+                    auto it = g->last.find(h);
+                    if (it == g->last.end()) continue;
+                    m.items.push_back(it->second);
+                }
+                g->undelivered.clear();
+            }
+            if (!m.items.empty()) deliver_values(*g, m, false);
+        });
+    }
+
     // The link has gone (REL-002; Part 2, 5.4): queued behind everything
     // already received, each group reports its active items once as bad,
     // communication failure, with the last value and the time of detection,
@@ -379,6 +410,11 @@ private:
             sink = g.sink;
             client_group = g.client_group;
             enabled = g.enabled;
+            if (!sink && !read && m.transaction == 0) {
+                for (const codec::ItemValue& v : m.items) {
+                    if (g.client_of.count(v.client) != 0) g.undelivered.insert(v.client);
+                }
+            }
             for (std::size_t i = 0; i < m.items.size(); ++i) {
                 auto it = g.client_of.find(m.items[i].client);
                 if (it == g.client_of.end()) continue;
@@ -867,6 +903,8 @@ class DataPoint : public IConnectionPoint {
 public:
     DataPoint(IUnknown* owner, IConnectionPointContainer* container, std::shared_ptr<GroupLink> link)
         : owner_(owner), container_(container), link_(std::move(link)) {}
+    // Called after a sink was connected (the initial callback).
+    void set_on_advised(std::function<void()> f) { on_advised_ = std::move(f); }
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (ppv == nullptr) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_IConnectionPoint) {
@@ -897,10 +935,13 @@ public:
                                        reinterpret_cast<void**>(sink.GetAddressOf())))) {
             return CONNECT_E_CANNOTCONNECT;
         }
-        std::lock_guard<std::mutex> lock(link_->mutex);
-        if (link_->sink) return CONNECT_E_ADVISELIMIT;
-        link_->sink = sink;
+        {
+            std::lock_guard<std::mutex> lock(link_->mutex);
+            if (link_->sink) return CONNECT_E_ADVISELIMIT;
+            link_->sink = sink;
+        }
         *cookie = 1;
+        if (on_advised_) on_advised_();
         return S_OK;
     }); }
     STDMETHODIMP Unadvise(DWORD cookie) override { return com_guard([&]() -> HRESULT {
@@ -925,6 +966,7 @@ private:
     IUnknown* owner_;                       // not owned: the point is part of it
     IConnectionPointContainer* container_;  // not owned: the same object
     std::shared_ptr<GroupLink> link_;
+    std::function<void()> on_advised_;
 };
 
 // The client's group (DA 2.05a 4.5): the required interfaces of a version
@@ -967,6 +1009,11 @@ public:
         link_->client_group = st.client_group;
         link_->active = st.active != FALSE;
         core_->add_group(st.handle, link_);
+        std::shared_ptr<SessionCore> session = core_;
+        std::weak_ptr<GroupLink> weak_link = link_;
+        point_.set_on_advised([session, weak_link] {
+            if (auto l = weak_link.lock()) session->replay_undelivered(l);
+        });
     }
     ~FacadeGroup() { core_->remove_group(st_.handle); }
 

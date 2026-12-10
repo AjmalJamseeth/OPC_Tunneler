@@ -2,13 +2,13 @@
 
 ## Current position
 
-**10 December 2026: Phase 2 under the owner exception ADR-0018. WP-2.11, WP-2.1 to WP-2.5, WP-2.7, WP-2.9, WP-2.8, WP-2.12 and WP-2.13 merged; gate G-3 passed. WP-2.6 (DA 3.0) parked by the owner until he has the specification.**
+**10 December 2026: Phase 2 finished (except WP-2.6, DA 3.0, parked by the owner until he has the specification); gate G-3 passed. Phase 3 under the owner exception ADR-0027.**
 
-- **Now:** WP-2.10, 32-bit helper for in-process servers (modern build). Branch `wp/2.10-com32-helper`; the brief is the first sub-task.
-- **Then:** Phase 3 (WP-3.1 onward) only after the owner's word (see "Owner actions open": Phase 3 before the lab runs).
+- **Now:** WP-3.1, exposure list, read-only exposures and item rules (SEC-005 to SEC-007). Branch `wp/3.1-access-rules`; the brief is the first sub-task.
+- **Then:** WP-3.2 (audit log) and WP-3.3 (store-and-forward buffer), under ADR-0027.
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; the allow-list fix.
-- **Last full run (`build.cmd full`, WP-2.13 merge):** `100% tests passed, 0 tests failed out of 275` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; the allow-list fix.
+- **Last full run (`build.cmd full`, WP-2.10 merge):** `100% tests passed, 0 tests failed out of 278` in the legacy, modern and AddressSanitizer builds, 7/7 in modern-com32; all three static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -60,7 +60,7 @@
   2. In a command prompt in `D:\Dev\OPC_Tunneler`, run `tests\fuzz\run-24h.cmd`. It runs for 24 hours.
   3. The report appears in `tests\fuzz\results\fuzz-24h-<computer>-<date>.txt`. Commit it, or paste its last lines to the next session.
   `RESULT: PASS` at the end means TC-114 passed. Any `FINDING` line comes with a saved input file: keep it for the next session.
-- **Phase 3 before the lab runs? (decision; 1 minute).** Your exception ADR-0018 lets Phase 2 go ahead before the legacy lab runs and the 24-hour fuzz run. Phase 2 is finished except WP-2.6 (parked, DA 3.0) and WP-2.10 (32-bit helper, next). Gate G-3 is passed (equality run clean, review 2.13 closed), so by the plan Phase 3 (access rules, audit, buffer) comes next. Gates G-1 and G-2 are still open, so Phase 3 needs your word. Reply "continue phase 3", or "wait for the lab runs".
+- **OWNER REPLY, 10 December 2026: "continue phase 3"** — recorded in ADR-0027. Phase 3 goes ahead before the lab runs; gates G-1 and G-2 stay open until they pass.
 - **COM security check, review M-09 (weekend, with the service-mode run; about 10 minutes; administrator).** The reviewer suspects that the facade's "local clients only" permission is not enforced by Windows unless the service sets it for itself. The fix could refuse callbacks from older OPC servers that call back without authentication, so it must be checked on a real machine first. The next session will prepare a script for this check; until then nothing changes.
 - **Decisions from review 2.13 (not urgent; read the files).**
   - `docs/adr/ADR-0025-queued-write-time-limit.md`: a write that waited more than a third of the call time-out (10 s by default) on the plant side is refused instead of carried out late. Confirm, or name another limit.
@@ -98,6 +98,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 2.10 | Done | 10 Dec 2026 | 32-bit helper `spancom-com32.exe` for 32-bit in-process servers in the modern build (TUN-007); third preset modern-com32 (ADR-0026). Found and fixed: the connector's stop did not wait for sessions stopping after a link loss; the initial callback after a late Advise was lost through the tunnel (DA 4.5.6.3), which explains the intermittent TC-407 failures. Full run 278/278 in all three builds |
 | 2.13 | Done | 10 Dec 2026 | Independent review of COM, threading and lifetime: 3 critical, 11 major, 10 minor, 6 notes. Closed: queued writes never carried out late (ADR-0025), refused sends kept and resent, handles bound to the session generation, rebuild retries, exactly-once completions, exception guards, bounded callback queue, and more; M-09 waits for an owner lab check. TC-315 one hour: 0 differences. Full run 275/275 in all three builds |
 | 2.12 | Done (TC-314 open: tool) | 10 Dec 2026 | Conformance for DA 2.05a. Public groups are absent (TC-313, ADR-0023). Group and item enumerators added (item attributes come from the real server, ADR-0024), plus CloneGroup and the connection-point enumerators. TC-315: the short version gives 0 differences in every run; the one-hour run now retries server start-up, logged (test change disclosed in the brief). Full run 266/266 in all three builds |
 | 2.8 | Done | 9 Dec 2026 | Link loss: bad quality once (TC-401), sessions kept and status "suspended" (TC-402, ADR-0022), writes refused at once (TC-403), automatic rebuild with no client call (TC-404), 50 000 items rebuilt well under 30 s on the bench (TC-405), clock difference shown, timestamps unchanged (TC-406). Full run 262/262 in all three builds |
