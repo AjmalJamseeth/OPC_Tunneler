@@ -6,13 +6,14 @@ add_library(spancom_opcsim32 SHARED ../opcsim/opcsim.cpp ../opcsim/opcsim_ids.h 
 target_compile_definitions(spancom_opcsim32 PRIVATE SPANCOM_OPCSIM_INPROC=1)
 target_link_libraries(spancom_opcsim32 PRIVATE spancom_opc spancom_build_flags ole32 oleaut32 advapi32)
 
-set(_sources test_inproc32.cpp)
+set(_sources test_inproc32.cpp test_helper.cpp)
 add_executable(spancom_com32_tests ../unit/test_main.cpp ${_sources})
 target_include_directories(spancom_com32_tests PRIVATE ../unit ../opcsim)
 target_link_libraries(spancom_com32_tests PRIVATE spancom_opc spancom_build_flags ole32 oleaut32 advapi32)
 target_compile_definitions(spancom_com32_tests PRIVATE
-  SPANCOM_OPCSIM32_PATH=L"$<TARGET_FILE:spancom_opcsim32>")
-add_dependencies(spancom_com32_tests spancom_opcsim32)
+  SPANCOM_OPCSIM32_PATH=L"$<TARGET_FILE:spancom_opcsim32>"
+  SPANCOM_COM32_HELPER_PATH=L"$<TARGET_FILE:spancom_com32>")
+add_dependencies(spancom_com32_tests spancom_opcsim32 spancom_com32)
 spancom_console_executable(spancom_com32_tests)
 
 foreach(_src IN LISTS _sources)

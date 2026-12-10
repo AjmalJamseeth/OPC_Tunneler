@@ -25,6 +25,7 @@
 
 #include <cwchar>
 #include <string>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 
@@ -74,15 +75,27 @@ bool parse(int argc, wchar_t** argv, Args* a) {
 // (COM_RIGHTS_EXECUTE | COM_RIGHTS_EXECUTE_LOCAL; PS = the process's own
 // account, SY = LocalSystem).
 HRESULT init_security() {
-    PSECURITY_DESCRIPTOR sd = nullptr;
+    PSECURITY_DESCRIPTOR rel = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAG:BAD:(A;;0x3;;;PS)(A;;0x3;;;SY)",
-                                                              SDDL_REVISION_1, &sd, nullptr)) {
+                                                              SDDL_REVISION_1, &rel, nullptr)) {
         return HRESULT_FROM_WIN32(GetLastError());
     }
-    const HRESULT hr = CoInitializeSecurity(sd, -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_PKT,
-                                            RPC_C_IMP_LEVEL_IDENTIFY, nullptr, EOAC_NONE, nullptr);
-    LocalFree(sd);
-    return hr;
+    // CoInitializeSecurity takes the absolute form of a descriptor.
+    DWORD sd_size = 0, dacl_size = 0, sacl_size = 0, owner_size = 0, group_size = 0;
+    MakeAbsoluteSD(rel, nullptr, &sd_size, nullptr, &dacl_size, nullptr, &sacl_size, nullptr, &owner_size,
+                   nullptr, &group_size);
+    std::vector<BYTE> sd(sd_size), dacl(dacl_size + 1), sacl(sacl_size + 1), owner(owner_size + 1),
+        group(group_size + 1);
+    HRESULT hr = S_OK;
+    if (!MakeAbsoluteSD(rel, sd.data(), &sd_size, reinterpret_cast<PACL>(dacl.data()), &dacl_size,
+                        reinterpret_cast<PACL>(sacl.data()), &sacl_size, owner.data(), &owner_size, group.data(),
+                        &group_size)) {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+    }
+    LocalFree(rel);
+    if (FAILED(hr)) return hr;
+    return CoInitializeSecurity(sd.data(), -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_PKT, RPC_C_IMP_LEVEL_IDENTIFY,
+                                nullptr, EOAC_NONE, nullptr);
 }
 
 int run(const Args& a) {

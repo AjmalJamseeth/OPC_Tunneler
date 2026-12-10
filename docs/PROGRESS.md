@@ -7,7 +7,7 @@
 - **Now:** WP-2.10, 32-bit helper for in-process servers (modern build). Branch `wp/2.10-com32-helper`.
   - [x] 1. Brief (`docs/wp/WP-2.10.md`), ADR-0026 (third build preset, provisional), progress
   - [x] 2. The `modern-com32` preset and the 32-bit test server DLL; `build.cmd` and CI
-  - [ ] 3. The helper program and its unit tests
+  - [x] 3. The helper program and its unit tests
   - [ ] 4. The connector's fallback to the helper; the acceptance test
   - [ ] 5. Full run; merge
 - **Then:** Phase 3 (WP-3.1 onward): **owner said "continue phase 3" on 10 Dec 20:49** (see "Owner actions open").
