@@ -257,13 +257,24 @@ Error Host::start() {
             connector::ConnectorSettings cs;
             cs.call_timeout_ms = cl.call_timeout_ms;  // the hang guard (REL-005)
             cs.write_wait_ms = cl.call_timeout_ms / 3;  // review C-01, ADR-0025
+            // The item rules of each exposure, made once (SEC-007, WP-3.1).
+            std::vector<std::shared_ptr<const security::ItemRules>> rules;
+            for (const config::Exposure& x : exposures) {
+                rules.push_back(x.has_rules ? std::make_shared<const security::ItemRules>(
+                                                  security::ItemRules::from_lists(x.rules.browse, x.rules.read,
+                                                                                  x.rules.write))
+                                            : std::shared_ptr<const security::ItemRules>());
+            }
             lp.connector = connector::Connector::create(
                 std::make_shared<connector::MuxTransport>(lp.mux),
-                [exposures](const std::wstring& name, connector::Exposure* out) {
-                    for (const config::Exposure& e : exposures) {
+                [exposures, rules](const std::wstring& name, connector::Exposure* out) {
+                    // Only what is listed for this link is exposed (SEC-005).
+                    for (std::size_t i = 0; i < exposures.size(); ++i) {
+                        const config::Exposure& e = exposures[i];
                         if (from_utf8(e.server) == name) {
                             out->prog_id = name;
                             out->read_only = e.read_only;
+                            out->rules = rules[i];
                             return true;
                         }
                     }

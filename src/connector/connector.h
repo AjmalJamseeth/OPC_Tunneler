@@ -22,6 +22,7 @@
 #include <thread>
 
 #include "link/mux.h"
+#include "security/rules.h"
 
 namespace spancom {
 namespace connector {
@@ -66,11 +67,12 @@ private:
     std::shared_ptr<link::Mux> mux_;
 };
 
-// What an OPEN may name. The exposure list and its rules (SEC-005 to
-// SEC-007) are WP-3.1; here: the real server and the read-only flag.
+// What an OPEN may name (SEC-005 to SEC-007, WP-3.1): the real server, the
+// read-only flag, and the item rules (null: the exposure has none).
 struct Exposure {
     std::wstring prog_id;
     bool read_only = true;
+    std::shared_ptr<const security::ItemRules> rules;
 };
 typedef std::function<bool(const std::wstring& name, Exposure* out)> ExposureLookup;
 

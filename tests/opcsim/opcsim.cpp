@@ -21,6 +21,8 @@
 //                         written (from any client), or for 60 s at most
 //   Control.ReleaseHang   write anything: releases one blocked read
 //   Control.Shutdown      write anything: the server sends IOPCShutdown
+//   Control.WriteCount    read: how many writes this server object has
+//                         carried out on its other items (TC-209, TC-210)
 //   Shared.Int4           read and write; one value for the whole process
 //                         (every other item is per server object), so a
 //                         second client can see a write (review C-01 tests)
@@ -138,6 +140,7 @@ public:
         add(L"Control.Shutdown", VT_BOOL, true)->value.boolVal = VARIANT_FALSE;
         add(L"Control.RefuseAddGroup", VT_I4, true)->value.lVal = 0;
         add(L"Shared.Int4", VT_I4, true)->value.lVal = 0;
+        add(L"Control.WriteCount", VT_I4, false)->value.lVal = 0;
         add(L"Burst.Int4", VT_I4, false)->value.lVal = 0;
         add(L"Control.Burst", VT_I4, true)->value.lVal = 0;
         start_ = GetTickCount64();
@@ -180,6 +183,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         SimItem& it = *items_.at(id);
         if (id == L"Shared.Int4") it.value.lVal = g_shared;
+        if (id == L"Control.WriteCount") it.value.lVal = writes_;
         if (id == L"Ramp.Int4") {
             it.value.lVal = static_cast<LONG>((GetTickCount64() - start_) / 100);
             it.stamp = now_ft();
@@ -224,10 +228,12 @@ public:
         it.value = converted;
         it.stamp = now_ft();
         if (id == L"Shared.Int4") g_shared = it.value.lVal;
+        ++writes_;
         return S_OK;
     }
 
 private:
+    LONG writes_ = 0;  // Control.WriteCount (under mutex_)
     SimItem* add(const wchar_t* id, VARTYPE vt, bool writable) {
         std::unique_ptr<SimItem> it(new SimItem);
         it->canonical = vt;
