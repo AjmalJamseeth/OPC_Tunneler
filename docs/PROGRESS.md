@@ -4,7 +4,12 @@
 
 **10 December 2026: Phase 2 finished (except WP-2.6, DA 3.0, parked by the owner until he has the specification); gate G-3 passed. Phase 3 under the owner exception ADR-0027.**
 
-- **Now:** WP-3.1, exposure list, read-only exposures and item rules (SEC-005 to SEC-007). Branch `wp/3.1-access-rules`; the brief is the first sub-task.
+- **Now:** WP-3.1, exposure list, read-only exposures and item rules (SEC-005 to SEC-007). Branch `wp/3.1-access-rules`.
+  - [x] 1. Brief (`docs/wp/WP-3.1.md`), ADR-0028 (rule pattern syntax, provisional), progress
+  - [ ] 2. The rule matcher and its tests
+  - [ ] 3. Read, write and properties rules in the connector; TC-209, TC-210
+  - [ ] 4. Browse filtering; TC-208; order of checks
+  - [ ] 5. Full run; merge
 - **Then:** WP-3.2 (audit log) and WP-3.3 (store-and-forward buffer), under ADR-0027.
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; the allow-list fix.
@@ -62,6 +67,7 @@
   `RESULT: PASS` at the end means TC-114 passed. Any `FINDING` line comes with a saved input file: keep it for the next session.
 - **OWNER REPLY, 10 December 2026: "continue phase 3"** — recorded in ADR-0027. Phase 3 goes ahead before the lab runs; gates G-1 and G-2 stay open until they pass.
 - **COM security check, review M-09 (weekend, with the service-mode run; about 10 minutes; administrator).** The reviewer suspects that the facade's "local clients only" permission is not enforced by Windows unless the service sets it for itself. The fix could refuse callbacks from older OPC servers that call back without authentication, so it must be checked on a real machine first. The next session will prepare a script for this check; until then nothing changes.
+- **Item rule syntax (not urgent; read `docs/adr/ADR-0028-item-rule-patterns.md`, 5 minutes).** How allow and deny patterns for browse, read and write are written: `*` and `?` as wildcards, `!` in front for a deny pattern, upper and lower case treated alike. Confirm, or say how your site writes such rules.
 - **Decisions from review 2.13 (not urgent; read the files).**
   - `docs/adr/ADR-0025-queued-write-time-limit.md`: a write that waited more than a third of the call time-out (10 s by default) on the plant side is refused instead of carried out late. Confirm, or name another limit.
   - No shutdown notice reaches OPC clients when the tunnel service itself stops; they see a communication error (review O-04). Say if your clients need a notice.
