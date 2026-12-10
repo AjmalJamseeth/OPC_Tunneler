@@ -83,6 +83,9 @@ struct Bench {
     bool use_relay = false;
     std::unique_ptr<spancom::test::FaultRelay> relay;
     std::int64_t server_clock_skew_ms = 0;  // TC-406
+    // Review M-02: while above 0, the connector refuses that many OPENs
+    // (as an exposure it cannot find), then accepts again.
+    std::shared_ptr<std::atomic<int>> refuse_opens = std::make_shared<std::atomic<int>>(0);
 
     static link::LinkSettings settings(const char* name, spancom::config::LinkMode mode) {
         link::LinkSettings s;
@@ -116,10 +119,12 @@ struct Bench {
             if (auto p = holder->lock()) p->on_link(u);
         };
         server_mux = link::Mux::create(timers, link::Mux::Settings(), sh);
+        std::shared_ptr<std::atomic<int>> refuse = refuse_opens;
         connector = conn::Connector::create(std::make_shared<conn::MuxTransport>(server_mux),
-                                            [](const std::wstring& n, conn::Exposure* e) {
+                                            [refuse](const std::wstring& n, conn::Exposure* e) {
                                                 // By exposure name, or by ProgID as the host's lookup does.
                                                 if (n != L"Plant.Sim" && n != L"SpanCOM.TestSim.1") return false;
+                                                if (refuse->load() > 0 && refuse->fetch_sub(1) > 0) return false;
                                                 e->prog_id = L"SpanCOM.TestSim.1";
                                                 e->read_only = false;
                                                 return true;
@@ -2648,6 +2653,563 @@ TEST_CASE("manual.tc315_equality_one_hour") {
         std::printf("    TC-315 (%u minutes): %u scripts of 1000 operations, %zu result lines, %zu differences\n",
                     minutes, seed - 1000, total, diffs);
         CHECK(diffs == 0);
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// One group with one item on a server object; the group's interfaces.
+struct OneItem {
+    ComPtr<opc::IOPCItemMgt> items;
+    ComPtr<opc::IOPCSyncIO> sync;
+    opc::OPCHANDLE group = 0;
+    opc::OPCHANDLE h = 0;
+};
+
+bool add_one(opc::IOPCServer* server, const wchar_t* name, const wchar_t* id, opc::OPCHANDLE client, OneItem* out) {
+    DWORD revised = 0;
+    if (FAILED(server->AddGroup(name, TRUE, 1000, client, nullptr, nullptr, 0, &out->group, &revised,
+                                opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(out->items.GetAddressOf())))) {
+        return false;
+    }
+    std::wstring copy = id;
+    opc::OPCITEMDEF d = opc::OPCITEMDEF();
+    d.szItemID = &copy[0];
+    d.bActive = TRUE;
+    d.hClient = 1;
+    opc::OPCITEMRESULT* res = nullptr;
+    HRESULT* err = nullptr;
+    const HRESULT hr = out->items->AddItems(1, &d, &res, &err);
+    if (res != nullptr) out->h = res[0].hServer;
+    CoTaskMemFree(res);
+    CoTaskMemFree(err);
+    out->items.As(&out->sync);
+    return hr == S_OK && out->sync;
+}
+
+HRESULT write_variant(OneItem& g, const VARIANT& v) {
+    HRESULT* e = nullptr;
+    opc::OPCHANDLE h = g.h;
+    const HRESULT hr = g.sync->Write(1, &h, const_cast<VARIANT*>(&v), &e);
+    CoTaskMemFree(e);
+    return hr;
+}
+
+HRESULT read_variant(OneItem& g, VARIANT* out) {
+    opc::OPCITEMSTATE* st = nullptr;
+    HRESULT* e = nullptr;
+    opc::OPCHANDLE h = g.h;
+    const HRESULT hr = g.sync->Read(opc::OPC_DS_DEVICE, 1, &h, &st, &e);
+    VariantInit(out);
+    if (st != nullptr) *out = st[0].vDataValue;  // the caller clears it
+    CoTaskMemFree(st);
+    CoTaskMemFree(e);
+    return hr;
+}
+
+}  // namespace
+
+TEST_CASE("facade.rebuild_refused_group_never_uses_old_handles") {
+    // Review C-03: after a reconnection the real server refuses the second
+    // of three groups. The new session numbers its groups again, so the
+    // refused group's old handle now names the third group there. A write
+    // and a RemoveGroup on the refused group must fail or stay local, and
+    // must never reach the third group.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        // A direct client keeps the test server process (and its control
+        // items) alive across the link cut.
+        ComPtr<opc::IOPCServer> direct;
+        CHECK(SUCCEEDED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                         opc::IID_IOPCServer, reinterpret_cast<void**>(direct.GetAddressOf()))));
+        if (!direct) return;
+        OneItem control;
+        OneItem r8;
+        CHECK(add_one(direct.Get(), L"control", L"Control.RefuseAddGroup", 1, &control));
+        CHECK(add_one(direct.Get(), L"watch", L"Writable.R8", 2, &r8));
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_R8;
+        v.dblVal = 1.5;
+        CHECK(write_variant(r8, v) == S_OK);
+
+        Bench bench;
+        bench.use_relay = true;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> server;
+        CHECK(factory && SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                           reinterpret_cast<void**>(server.GetAddressOf()))));
+        if (!server) return;
+        OneItem g1;
+        OneItem g2;
+        OneItem g3;
+        CHECK(add_one(server.Get(), L"g1", L"Static.Int4", 11, &g1));
+        CHECK(add_one(server.Get(), L"g2", L"Writable.Int4", 12, &g2));
+        CHECK(add_one(server.Get(), L"g3", L"Writable.R8", 13, &g3));
+
+        bench.relay->cut();
+        CHECK(wait_until([&] { return !bench.facade->link_up(); }, 10000));
+        VARIANT n;
+        VariantInit(&n);
+        n.vt = VT_I4;
+        n.lVal = 2;  // the second AddGroup of the rebuild: g2
+        CHECK(write_variant(control, n) == S_OK);
+        bench.relay->restore();
+        VARIANT x;
+        CHECK(wait_until([&] {
+            const HRESULT hr = read_variant(g1, &x);
+            VariantClear(&x);
+            return hr == S_OK;
+        }, 20000));
+
+        // A write to g2's item: fails, and nothing reaches g3's item.
+        VARIANT w;
+        VariantInit(&w);
+        w.vt = VT_I4;
+        w.lVal = 4242;
+        const HRESULT wr = write_variant(g2, w);
+        VARIANT now;
+        CHECK(read_variant(r8, &now) == S_OK);
+        std::printf("    write to the refused group: 0x%08lX; Writable.R8 is %g (1.5 expected, 4242 = the wrong group)\n",
+                    static_cast<unsigned long>(wr), now.vt == VT_R8 ? now.dblVal : -1.0);
+        CHECK(FAILED(wr));
+        CHECK(now.vt == VT_R8 && now.dblVal == 1.5);
+        VariantClear(&now);
+        // A read of g2 does not return g3's value.
+        VARIANT g2v;
+        CHECK(FAILED(read_variant(g2, &g2v)));
+        VariantClear(&g2v);
+        // RemoveGroup(g2) leaves g3 in place on the remote side.
+        const opc::OPCHANDLE g2_handle = g2.group;
+        g2 = OneItem();
+        const HRESULT rr = server->RemoveGroup(g2_handle, TRUE);
+        VARIANT g3v;
+        const HRESULT g3r = read_variant(g3, &g3v);
+        std::printf("    RemoveGroup of the refused group: 0x%08lX; read of g3 afterwards: 0x%08lX\n",
+                    static_cast<unsigned long>(rr), static_cast<unsigned long>(g3r));
+        CHECK(rr == S_OK);
+        CHECK(g3r == S_OK);
+        VariantClear(&g3v);
+
+        g1 = OneItem();
+        g3 = OneItem();
+        server.Reset();
+        factory.Reset();
+        bench.stop();
+        control = OneItem();
+        r8 = OneItem();
+        direct.Reset();
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("facade.rebuild_retried_after_refused_group_and_open") {
+    // Review M-02, M-03: after a reconnection the real server refuses a
+    // group, and for another session the OPEN. Both are tried again while
+    // the link stays up, and values return without another link break; the
+    // refused session does not hold up the session after it.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        ComPtr<opc::IOPCServer> direct;
+        CHECK(SUCCEEDED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                         opc::IID_IOPCServer, reinterpret_cast<void**>(direct.GetAddressOf()))));
+        if (!direct) return;
+        OneItem control;
+        CHECK(add_one(direct.Get(), L"control", L"Control.RefuseAddGroup", 1, &control));
+
+        Bench bench;
+        bench.use_relay = true;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        // Session A (opened first, rebuilt first): its OPEN is refused once.
+        // Session B: its group is refused once.
+        ComPtr<opc::IOPCServer> a;
+        ComPtr<opc::IOPCServer> b;
+        CHECK(SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer, reinterpret_cast<void**>(a.GetAddressOf()))));
+        CHECK(SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer, reinterpret_cast<void**>(b.GetAddressOf()))));
+        if (!a || !b) return;
+        OneItem ga;
+        OneItem gb;
+        CHECK(add_one(a.Get(), L"a", L"Static.Int4", 21, &ga));
+        CHECK(add_one(b.Get(), L"b", L"Static.Int4", 22, &gb));
+
+        bench.relay->cut();
+        CHECK(wait_until([&] { return !bench.facade->link_up(); }, 10000));
+        *bench.refuse_opens = 1;  // A's OPEN at the rebuild
+        VARIANT n;
+        VariantInit(&n);
+        n.vt = VT_I4;
+        n.lVal = 1;  // the first AddGroup of the rebuild: B's group (A is not open)
+        CHECK(write_variant(control, n) == S_OK);
+        const ULONGLONG t0 = GetTickCount64();
+        bench.relay->restore();
+        auto readable = [](OneItem& g) {
+            VARIANT x;
+            const HRESULT hr = read_variant(g, &x);
+            VariantClear(&x);
+            return hr == S_OK;
+        };
+        const bool b_back = wait_until([&] { return readable(gb); }, 20000);
+        const ULONGLONG b_ms = GetTickCount64() - t0;
+        const bool a_back = wait_until([&] { return readable(ga); }, 20000);
+        const ULONGLONG a_ms = GetTickCount64() - t0;
+        std::printf("    after the cable was restored: B (group refused once) back %s after %llu ms; "
+                    "A (OPEN refused once) back %s after %llu ms\n",
+                    b_back ? "yes" : "NO", b_ms, a_back ? "yes" : "NO", a_ms);
+        CHECK(b_back);
+        CHECK(a_back);
+        CHECK(bench.facade->link_up());
+
+        ga = OneItem();
+        gb = OneItem();
+        a.Reset();
+        b.Reset();
+        factory.Reset();
+        bench.stop();
+        control = OneItem();
+        direct.Reset();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// Counts completions per transaction.
+class CountSink : public opc::IOPCDataCallback {
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == opc::IID_IOPCDataCallback) {
+            *ppv = static_cast<opc::IOPCDataCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP OnDataChange(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD, opc::OPCHANDLE*, VARIANT*, WORD*,
+                              FILETIME*, HRESULT*) override {
+        return S_OK;
+    }
+    STDMETHODIMP OnReadComplete(DWORD transid, opc::OPCHANDLE, HRESULT, HRESULT, DWORD, opc::OPCHANDLE*, VARIANT*,
+                                WORD*, FILETIME*, HRESULT*) override {
+        std::lock_guard<std::mutex> lock(m_);
+        ++reads_[transid];
+        return S_OK;
+    }
+    STDMETHODIMP OnWriteComplete(DWORD transid, opc::OPCHANDLE, HRESULT, DWORD, opc::OPCHANDLE*, HRESULT*) override {
+        std::lock_guard<std::mutex> lock(m_);
+        ++writes_[transid];
+        return S_OK;
+    }
+    STDMETHODIMP OnCancelComplete(DWORD, opc::OPCHANDLE) override { return S_OK; }
+    int writes(DWORD t) {
+        std::lock_guard<std::mutex> lock(m_);
+        return writes_[t];
+    }
+    std::size_t read_count() {
+        std::lock_guard<std::mutex> lock(m_);
+        std::size_t n = 0;
+        for (const auto& kv : reads_) n += kv.second;
+        return n;
+    }
+
+private:
+    std::atomic<ULONG> refs_{0};
+    std::mutex m_;
+    std::map<DWORD, int> writes_;
+    std::map<DWORD, int> reads_;
+};
+
+}  // namespace
+
+TEST_CASE("facade.async_completion_once_and_cancel_ids_released") {
+    // Review M-10: a completion for a call that has been completed already
+    // (here: injected a second time) is not delivered to the client again.
+    // Review M-05: a finished call's cancel ID is released; Cancel2 for it
+    // fails (4.5.6.4, cited for the test server in WP-2.4).
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        Session a;
+        CHECK(open_session(factory.Get(), {L"Writable.Int4"}, 91, 1000, &a));
+        ComPtr<IConnectionPointContainer> cpc;
+        a.items.As(&cpc);
+        ComPtr<IConnectionPoint> cp;
+        CHECK(cpc && SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<CountSink> sink(new CountSink);
+        DWORD cookie = 0;
+        CHECK(cp && SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+        ComPtr<opc::IOPCAsyncIO2> async;
+        a.items.As(&async);
+        if (!async || a.h.empty()) return;
+        // M-10.
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_I4;
+        v.lVal = 5;
+        opc::OPCHANDLE h = a.h[0];
+        DWORD cancel = 0;
+        HRESULT* e = nullptr;
+        CHECK(async->Write(1, &h, &v, 77, &cancel, &e) == S_OK);
+        CoTaskMemFree(e);
+        CHECK(wait_until([&] { return sink->writes(77) == 1; }, 5000));
+        spancom::codec::WriteComplete again;
+        again.client_group = static_cast<std::uint32_t>(a.group);
+        again.transaction = 77;
+        const std::vector<std::uint32_t> channels = bench.facade->session_channels();
+        CHECK(channels.size() == 1);
+        if (channels.size() == 1) {
+            bench.facade->mux_handlers().on_message(channels[0], spancom::codec::msg::kWriteComplete,
+                                                    spancom::codec::encode(again));
+        }
+        Sleep(300);
+        std::printf("    write completions delivered for transaction 77: %d (1 expected)\n", sink->writes(77));
+        CHECK(sink->writes(77) == 1);
+        // M-05: many reads, each completed; then Cancel2 of the first.
+        DWORD first = 0;
+        const int kReads = 1000;
+        for (int i = 0; i < kReads; ++i) {
+            e = nullptr;
+            DWORD c = 0;
+            CHECK(async->Read(1, &h, static_cast<DWORD>(1000 + i), &c, &e) == S_OK);
+            CoTaskMemFree(e);
+            if (i == 0) first = c;
+        }
+        CHECK(wait_until([&] { return sink->read_count() == static_cast<std::size_t>(kReads); }, 20000));
+        const HRESULT cr = async->Cancel2(first);
+        std::printf("    Cancel2 of a finished call: 0x%08lX (E_FAIL expected)\n", static_cast<unsigned long>(cr));
+        CHECK(cr == E_FAIL);
+        cp->Unadvise(cookie);
+        cp.Reset();
+        cpc.Reset();
+        async.Reset();
+        a = Session();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// A client that blocks in its first OnDataChange until released, then
+// records the burst item's values.
+class BlockingSink : public opc::IOPCDataCallback {
+public:
+    BlockingSink() : release_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+    ~BlockingSink() { CloseHandle(release_); }
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == opc::IID_IOPCDataCallback) {
+            *ppv = static_cast<opc::IOPCDataCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP OnDataChange(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n, opc::OPCHANDLE* c, VARIANT* v,
+                              WORD*, FILETIME*, HRESULT*) override {
+        WaitForSingleObject(release_, 60000);
+        std::lock_guard<std::mutex> lock(m_);
+        ++callbacks_;
+        for (DWORD i = 0; i < n; ++i) {
+            if (c[i] == 900 && v[i].vt == VT_I4) last_ = v[i].lVal;
+        }
+        return S_OK;
+    }
+    STDMETHODIMP OnReadComplete(DWORD, opc::OPCHANDLE, HRESULT, HRESULT, DWORD, opc::OPCHANDLE*, VARIANT*, WORD*,
+                                FILETIME*, HRESULT*) override {
+        return S_OK;
+    }
+    STDMETHODIMP OnWriteComplete(DWORD, opc::OPCHANDLE, HRESULT, DWORD, opc::OPCHANDLE*, HRESULT*) override {
+        return S_OK;
+    }
+    STDMETHODIMP OnCancelComplete(DWORD, opc::OPCHANDLE) override { return S_OK; }
+    void release() { SetEvent(release_); }
+    LONG last() {
+        std::lock_guard<std::mutex> lock(m_);
+        return last_;
+    }
+    std::size_t callbacks() {
+        std::lock_guard<std::mutex> lock(m_);
+        return callbacks_;
+    }
+
+private:
+    std::atomic<ULONG> refs_{0};
+    HANDLE release_;
+    std::mutex m_;
+    LONG last_ = 0;
+    std::size_t callbacks_ = 0;
+};
+
+}  // namespace
+
+TEST_CASE("facade.blocked_client_queue_bounded") {
+    // Review M-07: a client that does not return from OnDataChange makes
+    // the data changes for it wait. Past the queue limit they are merged per
+    // item: the client still gets the newest value, and what waits for it
+    // stays bounded (here: far fewer callbacks than changes).
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        bench.facade->set_callback_queue_limit(16 * 1024);  // the product default is 64 MiB
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> server;
+        CHECK(SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                reinterpret_cast<void**>(server.GetAddressOf()))));
+        if (!server) return;
+        opc::OPCHANDLE hg = 0;
+        DWORD revised = 0;
+        ComPtr<opc::IOPCItemMgt> items;
+        CHECK(server->AddGroup(L"blocked", TRUE, 60000, 45, nullptr, nullptr, 0, &hg, &revised,
+                               opc::IID_IOPCItemMgt, reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf())) == S_OK);
+        wchar_t i0[] = L"Burst.Int4";
+        wchar_t i1[] = L"Control.Burst";
+        opc::OPCITEMDEF defs[2] = {};
+        defs[0].szItemID = i0;
+        defs[0].bActive = TRUE;
+        defs[0].hClient = 900;
+        defs[1].szItemID = i1;
+        defs[1].bActive = TRUE;
+        defs[1].hClient = 901;
+        opc::OPCITEMRESULT* res = nullptr;
+        HRESULT* err = nullptr;
+        CHECK(items->AddItems(2, defs, &res, &err) == S_OK);
+        opc::OPCHANDLE burst = res ? res[0].hServer : 0;
+        opc::OPCHANDLE control = res ? res[1].hServer : 0;
+        CoTaskMemFree(res);
+        CoTaskMemFree(err);
+        ComPtr<IConnectionPointContainer> cpc;
+        items.As(&cpc);
+        ComPtr<IConnectionPoint> cp;
+        CHECK(SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<BlockingSink> sink(new BlockingSink);
+        DWORD cookie = 0;
+        CHECK(SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+        ComPtr<opc::IOPCSyncIO> sync;
+        items.As(&sync);
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_I4;
+        v.lVal = 10000;
+        HRESULT* we = nullptr;
+        CHECK(sync->Write(1, &control, &v, &we) == S_OK);
+        CoTaskMemFree(we);
+        // The client stays blocked until the server has sent the whole burst
+        // (Burst.Int4 then reads 10000), and a moment longer for the last
+        // changes to cross the link.
+        CHECK(wait_until([&] {
+            opc::OPCITEMSTATE* st = nullptr;
+            HRESULT* re = nullptr;
+            opc::OPCHANDLE hb = burst;
+            const HRESULT hr = sync->Read(opc::OPC_DS_DEVICE, 1, &hb, &st, &re);
+            const bool done = hr == S_OK && st != nullptr && st[0].vDataValue.vt == VT_I4 && st[0].vDataValue.lVal == 10000;
+            if (st != nullptr) VariantClear(&st[0].vDataValue);
+            CoTaskMemFree(st);
+            CoTaskMemFree(re);
+            return done;
+        }, 60000));
+        Sleep(1000);
+        sink->release();
+        CHECK(wait_until([&] { return sink->last() == 10000; }, 30000));
+        Sleep(500);
+        std::printf("    blocked client: newest value %ld; %zu callbacks for 10000 changes\n",
+                    static_cast<long>(sink->last()), sink->callbacks());
+        CHECK(sink->last() == 10000);
+        CHECK(sink->callbacks() < 5000);
+        cp->Unadvise(cookie);
+        cp.Reset();
+        cpc.Reset();
+        sync.Reset();
+        items.Reset();
+        server->RemoveGroup(hg, FALSE);
+        server.Reset();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+namespace {
+
+// AddGroup("A"), SetName("B"), AddGroup("A"): the results (4.4.4.1, 4.5.3.3).
+std::vector<HRESULT> rename_script(opc::IOPCServer* server) {
+    std::vector<HRESULT> out;
+    opc::OPCHANDLE h1 = 0;
+    opc::OPCHANDLE h2 = 0;
+    DWORD revised = 0;
+    ComPtr<opc::IOPCGroupStateMgt> g1;
+    ComPtr<opc::IOPCGroupStateMgt> g2;
+    out.push_back(server->AddGroup(L"A", TRUE, 1000, 1, nullptr, nullptr, 0, &h1, &revised,
+                                   opc::IID_IOPCGroupStateMgt, reinterpret_cast<LPUNKNOWN*>(g1.GetAddressOf())));
+    out.push_back(g1 ? g1->SetName(L"B") : E_POINTER);
+    out.push_back(server->AddGroup(L"A", TRUE, 1000, 2, nullptr, nullptr, 0, &h2, &revised,
+                                   opc::IID_IOPCGroupStateMgt, reinterpret_cast<LPUNKNOWN*>(g2.GetAddressOf())));
+    g1.Reset();
+    g2.Reset();
+    if (h1 != 0) server->RemoveGroup(h1, TRUE);
+    if (h2 != 0) server->RemoveGroup(h2, TRUE);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("facade.set_name_then_reuse_equal_to_direct") {
+    // Review M-08: after SetName, the old name is free again. Through the
+    // tunnel the results equal a direct connection (4.5.3.3).
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        ComPtr<opc::IOPCServer> direct;
+        CHECK(SUCCEEDED(CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER,
+                                         opc::IID_IOPCServer, reinterpret_cast<void**>(direct.GetAddressOf()))));
+        if (!direct) return;
+        const std::vector<HRESULT> a = rename_script(direct.Get());
+        direct.Reset();
+        Bench bench;
+        CHECK(bench.start());
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", &factory)));
+        ComPtr<opc::IOPCServer> server;
+        CHECK(factory && SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                           reinterpret_cast<void**>(server.GetAddressOf()))));
+        std::vector<HRESULT> b;
+        if (server) b = rename_script(server.Get());
+        std::printf("    direct: 0x%08lX 0x%08lX 0x%08lX; tunnel: 0x%08lX 0x%08lX 0x%08lX\n",
+                    a.size() > 2 ? static_cast<unsigned long>(a[0]) : 0, a.size() > 2 ? static_cast<unsigned long>(a[1]) : 0,
+                    a.size() > 2 ? static_cast<unsigned long>(a[2]) : 0, b.size() > 2 ? static_cast<unsigned long>(b[0]) : 0,
+                    b.size() > 2 ? static_cast<unsigned long>(b[1]) : 0, b.size() > 2 ? static_cast<unsigned long>(b[2]) : 0);
+        CHECK(a.size() == 3 && a == b);
+        CHECK(a.size() == 3 && a[2] == S_OK);
+        server.Reset();
+        factory.Reset();
         bench.stop();
     }
     run_sim(L"-unregserver");

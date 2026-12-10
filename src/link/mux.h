@@ -99,6 +99,9 @@ public:
     // back to true the held messages are delivered and credit is granted.
     void set_consuming(std::uint32_t channel, bool consuming);
 
+    // The largest message the peer accepts; a larger one is never sent.
+    std::size_t max_message() const { return settings_.max_message; }
+
     std::size_t queued_bytes(std::uint32_t channel) const;
     std::size_t queued_total() const;
     std::size_t outstanding() const;

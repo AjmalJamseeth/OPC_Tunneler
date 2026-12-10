@@ -2,6 +2,7 @@
 // test transport in place of the link. Expected reactions of the server:
 // tests/citations/da-2.05a.md, "Behaviour".
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -56,13 +57,21 @@ public:
         std::uint32_t request_id;  // 0 for messages
         std::string body;
     };
-    void respond(std::uint32_t ch, std::uint16_t type, std::uint32_t id,
-                 const std::string& body) override {
+    conn::SendResult respond(std::uint32_t ch, std::uint16_t type, std::uint32_t id,
+                             const std::string& body) override {
+        if (busy_responses) return conn::SendResult::busy;
         push(Out{ch, type, id, body});
+        return conn::SendResult::sent;
     }
-    void send(std::uint32_t ch, std::uint16_t type, const std::string& body) override {
+    conn::SendResult send(std::uint32_t ch, std::uint16_t type, const std::string& body) override {
+        if (busy_type != 0 && busy_type == type) return conn::SendResult::busy;
         push(Out{ch, type, 0, body});
+        return conn::SendResult::sent;
     }
+    // Review C-02: while set, the channel layer is "full" for messages of
+    // this type, or for responses.
+    std::atomic<std::uint16_t> busy_type{0};
+    std::atomic<bool> busy_responses{false};
     // The response to a request on a channel, waiting up to ms.
     bool response(std::uint32_t ch, std::uint32_t id, std::string* body, unsigned ms = 10000) {
         return wait([&](const Out& o) { return o.channel == ch && o.request_id == id; }, body,
@@ -368,4 +377,306 @@ TEST_CASE("connector.hung_server_blocks_only_its_session") {
     CHECK(b.call(msg::kWrite, w, &we));
     CHECK(rec->response(7, hung_id, &body, 5000));
     connector->close_all();
+}
+
+namespace {
+
+// An Int4 item read from the device through a client session.
+bool read_writable(Client& c, std::uint32_t group, std::uint32_t handle, std::int32_t* out) {
+    codec::Read r;
+    r.server_group = group;
+    r.source = 2;
+    r.handles = {handle};
+    codec::ReadResult rr;
+    if (!c.call(msg::kRead, r, &rr) || rr.items.size() != 1) return false;
+    *out = as_int(rr.items[0].value);
+    return true;
+}
+
+bool write_one(Client& c, std::uint32_t group, std::uint32_t handle, const codec::Value& v,
+               codec::ItemErrors* we) {
+    codec::Write w;
+    w.server_group = group;
+    w.handles = {handle};
+    w.values = {v};
+    return c.call(msg::kWrite, w, we);
+}
+
+codec::Value true_value() {
+    codec::Value t;
+    t.vt = codec::kVtBool;
+    t.bits = 0xFFFF;
+    return t;
+}
+
+}  // namespace
+
+TEST_CASE("connector.queued_write_dropped_on_link_loss") {
+    // Review C-01 (REL-004): a write waiting in a session's queue behind a
+    // hung call when the link breaks is never carried out afterwards.
+    // Shared.Int4 has one value per test-server process, so the second
+    // session sees what the first one wrote.
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    auto connector = conn::Connector::create(rec, lookup);
+    Client a{connector, rec, 7};
+    std::uint32_t ga = 0;
+    std::vector<std::uint32_t> ha;
+    CHECK(open_with_items(a, L"Sim", {L"Hang.Read", L"Shared.Int4"}, &ga, &ha));
+    if (ha.size() != 2) return;
+    codec::ItemErrors we;
+    CHECK(write_one(a, ga, ha[1], int_value(1), &we) && we.result == 0);
+    // A read that hangs, then a write queued behind it.
+    codec::Read r;
+    r.server_group = ga;
+    r.source = 2;
+    r.handles = {ha[0]};
+    connector->on_request(7, msg::kRead, a.next_id++, codec::encode(r));
+    Sleep(300);
+    codec::Write w;
+    w.server_group = ga;
+    w.handles = {ha[1]};
+    w.values = {int_value(4242)};
+    const std::uint32_t write_id = a.next_id++;
+    connector->on_request(7, msg::kWrite, write_id, codec::encode(w));
+    Sleep(100);
+    connector->on_link(false);  // the link breaks
+    // A new session (same server process: session A still holds it) releases
+    // the hang and reads the item.
+    Client c{connector, rec, 11};
+    c.next_id = 5000;
+    std::uint32_t gc = 0;
+    std::vector<std::uint32_t> hc;
+    CHECK(open_with_items(c, L"Sim", {L"Shared.Int4", L"Control.ReleaseHang"}, &gc, &hc));
+    if (hc.size() != 2) return;
+    CHECK(write_one(c, gc, hc[1], true_value(), &we));
+    Sleep(1000);  // session A's read returns; its queue must be gone
+    std::int32_t value = 0;
+    CHECK(read_writable(c, gc, hc[0], &value));
+    std::printf("    Shared.Int4 after the link break: %d (4242 would mean the queued write ran)\n", value);
+    CHECK(value == 1);
+    std::string body;
+    CHECK(!rec->response(7, write_id, &body, 10));  // dropped, never answered with a result
+    connector->close_all();
+}
+
+TEST_CASE("connector.queued_write_refused_after_wait_limit") {
+    // Review C-01 (REL-004, ADR-0025): a write that waited in the queue
+    // longer than write_wait_ms is refused, not carried out late; the same
+    // for an asynchronous write.
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    conn::ConnectorSettings settings;
+    settings.write_wait_ms = 500;
+    auto connector = conn::Connector::create(rec, lookup, settings);
+    Client a{connector, rec, 7};
+    Client b{connector, rec, 9};
+    b.next_id = 1000;
+    std::uint32_t ga = 0;
+    std::uint32_t gb = 0;
+    std::vector<std::uint32_t> ha;
+    std::vector<std::uint32_t> hb;
+    CHECK(open_with_items(a, L"Sim", {L"Hang.Read", L"Shared.Int4"}, &ga, &ha));
+    CHECK(open_with_items(b, L"Sim", {L"Shared.Int4", L"Control.ReleaseHang"}, &gb, &hb));
+    if (ha.size() != 2 || hb.size() != 2) return;
+    codec::ItemErrors we;
+    CHECK(write_one(a, ga, ha[1], int_value(1), &we) && we.result == 0);
+    codec::Read r;
+    r.server_group = ga;
+    r.source = 2;
+    r.handles = {ha[0]};
+    connector->on_request(7, msg::kRead, a.next_id++, codec::encode(r));
+    Sleep(300);
+    // A synchronous and an asynchronous write wait behind the hung read.
+    codec::Write w;
+    w.server_group = ga;
+    w.handles = {ha[1]};
+    w.values = {int_value(4242)};
+    const std::uint32_t write_id = a.next_id++;
+    connector->on_request(7, msg::kWrite, write_id, codec::encode(w));
+    codec::AsyncWrite aw;
+    aw.server_group = ga;
+    aw.transaction = 31;
+    aw.handles = {ha[1]};
+    aw.values = {int_value(5353)};
+    a.send(msg::kAsyncWrite, codec::encode(aw));
+    Sleep(1000);  // longer than write_wait_ms
+    CHECK(write_one(b, gb, hb[1], true_value(), &we));  // release the hang
+    std::string body;
+    CHECK(rec->response(7, write_id, &body, 5000));
+    codec::ItemErrors refused;
+    codec::CodecError e;
+    CHECK(codec::decode(body, &refused, &e));
+    std::printf("    queued WRITE answered 0x%08X\n", refused.result);
+    CHECK(refused.result == codec::TUNNEL_E_TIMEOUT);
+    codec::WriteComplete wc;
+    CHECK(rec->message<codec::WriteComplete>(7, msg::kWriteComplete, &wc,
+                                             [](const codec::WriteComplete& m) { return m.transaction == 31; },
+                                             5000));
+    CHECK(wc.master_error == codec::TUNNEL_E_TIMEOUT);
+    std::int32_t value = 0;
+    CHECK(read_writable(b, gb, hb[0], &value));
+    std::printf("    Shared.Int4 after the refused writes: %d\n", value);
+    CHECK(value == 1);
+    // A write that did not wait is carried out as before.
+    CHECK(write_one(a, ga, ha[1], int_value(77), &we) && we.result == 0);
+    CHECK(read_writable(b, gb, hb[0], &value) && value == 77);
+    connector->close_all();
+}
+
+TEST_CASE("connector.refused_send_is_sent_again") {
+    // Review C-02: a message the channel layer cannot take now is kept and
+    // sent when there is room: a data change (newest value per item), a
+    // response. Nothing is dropped in silence.
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    auto connector = conn::Connector::create(rec, lookup);
+    Client c{connector, rec, 5};
+    std::uint32_t group = 0;
+    std::vector<std::uint32_t> h;
+    CHECK(open_with_items(c, L"Sim", {L"Writable.Int4"}, &group, &h, 50));
+    if (h.size() != 1) return;
+    codec::ItemErrors we;
+    CHECK(write_one(c, group, h[0], int_value(10), &we) && we.result == 0);
+    codec::ItemValues dc;
+    CHECK(rec->message<codec::ItemValues>(5, msg::kDataChange, &dc, [](const codec::ItemValues& m) {
+        return m.transaction == 0 && m.items.size() == 1 && as_int(m.items[0].value) == 10;
+    }));
+    // The channel is full for data changes while the value changes twice.
+    rec->busy_type = msg::kDataChange;
+    CHECK(write_one(c, group, h[0], int_value(11), &we) && we.result == 0);
+    CHECK(write_one(c, group, h[0], int_value(12), &we) && we.result == 0);
+    Sleep(500);  // the server has reported both changes meanwhile
+    rec->busy_type = 0;
+    const ULONGLONG t0 = GetTickCount64();
+    const bool arrived = rec->message<codec::ItemValues>(5, msg::kDataChange, &dc, [](const codec::ItemValues& m) {
+        return m.transaction == 0 && m.items.size() == 1 && as_int(m.items[0].value) == 12;
+    }, 3000);
+    std::printf("    newest value after the channel had room again: %s after %llu ms\n",
+                arrived ? "arrived" : "MISSING", GetTickCount64() - t0);
+    CHECK(arrived);
+    // A response the channel cannot take now arrives later.
+    rec->busy_responses = true;
+    codec::Read r;
+    r.server_group = group;
+    r.source = 2;
+    r.handles = {h[0]};
+    const std::uint32_t id = c.next_id++;
+    connector->on_request(5, msg::kRead, id, codec::encode(r));
+    Sleep(300);
+    rec->busy_responses = false;
+    std::string body;
+    CHECK(rec->response(5, id, &body, 3000));
+    CHECK(connector->dropped_messages() == 0);
+    connector->close_all();
+}
+
+namespace {
+
+int kill_sim_processes() {
+    int killed = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof pe;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+        if (_wcsicmp(pe.szExeFile, L"spancom_opcsim.exe") == 0) {
+            HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
+            if (h != nullptr) {
+                if (TerminateProcess(h, 9)) ++killed;
+                WaitForSingleObject(h, 5000);
+                CloseHandle(h);
+            }
+        }
+    }
+    CloseHandle(snap);
+    return killed;
+}
+
+// The test server refuses the n-th AddGroup after its next start.
+bool refuse_after_restart(DWORD n) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\SpanCOM\\TestSim", 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                        &key, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    const bool ok = RegSetValueExW(key, L"RefuseAddGroup", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&n),
+                                   sizeof n) == ERROR_SUCCESS;
+    RegCloseKey(key);
+    return ok;
+}
+
+}  // namespace
+
+TEST_CASE("connector.group_refused_after_restart_no_crash") {
+    // Review M-01: the real server restarts and refuses one group when the
+    // connector makes it again. Calls on that group are answered with an
+    // error; the service does not crash.
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    conn::ConnectorSettings settings;
+    settings.status_poll_ms = 200;
+    settings.reconnect_first_ms = 200;
+    settings.reconnect_max_ms = 1000;
+    auto connector = conn::Connector::create(rec, lookup, settings);
+    Client c{connector, rec, 3};
+    std::uint32_t ga = 0;
+    std::vector<std::uint32_t> ha;
+    CHECK(open_with_items(c, L"Sim", {L"Writable.Int4"}, &ga, &ha));
+    // A second group, accepted after the restart: shows when it is done.
+    codec::AddGroup ag;
+    ag.name = L"second";
+    ag.update_rate = 1000;
+    ag.client_group = 78;
+    codec::AddGroupResult agr;
+    CHECK(c.call(msg::kAddGroup, ag, &agr) && agr.result == 0);
+    codec::AddItems ai;
+    ai.server_group = agr.server_group;
+    codec::ItemDef d;
+    d.item_id = L"Static.Int4";
+    d.client = 50;
+    ai.items.push_back(d);
+    codec::AddItemsResult air;
+    CHECK(c.call(msg::kAddItems, ai, &air) && air.result == 0 && air.items.size() == 1);
+    if (ha.size() != 1 || air.items.size() != 1) return;
+    CHECK(refuse_after_restart(1));  // the first group made again: ga
+    CHECK(kill_sim_processes() >= 1);
+    // Wait until the second group reads again: the connector has reconnected.
+    codec::Read r;
+    r.server_group = agr.server_group;
+    r.source = 2;
+    r.handles = {air.items[0].server};
+    bool back = false;
+    const ULONGLONG end = GetTickCount64() + 20000;
+    while (!back && GetTickCount64() < end) {
+        codec::ReadResult rr;
+        back = c.call(msg::kRead, r, &rr) && rr.result == 0 && rr.items.size() == 1;
+        if (!back) Sleep(100);
+    }
+    CHECK(back);
+    // Calls on the refused group: answered, no crash.
+    codec::AddItems more;
+    more.server_group = ga;
+    codec::ItemDef d2;
+    d2.item_id = L"Static.R8";
+    d2.client = 60;
+    more.items.push_back(d2);
+    codec::AddItemsResult mr;
+    CHECK(c.call(msg::kAddItems, more, &mr));
+    std::printf("    ADD_ITEMS on the refused group: 0x%08X\n", mr.result);
+    CHECK(FAILED(static_cast<HRESULT>(mr.result)));
+    codec::ItemHandles ih;
+    ih.server_group = ga;
+    ih.handles = {ha[0]};
+    ih.active = false;
+    codec::ItemErrors ie;
+    CHECK(c.call(msg::kSetActive, ih, &ie) && FAILED(static_cast<HRESULT>(ie.result)));
+    CHECK(c.call(msg::kRemoveItems, ih, &ie) && FAILED(static_cast<HRESULT>(ie.result)));
+    codec::SetDatatypes sd;
+    sd.server_group = ga;
+    sd.handles = {ha[0]};
+    sd.types = {5};
+    CHECK(c.call(msg::kSetDatatype, sd, &ie) && FAILED(static_cast<HRESULT>(ie.result)));
+    connector->close_all();
+    kill_sim_processes();
 }

@@ -256,6 +256,7 @@ Error Host::start() {
             }
             connector::ConnectorSettings cs;
             cs.call_timeout_ms = cl.call_timeout_ms;  // the hang guard (REL-005)
+            cs.write_wait_ms = cl.call_timeout_ms / 3;  // review C-01, ADR-0025
             lp.connector = connector::Connector::create(
                 std::make_shared<connector::MuxTransport>(lp.mux),
                 [exposures](const std::wstring& name, connector::Exposure* out) {

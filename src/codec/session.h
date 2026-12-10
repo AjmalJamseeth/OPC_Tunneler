@@ -8,10 +8,12 @@
 // ASYNC_WRITE, REFRESH and CANCEL are messages: their results arrive as
 // READ_COMPLETE, WRITE_COMPLETE, DATA_CHANGE and CANCEL_COMPLETE.
 //
-// Handles: groups and items are named by the real server's handles
-// (server_group, server handles), and the real server reports with the
-// client handles the facade chose (client_group, client handles), which the
-// connector passes to it unchanged. So the connector keeps no handle maps.
+// Handles: groups and items are named by the connector's own handles
+// (server_group, server handles), which it maps to the real server's; they
+// count from 1 in every connector session, so a handle is valid only in the
+// session (and link generation) it came from (review C-03, O-02). The real
+// server reports with the client handles the facade chose (client_group,
+// client handles), which the connector passes to it unchanged.
 //
 // Results are HRESULTs as the real server returned them (u32), or a tunnel
 // error code (codec/tunnel_errors.h). Times are FILETIME values (u64).
