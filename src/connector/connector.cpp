@@ -317,6 +317,31 @@ struct JobTarget {
     }
 };
 
+// Items of an asynchronous write that the item rules refused (WP-3.1,
+// ADR-0029): they were never sent to the real server, and are added to the
+// write's completion when the real server reports it, so the client gets
+// one completion with a result for every item.
+struct DeniedWrites {
+    struct Entry {
+        std::vector<std::uint32_t> clients;
+        std::vector<std::uint32_t> errors;
+    };
+    std::mutex mutex;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, Entry> by_call;  // (client group, transaction)
+    void put(std::uint32_t group, std::uint32_t transaction, Entry e) {
+        std::lock_guard<std::mutex> lock(mutex);
+        by_call[std::make_pair(group, transaction)] = std::move(e);
+    }
+    bool take(std::uint32_t group, std::uint32_t transaction, Entry* out) {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = by_call.find(std::make_pair(group, transaction));
+        if (it == by_call.end()) return false;
+        *out = std::move(it->second);
+        by_call.erase(it);
+        return true;
+    }
+};
+
 // ------------------------------------------------------------ callback sinks
 
 // Receives the real server's callbacks for one session and sends them on.
@@ -326,11 +351,13 @@ public:
     // on_complete(client group, transaction): an asynchronous call has
     // completed (its cancel ID can go, review M-05).
     Sink(std::shared_ptr<Outbox> outbox, std::shared_ptr<ValueCache> cache,
-         std::function<void()> on_shutdown, std::function<void(std::uint32_t, std::uint32_t)> on_complete)
+         std::function<void()> on_shutdown, std::function<void(std::uint32_t, std::uint32_t)> on_complete,
+         std::shared_ptr<DeniedWrites> denied)
         : outbox_(std::move(outbox)),
           cache_(std::move(cache)),
           on_shutdown_(std::move(on_shutdown)),
-          on_complete_(std::move(on_complete)) {}
+          on_complete_(std::move(on_complete)),
+          denied_(std::move(denied)) {}
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (ppv == nullptr) return E_POINTER;
@@ -391,6 +418,12 @@ public:
             m.clients.push_back(clients[i]);
             m.errors.push_back(static_cast<std::uint32_t>(errors[i]));
         }
+        DeniedWrites::Entry refused;
+        if (denied_ && denied_->take(group, transid, &refused) && !refused.clients.empty()) {
+            m.clients.insert(m.clients.end(), refused.clients.begin(), refused.clients.end());
+            m.errors.insert(m.errors.end(), refused.errors.begin(), refused.errors.end());
+            if (SUCCEEDED(error)) m.master_error = static_cast<std::uint32_t>(S_FALSE);
+        }
         outbox_->send(msg::kWriteComplete, codec::encode(m));
         if (on_complete_) on_complete_(group, transid);
         return S_OK;
@@ -417,6 +450,7 @@ private:
     std::shared_ptr<ValueCache> cache_;
     std::function<void()> on_shutdown_;
     std::function<void(std::uint32_t, std::uint32_t)> on_complete_;
+    std::shared_ptr<DeniedWrites> denied_;
 };
 
 // A call that failed because the real server process has gone (RPC_E_ and
@@ -802,7 +836,8 @@ private:
             outbox_, cache_, [target, self] { target->send([self] { self->mark_down(); }); },
             [target, self](std::uint32_t client_group, std::uint32_t transaction) {
                 target->send([self, client_group, transaction] { self->forget_cancel(client_group, transaction); });
-            }));
+            },
+            denied_));
         ComPtr<IConnectionPointContainer> cpc;
         shutdown_point_.Reset();
         shutdown_cookie_ = 0;
@@ -869,15 +904,23 @@ private:
     // handles, with their positions in v. The others are answered here with
     // OPC_E_INVALIDHANDLE and never sent: no value is reserved as "invalid"
     // in DA 2.05a, so a made-up handle could name a real item (review M-11).
+    // With a write rule (WP-3.1, SEC-007), items it does not allow are left
+    // out too and answered with TUNNEL_E_RULE_DENIED: never sent.
     struct Known {
         std::vector<opc::OPCHANDLE> real;
         std::vector<std::size_t> at;
+        std::vector<std::uint32_t> local;  // per item of v: the error when left out
     };
-    static Known known_items(const Group& g, const std::vector<std::uint32_t>& v) {
+    Known known_items(const Group& g, const std::vector<std::uint32_t>& v, bool write = false) const {
         Known k;
+        k.local.assign(v.size(), static_cast<std::uint32_t>(opc::OPC_E_INVALIDHANDLE));
         for (std::size_t i = 0; i < v.size(); ++i) {
             auto it = g.rec.find(v[i]);
             if (it == g.rec.end() || !it->second.known) continue;
+            if (write && rules_ && !rules_->allows(security::RuleOp::write, it->second.def.item_id)) {
+                k.local[i] = codec::TUNNEL_E_RULE_DENIED;
+                continue;
+            }
             k.real.push_back(it->second.real);
             k.at.push_back(i);
         }
@@ -885,7 +928,8 @@ private:
     }
     // Per-item errors for all of v from those of the known ones.
     static std::vector<std::uint32_t> all_errors(std::size_t n, const Known& k, const HRESULT* known_errors) {
-        std::vector<std::uint32_t> out(n, static_cast<std::uint32_t>(opc::OPC_E_INVALIDHANDLE));
+        std::vector<std::uint32_t> out = k.local;
+        out.resize(n, static_cast<std::uint32_t>(opc::OPC_E_INVALIDHANDLE));
         for (std::size_t j = 0; j < k.at.size(); ++j) {
             out[k.at[j]] = known_errors != nullptr ? static_cast<std::uint32_t>(known_errors[j]) : 0;
         }
@@ -970,6 +1014,8 @@ private:
     ComPtr<IConnectionPoint> shutdown_point_;
     DWORD shutdown_cookie_ = 0;
     bool read_only_ = true;
+    std::shared_ptr<const security::ItemRules> rules_;  // null: no item rules (WP-3.1)
+    std::shared_ptr<DeniedWrites> denied_ = std::make_shared<DeniedWrites>();
     std::map<std::uint32_t, Group> groups_;  // by the connector's group handle
     std::uint32_t next_group_ = 1;
 };
@@ -1283,6 +1329,7 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
         ack.result = known ? static_cast<std::uint32_t>(hr) : codec::TUNNEL_E_SERVER_UNAVAILABLE;
         if (server_) {
             read_only_ = exposure.read_only;
+            rules_ = exposure.rules;
             prog_id_ = exposure.prog_id;
             client_name_ = m.client_name;
             lcid_ = m.lcid;
@@ -1423,54 +1470,72 @@ void Connector::Session::do_add_items(std::uint32_t id, const codec::AddItems& m
         respond(response, id, codec::encode(r));
         return;
     }
+    // The read rule (SEC-007, WP-3.1): an item that may not be read is refused
+    // here, per item, and never reaches the real server; never added, it can
+    // be neither read nor subscribed.
+    std::vector<std::size_t> allowed;
+    for (std::size_t i = 0; i < m.items.size(); ++i) {
+        if (!rules_ || rules_->allows(security::RuleOp::read, m.items[i].item_id)) allowed.push_back(i);
+    }
+    r.items.resize(m.items.size());
+    for (codec::ItemResult& it : r.items) it.error = codec::TUNNEL_E_RULE_DENIED;
+    if (allowed.empty()) {
+        r.result = static_cast<std::uint32_t>(S_FALSE);
+        respond(response, id, codec::encode(r));
+        return;
+    }
     std::vector<std::wstring> paths;
     std::vector<std::wstring> ids;
     std::vector<std::string> blobs;
-    for (const codec::ItemDef& d : m.items) {
-        paths.push_back(d.access_path);
-        ids.push_back(d.item_id);
-        blobs.push_back(d.blob);
+    for (std::size_t i : allowed) {
+        paths.push_back(m.items[i].access_path);
+        ids.push_back(m.items[i].item_id);
+        blobs.push_back(m.items[i].blob);
     }
-    std::vector<opc::OPCITEMDEF> defs(m.items.size());
-    for (std::size_t i = 0; i < m.items.size(); ++i) {
-        defs[i] = opc::OPCITEMDEF();
-        defs[i].szAccessPath = &paths[i][0];
-        defs[i].szItemID = &ids[i][0];
-        defs[i].bActive = m.items[i].active ? TRUE : FALSE;
-        defs[i].hClient = m.items[i].client;
-        defs[i].dwBlobSize = static_cast<DWORD>(blobs[i].size());
-        defs[i].pBlob = blobs[i].empty() ? nullptr : reinterpret_cast<BYTE*>(&blobs[i][0]);
-        defs[i].vtRequestedDataType = m.items[i].requested_type;
+    std::vector<opc::OPCITEMDEF> defs(allowed.size());
+    for (std::size_t j = 0; j < allowed.size(); ++j) {
+        const codec::ItemDef& d = m.items[allowed[j]];
+        defs[j] = opc::OPCITEMDEF();
+        defs[j].szAccessPath = &paths[j][0];
+        defs[j].szItemID = &ids[j][0];
+        defs[j].bActive = d.active ? TRUE : FALSE;
+        defs[j].hClient = d.client;
+        defs[j].dwBlobSize = static_cast<DWORD>(blobs[j].size());
+        defs[j].pBlob = blobs[j].empty() ? nullptr : reinterpret_cast<BYTE*>(&blobs[j][0]);
+        defs[j].vtRequestedDataType = d.requested_type;
     }
     CoArray<opc::OPCITEMRESULT> results;
     CoArray<HRESULT> errors;
     const DWORD n = static_cast<DWORD>(defs.size());
-    const HRESULT hr =
+    HRESULT hr =
         validate ? g->items->ValidateItems(n, defs.data(), blob_update ? TRUE : FALSE,
                                            results.out(), errors.out())
                  : g->items->AddItems(n, defs.data(), results.out(), errors.out());
+    if (SUCCEEDED(hr) && allowed.size() != m.items.size()) hr = S_FALSE;
     r.result = static_cast<std::uint32_t>(hr);
-    if (SUCCEEDED(hr) && results.p != nullptr && errors.p != nullptr) {
-        r.items.resize(n);
-        for (DWORD i = 0; i < n; ++i) {
+    if (FAILED(hr) || results.p == nullptr || errors.p == nullptr) {
+        r.items.clear();
+    } else {
+        for (DWORD j = 0; j < n; ++j) {
+            const std::size_t i = allowed[j];
             codec::ItemResult& it = r.items[i];
-            it.error = static_cast<std::uint32_t>(errors.p[i]);
-            if (!validate && SUCCEEDED(errors.p[i])) {
+            it.error = static_cast<std::uint32_t>(errors.p[j]);
+            if (!validate && SUCCEEDED(errors.p[j])) {
                 Item rec;
-                rec.real = results.p[i].hServer;
+                rec.real = results.p[j].hServer;
                 rec.def = m.items[i];
                 const std::uint32_t mine = g->next_item++;
                 g->rec[mine] = rec;
                 it.server = mine;
             }
-            it.canonical_type = results.p[i].vtCanonicalDataType;
-            it.access_rights = results.p[i].dwAccessRights;
+            it.canonical_type = results.p[j].vtCanonicalDataType;
+            it.access_rights = results.p[j].dwAccessRights;
             // The server fills dwCount results (DA 2.05a, 4.5.2.1); the
             // analyser cannot see that through the COM call.
 #pragma warning(suppress : 6001)
-            BYTE* const blob = results.p[i].pBlob;
+            BYTE* const blob = results.p[j].pBlob;
             if (blob != nullptr) {
-                it.blob.assign(reinterpret_cast<const char*>(blob), results.p[i].dwBlobSize);
+                it.blob.assign(reinterpret_cast<const char*>(blob), results.p[j].dwBlobSize);
                 CoTaskMemFree(blob);
             }
         }
@@ -1597,7 +1662,7 @@ void Connector::Session::do_write(std::uint32_t id, const codec::Write& m) {
         r.result = codec::TUNNEL_E_READ_ONLY;
         r.errors.assign(m.handles.size(), codec::TUNNEL_E_READ_ONLY);
     } else {
-        const Known k = known_items(*g, m.handles);
+        const Known k = known_items(*g, m.handles, true);  // the write rule (SEC-007)
         std::vector<opc::OPCHANDLE> h = k.real;
         const DWORD n = static_cast<DWORD>(h.size());
         std::vector<VARIANT> values(n);
@@ -1715,6 +1780,12 @@ void Connector::Session::do_browse(std::uint32_t id, const codec::Browse& m) {
     }
     HRESULT hr = E_INVALIDARG;
     std::wstring text = m.text;
+    // The browse rule (SEC-007, WP-3.1) on an item ID named in the request.
+    if (rules_ && m.op == codec::kBrowseAccessPaths && !rules_->allows(security::RuleOp::browse, text)) {
+        r.result = codec::TUNNEL_E_RULE_DENIED;
+        respond(msg::kBrowseResult, id, codec::encode(r));
+        return;
+    }
     switch (m.op) {
     case codec::kBrowseOrganization: {
         opc::OPCNAMESPACETYPE t = opc::OPC_NS_FLAT;
@@ -1736,6 +1807,23 @@ void Connector::Session::do_browse(std::uint32_t id, const codec::Browse& m) {
             const HRESULT all = read_all(e.Get(), &r.strings);
             if (FAILED(all)) hr = all;
         }
+        if (SUCCEEDED(hr) && rules_ && m.op == codec::kBrowseItemIds && m.kind != opc::OPC_BRANCH) {
+            // Items the browse rule does not allow are left out (SEC-007).
+            // A flat browse names items by their IDs; a leaf browse by short
+            // names, whose IDs come from GetItemID. Branches are always shown.
+            std::vector<std::wstring> kept;
+            for (std::wstring& name : r.strings) {
+                std::wstring item_id = name;
+                if (m.kind != opc::OPC_FLAT) {
+                    LPWSTR full = nullptr;
+                    if (SUCCEEDED(browse_->GetItemID(&name[0], &full)) && full != nullptr) item_id = full;
+                    CoTaskMemFree(full);
+                }
+                if (rules_->allows(security::RuleOp::browse, item_id)) kept.push_back(std::move(name));
+            }
+            r.strings.swap(kept);
+            if (r.strings.empty()) hr = S_FALSE;  // nothing to enumerate (DA 4.4.8.3)
+        }
         break;
     }
     case codec::kBrowseGetItemId: {
@@ -1743,6 +1831,10 @@ void Connector::Session::do_browse(std::uint32_t id, const codec::Browse& m) {
         hr = browse_->GetItemID(&text[0], &out);
         if (SUCCEEDED(hr) && out != nullptr) r.item_id = out;
         CoTaskMemFree(out);
+        if (SUCCEEDED(hr) && rules_ && !rules_->allows(security::RuleOp::browse, r.item_id)) {
+            r.item_id.clear();  // the ID of an item the browse rule does not allow (SEC-007)
+            hr = static_cast<HRESULT>(codec::TUNNEL_E_RULE_DENIED);
+        }
         break;
     }
     default:
@@ -1757,6 +1849,12 @@ void Connector::Session::do_properties(std::uint32_t id, const codec::GetPropert
     codec::Properties r;
     if (!properties_) {
         r.result = static_cast<std::uint32_t>(E_NOINTERFACE);
+        respond(msg::kProperties, id, codec::encode(r));
+        return;
+    }
+    if (rules_ && !rules_->allows(security::RuleOp::read, m.item_id)) {
+        // The properties of an item that may not be read (SEC-007, WP-3.1).
+        r.result = codec::TUNNEL_E_RULE_DENIED;
         respond(msg::kProperties, id, codec::encode(r));
         return;
     }
@@ -1859,7 +1957,16 @@ void Connector::Session::do_async_write(const codec::AsyncWrite& m) {
     if (read_only_) {
         hr = static_cast<HRESULT>(codec::TUNNEL_E_READ_ONLY);
     } else if (g != nullptr && g->async && !m.handles.empty()) {
-        const Known k = known_items(*g, m.handles);
+        const Known k = known_items(*g, m.handles, true);  // the write rule (SEC-007)
+        // Items the rule refused: reported in the completion (ADR-0029).
+        DeniedWrites::Entry refused;
+        for (std::size_t i = 0; i < m.handles.size(); ++i) {
+            if (k.local[i] != codec::TUNNEL_E_RULE_DENIED) continue;
+            auto it = g->rec.find(m.handles[i]);
+            if (it == g->rec.end()) continue;
+            refused.clients.push_back(it->second.def.client);
+            refused.errors.push_back(codec::TUNNEL_E_RULE_DENIED);
+        }
         std::vector<opc::OPCHANDLE> h = k.real;
         const DWORD n = static_cast<DWORD>(h.size());
         std::vector<VARIANT> values(n);
@@ -1870,15 +1977,33 @@ void Connector::Session::do_async_write(const codec::AsyncWrite& m) {
                 converted = false;
             }
         }
-        if (n == 0) {
+        if (n == 0 && !refused.clients.empty()) {
+            // Every known item refused by the rule: the completion comes from
+            // here; the real server is not called.
+            codec::WriteComplete c;
+            c.client_group = g->def.client_group;
+            c.transaction = m.transaction;
+            c.master_error = static_cast<std::uint32_t>(S_FALSE);
+            c.clients = refused.clients;
+            c.errors = refused.errors;
+            outbox_->send(msg::kWriteComplete, codec::encode(c));
+            hr = S_OK;
+        } else if (n == 0) {
             hr = opc::OPC_E_INVALIDHANDLE;  // nothing known (review M-11)
         } else if (!converted) {
             hr = static_cast<HRESULT>(codec::TUNNEL_E_TYPE_NOT_SUPPORTED);
         } else {
+            const bool any_refused = !refused.clients.empty();
+            if (any_refused) denied_->put(g->def.client_group, m.transaction, refused);
             DWORD cancel = 0;
             CoArray<HRESULT> errors;
             hr = g->async->Write(n, h.data(), values.data(), m.transaction, &cancel, errors.out());
-            if (SUCCEEDED(hr)) g->cancel_ids[m.transaction] = cancel;
+            if (SUCCEEDED(hr)) {
+                g->cancel_ids[m.transaction] = cancel;
+            } else if (any_refused) {
+                DeniedWrites::Entry dropped;
+                denied_->take(g->def.client_group, m.transaction, &dropped);
+            }
         }
         for (VARIANT& v : values) VariantClear(&v);
     }

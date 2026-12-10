@@ -8,6 +8,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -18,6 +19,7 @@
 #include "codec/session.h"
 #include "codec/tunnel_errors.h"
 #include "connector/connector.h"
+#include "opc/opc_da.h"
 #include "opc/opc_error.h"
 #include "opcsim_ids.h"
 #include "testrunner.h"
@@ -149,6 +151,33 @@ bool lookup(const std::wstring& name, conn::Exposure* out) {
     if (name == L"Sim32") {  // the 32-bit in-process test server (WP-2.10)
         out->prog_id = L"SpanCOM.TestSim32.1";
         out->read_only = false;
+        return true;
+    }
+    if (name == L"SimRules") {  // WP-3.1, TC-210
+        static const std::shared_ptr<const spancom::security::ItemRules> rules =
+            std::make_shared<const spancom::security::ItemRules>(spancom::security::ItemRules::from_lists(
+                {"*"}, {"*", "!Static.R8"}, {"Writable.*", "!Writable.R8"}));
+        out->prog_id = L"SpanCOM.TestSim.1";
+        out->read_only = false;
+        out->rules = rules;
+        return true;
+    }
+    if (name == L"SimBrowse") {  // WP-3.1: the browse rule
+        static const std::shared_ptr<const spancom::security::ItemRules> rules =
+            std::make_shared<const spancom::security::ItemRules>(
+                spancom::security::ItemRules::from_lists({"*", "!Static.*"}, {"*"}, {"*"}));
+        out->prog_id = L"SpanCOM.TestSim.1";
+        out->read_only = false;
+        out->rules = rules;
+        return true;
+    }
+    if (name == L"SimReadOnlyRules") {  // WP-3.1: order of checks
+        static const std::shared_ptr<const spancom::security::ItemRules> rules =
+            std::make_shared<const spancom::security::ItemRules>(
+                spancom::security::ItemRules::from_lists({"*"}, {"*"}, {"*"}));
+        out->prog_id = L"SpanCOM.TestSim.1";
+        out->read_only = true;
+        out->rules = rules;
         return true;
     }
     if (name == L"SimReadOnly") {
@@ -806,4 +835,253 @@ TEST_CASE("connector.close_all_waits_for_sessions_stopping_after_link_loss") {
     std::printf("    close_all after the link loss returned after %llu ms (the hang was released after 1000 ms)\n", took);
     CHECK(took >= 800);
     other->close_all();
+}
+
+namespace {
+
+codec::Value r8_value(double d) {
+    codec::Value x;
+    x.vt = codec::kVtR8;
+    std::memcpy(&x.bits, &d, sizeof d);
+    return x;
+}
+
+std::int32_t write_count(Client& c, std::uint32_t group, std::uint32_t handle) {
+    std::int32_t v = -1;
+    read_writable(c, group, handle, &v);
+    return v;
+}
+
+}  // namespace
+
+TEST_CASE("connector.tc209_read_only_exposure") {
+    // TC-209 (SEC-006): synchronous and asynchronous writes on a read-only
+    // exposure are refused at the server-side node; the server is never
+    // called (its write count stays 0).
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    auto connector = conn::Connector::create(rec, lookup);
+    Client c{connector, rec, 1};
+    std::uint32_t group = 0;
+    std::vector<std::uint32_t> h;
+    CHECK(open_with_items(c, L"SimReadOnly", {L"Writable.Int4", L"Control.WriteCount"}, &group, &h));
+    if (h.size() != 2) return;
+    codec::ItemErrors we;
+    CHECK(write_one(c, group, h[0], int_value(5), &we));
+    CHECK(we.result == codec::TUNNEL_E_READ_ONLY);
+    CHECK(we.errors.size() == 1 && we.errors[0] == codec::TUNNEL_E_READ_ONLY);
+    codec::AsyncWrite aw;
+    aw.server_group = group;
+    aw.transaction = 21;
+    aw.handles = {h[0]};
+    aw.values = {int_value(6)};
+    c.send(msg::kAsyncWrite, codec::encode(aw));
+    codec::WriteComplete wc;
+    CHECK(rec->message<codec::WriteComplete>(1, msg::kWriteComplete, &wc,
+                                             [](const codec::WriteComplete& m) { return m.transaction == 21; }));
+    CHECK(wc.master_error == codec::TUNNEL_E_READ_ONLY);
+    const std::int32_t writes = write_count(c, group, h[1]);
+    std::printf("    TC-209: sync write 0x%08X, async write completion 0x%08X, writes at the server: %d\n", we.result,
+                wc.master_error, writes);
+    CHECK(writes == 0);
+    connector->close_all();
+}
+
+TEST_CASE("connector.tc210_item_rules") {
+    // TC-210 (SEC-007, ADR-0028): read allowed, write denied by pattern. The
+    // read succeeds; the write is refused per item; mixed calls return
+    // per-item results. Rules: read "*" and "!Static.R8"; write "Writable.*"
+    // and "!Writable.R8".
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    auto connector = conn::Connector::create(rec, lookup);
+    Client c{connector, rec, 1};
+    codec::Open open;
+    open.exposure = L"SimRules";
+    codec::OpenAck ack;
+    CHECK(c.call(msg::kOpen, open, &ack) && ack.result == 0);
+    codec::AddGroup ag;
+    ag.name = L"g";
+    ag.update_rate = 1000;
+    ag.client_group = 77;
+    codec::AddGroupResult agr;
+    CHECK(c.call(msg::kAddGroup, ag, &agr) && agr.result == 0);
+    // AddItems: Static.R8 may not be read, so it is refused per item.
+    codec::AddItems ai;
+    ai.server_group = agr.server_group;
+    const wchar_t* ids[] = {L"Writable.Int4", L"Writable.R8", L"Static.R8", L"Control.WriteCount"};
+    for (int i = 0; i < 4; ++i) {
+        codec::ItemDef d;
+        d.item_id = ids[i];
+        d.client = static_cast<std::uint32_t>(10 + i);
+        ai.items.push_back(d);
+    }
+    codec::AddItemsResult air;
+    CHECK(c.call(msg::kAddItems, ai, &air));
+    CHECK(air.result == static_cast<std::uint32_t>(S_FALSE) && air.items.size() == 4);
+    if (air.items.size() != 4) return;
+    CHECK(air.items[0].error == 0 && air.items[1].error == 0 && air.items[3].error == 0);
+    CHECK(air.items[2].error == codec::TUNNEL_E_RULE_DENIED);
+    const std::uint32_t g = agr.server_group;
+    const std::uint32_t h_int = air.items[0].server;
+    const std::uint32_t h_r8 = air.items[1].server;
+    const std::uint32_t h_count = air.items[3].server;
+    // Read allowed.
+    std::int32_t v = 0;
+    CHECK(read_writable(c, g, h_int, &v));
+    // Mixed synchronous write: Writable.Int4 written, Writable.R8 refused.
+    codec::Write w;
+    w.server_group = g;
+    w.handles = {h_int, h_r8};
+    w.values = {int_value(5), r8_value(2.5)};
+    codec::ItemErrors we;
+    CHECK(c.call(msg::kWrite, w, &we));
+    CHECK(we.result == static_cast<std::uint32_t>(S_FALSE));
+    CHECK(we.errors.size() == 2 && we.errors[0] == 0 && we.errors[1] == codec::TUNNEL_E_RULE_DENIED);
+    CHECK(read_writable(c, g, h_int, &v) && v == 5);
+    CHECK(write_count(c, g, h_count) == 1);  // only the allowed item reached the server
+    // Mixed asynchronous write: one completion with a result for each item.
+    codec::AsyncWrite aw;
+    aw.server_group = g;
+    aw.transaction = 41;
+    aw.handles = {h_int, h_r8};
+    aw.values = {int_value(6), r8_value(3.5)};
+    c.send(msg::kAsyncWrite, codec::encode(aw));
+    codec::WriteComplete wc;
+    CHECK(rec->message<codec::WriteComplete>(1, msg::kWriteComplete, &wc,
+                                             [](const codec::WriteComplete& m) { return m.transaction == 41; }));
+    CHECK(wc.master_error == static_cast<std::uint32_t>(S_FALSE));
+    bool int_ok = false;
+    bool r8_refused = false;
+    for (std::size_t i = 0; i < wc.clients.size() && i < wc.errors.size(); ++i) {
+        if (wc.clients[i] == 10 && wc.errors[i] == 0) int_ok = true;
+        if (wc.clients[i] == 11 && wc.errors[i] == codec::TUNNEL_E_RULE_DENIED) r8_refused = true;
+    }
+    CHECK(int_ok && r8_refused);
+    // An asynchronous write of only the refused item: the server is not called.
+    aw.transaction = 42;
+    aw.handles = {h_r8};
+    aw.values = {r8_value(4.5)};
+    c.send(msg::kAsyncWrite, codec::encode(aw));
+    CHECK(rec->message<codec::WriteComplete>(1, msg::kWriteComplete, &wc,
+                                             [](const codec::WriteComplete& m) { return m.transaction == 42; }));
+    CHECK(wc.clients.size() == 1 && wc.errors.size() == 1 && wc.errors[0] == codec::TUNNEL_E_RULE_DENIED);
+    const std::int32_t writes = write_count(c, g, h_count);
+    std::printf("    TC-210: AddItems S_FALSE (Static.R8 refused); mixed write S_FALSE [0, rule]; "
+                "async completion with both items; writes at the server: %d (2 expected)\n", writes);
+    CHECK(writes == 2);
+    // The properties of an item that may not be read.
+    codec::GetProperties gp;
+    gp.op = codec::kPropertiesQuery;
+    gp.item_id = L"Static.R8";
+    codec::Properties pr;
+    CHECK(c.call(msg::kGetProperties, gp, &pr) && pr.result == codec::TUNNEL_E_RULE_DENIED);
+    connector->close_all();
+}
+
+namespace {
+
+int count_sim_processes() {
+    int n = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return -1;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof pe;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+        if (_wcsicmp(pe.szExeFile, L"spancom_opcsim.exe") == 0) ++n;
+    }
+    CloseHandle(snap);
+    return n;
+}
+
+bool browse(Client& c, std::uint8_t op, std::uint32_t kind, const std::wstring& text, codec::BrowseResult* r) {
+    codec::Browse m;
+    m.op = op;
+    m.kind = kind;
+    m.text = text;
+    return c.call(msg::kBrowse, m, r);
+}
+
+bool contains_prefix(const std::vector<std::wstring>& v, const std::wstring& prefix) {
+    for (const std::wstring& x : v) {
+        if (x.compare(0, prefix.size(), prefix) == 0) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("connector.tc208_exposure_list") {
+    // TC-208 (SEC-005): a peer opens a server that is not exposed to it. It
+    // is refused, and the server is never started.
+    SimRegistration reg;
+    kill_sim_processes();
+    auto rec = std::make_shared<Recorder>();
+    auto connector = conn::Connector::create(rec, lookup);
+    Client c{connector, rec, 1};
+    codec::Open open;
+    open.exposure = L"SpanCOM.TestSim.1";  // registered on this computer, but not exposed
+    codec::OpenAck ack;
+    CHECK(c.call(msg::kOpen, open, &ack));
+    Sleep(500);
+    const int running = count_sim_processes();
+    std::printf("    TC-208: OPEN of a server not exposed: 0x%08X; test server processes running: %d\n", ack.result,
+                running);
+    CHECK(ack.result == codec::TUNNEL_E_NOT_EXPOSED);
+    CHECK(running == 0);
+    connector->close_all();
+}
+
+TEST_CASE("connector.browse_rule_filters_items") {
+    // SEC-007, WP-3.1: the browse rule "*" and "!Static.*". Items under
+    // Static are left out of flat and leaf browsing, their IDs are refused;
+    // branches are shown.
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    auto connector = conn::Connector::create(rec, lookup);
+    Client c{connector, rec, 1};
+    codec::Open open;
+    open.exposure = L"SimBrowse";
+    codec::OpenAck ack;
+    CHECK(c.call(msg::kOpen, open, &ack) && ack.result == 0);
+    codec::BrowseResult flat;
+    CHECK(browse(c, codec::kBrowseItemIds, spancom::opc::OPC_FLAT, L"", &flat));
+    CHECK(flat.result == 0);
+    CHECK(contains_prefix(flat.strings, L"Writable."));
+    CHECK(!contains_prefix(flat.strings, L"Static."));
+    codec::BrowseResult branches;
+    CHECK(browse(c, codec::kBrowseItemIds, spancom::opc::OPC_BRANCH, L"", &branches));
+    bool static_branch = false;
+    for (const std::wstring& x : branches.strings) static_branch = static_branch || x == L"Static";
+    CHECK(static_branch);
+    codec::BrowseResult moved;
+    CHECK(browse(c, codec::kBrowseChangePosition, spancom::opc::OPC_BROWSE_DOWN, L"Static", &moved) &&
+          moved.result == 0);
+    codec::BrowseResult leaves;
+    CHECK(browse(c, codec::kBrowseItemIds, spancom::opc::OPC_LEAF, L"", &leaves));
+    std::printf("    flat: %zu items, none under Static; Static leaves: %zu, result 0x%08X\n", flat.strings.size(),
+                leaves.strings.size(), leaves.result);
+    CHECK(leaves.result == static_cast<std::uint32_t>(S_FALSE) && leaves.strings.empty());
+    codec::BrowseResult id;
+    CHECK(browse(c, codec::kBrowseGetItemId, 0, L"Int4", &id));
+    CHECK(id.result == codec::TUNNEL_E_RULE_DENIED && id.item_id.empty());
+    connector->close_all();
+}
+
+TEST_CASE("connector.order_of_checks_read_only_before_rules") {
+    // Part 2, 5.9: exposure, then read-only, then the item rule. A write on
+    // a read-only exposure whose rules would allow it is refused as
+    // read-only.
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    auto connector = conn::Connector::create(rec, lookup);
+    Client c{connector, rec, 1};
+    std::uint32_t group = 0;
+    std::vector<std::uint32_t> h;
+    CHECK(open_with_items(c, L"SimReadOnlyRules", {L"Writable.Int4"}, &group, &h));
+    if (h.size() != 1) return;
+    codec::ItemErrors we;
+    CHECK(write_one(c, group, h[0], int_value(5), &we));
+    CHECK(we.result == codec::TUNNEL_E_READ_ONLY);
+    connector->close_all();
 }

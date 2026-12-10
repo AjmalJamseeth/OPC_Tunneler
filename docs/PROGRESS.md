@@ -4,16 +4,11 @@
 
 **10 December 2026: Phase 2 finished (except WP-2.6, DA 3.0, parked by the owner until he has the specification); gate G-3 passed. Phase 3 under the owner exception ADR-0027.**
 
-- **Now:** WP-3.1, exposure list, read-only exposures and item rules (SEC-005 to SEC-007). Branch `wp/3.1-access-rules`.
-  - [x] 1. Brief (`docs/wp/WP-3.1.md`), ADR-0028 (rule pattern syntax, provisional), progress
-  - [x] 2. The rule matcher and its tests
-  - [ ] 3. Read, write and properties rules in the connector; TC-209, TC-210
-  - [ ] 4. Browse filtering; TC-208; order of checks
-  - [ ] 5. Full run; merge
-- **Then:** WP-3.2 (audit log) and WP-3.3 (store-and-forward buffer), under ADR-0027.
+- **Now:** WP-3.2, audit log with the calling Windows account; a write is refused if its audit record cannot be written (SEC-008). Branch `wp/3.2-audit`; the brief is the first sub-task.
+- **Then:** WP-3.3 (store-and-forward buffer), under ADR-0027.
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; the allow-list fix.
-- **Last full run (`build.cmd full`, WP-2.10 merge):** `100% tests passed, 0 tests failed out of 278` in the legacy, modern and AddressSanitizer builds, 7/7 in modern-com32; all three static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; the allow-list fix.
+- **Last full run (`build.cmd full`, WP-3.1 merge):** `100% tests passed, 0 tests failed out of 287` in the legacy, modern and AddressSanitizer builds, 7/7 in modern-com32; all three static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -81,6 +76,7 @@
   - `docs/adr/ADR-0023-public-groups-absent.md`: confirm that public groups are simply absent (the interfaces are not offered; recommended), or ask for interfaces that answer "not implemented" to every call.
   - `docs/adr/ADR-0024-item-attributes-message.md`: for information. One protocol message added for the item enumerator, so that engineering units come from the real server.
   - `docs/adr/ADR-0016-shared-io-and-timer-threads.md`: for information only. The links share threads instead of one thread per link; nothing visible changes.
+- **TC-407 right after a fresh build (for information; one decision).** TC-407 (the hung-server test) has the shortest time limits in the suite: 2 s to open a session. In 5 of about 12 full runs it failed straight after the programs were rebuilt, and it passed every time it was run alone or re-run without rebuilding. The scanner on the laptop (Kaspersky) checks each freshly built program when it first starts: a fresh copy of the test server took 385 ms to start, a second start 80 ms. The test is not changed. If you agree, add an exclusion for `D:\Dev\OPC_Tunneler\build` in the scanner. That is your security setting, so it is your decision. Otherwise the sessions re-run the tests and report both runs.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.
   - What the tunnel guarantees instead (NFR-003):
@@ -104,6 +100,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 3.1 | Done | 11 Dec 2026 | Exposure list, read-only exposures and item rules on the server-side node (SEC-005 to SEC-007): TC-208 to TC-210 pass; browse filtering; order of checks. ADR-0028 (pattern syntax) and ADR-0029 (refusals of asynchronous writes in the completion), provisional. Full run 287/287 in all three builds |
 | 2.10 | Done | 10 Dec 2026 | 32-bit helper `spancom-com32.exe` for 32-bit in-process servers in the modern build (TUN-007); third preset modern-com32 (ADR-0026). Found and fixed: the connector's stop did not wait for sessions stopping after a link loss; the initial callback after a late Advise was lost through the tunnel (DA 4.5.6.3), which explains the intermittent TC-407 failures. Full run 278/278 in all three builds |
 | 2.13 | Done | 10 Dec 2026 | Independent review of COM, threading and lifetime: 3 critical, 11 major, 10 minor, 6 notes. Closed: queued writes never carried out late (ADR-0025), refused sends kept and resent, handles bound to the session generation, rebuild retries, exactly-once completions, exception guards, bounded callback queue, and more; M-09 waits for an owner lab check. TC-315 one hour: 0 differences. Full run 275/275 in all three builds |
 | 2.12 | Done (TC-314 open: tool) | 10 Dec 2026 | Conformance for DA 2.05a. Public groups are absent (TC-313, ADR-0023). Group and item enumerators added (item attributes come from the real server, ADR-0024), plus CloneGroup and the connection-point enumerators. TC-315: the short version gives 0 differences in every run; the one-hour run now retries server start-up, logged (test change disclosed in the brief). Full run 266/266 in all three builds |
