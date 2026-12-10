@@ -337,7 +337,7 @@
 
 ## Closure
 
-Added by the author. "Test" names the new test. Where possible, each test was written against the old code before the fix (see "Test changes, disclosed" for the exceptions). Line numbers refer to the review commit `686c284`.
+Added by the author. "Test" names the new test. How the new tests behaved against the old code, and every change to a test, is listed after the table. Line numbers refer to the review commit `686c284`.
 
 | ID | How it was closed | Test |
 |---|---|---|
@@ -371,3 +371,23 @@ Added by the author. "Test" names the new test. Where possible, each test was wr
 | O-04 | Recorded as a decision for the owner (no shutdown notice when the tunnel service itself stops). | — |
 | O-05 | Recorded for the performance work (Phase 4). | — |
 | O-06 | Recorded; LIST_SERVERS is rare (an engineering action). | — |
+
+### Tests run against the old code
+
+The new facade tests were built against the code of the review commit, with the new test-server items (a separate copy of the repository), and all four failed there:
+- `facade.rebuild_refused_group_never_uses_old_handles`: the write to the refused group succeeded and landed on the third group's item (4242); RemoveGroup of the refused group removed the third group.
+- `facade.rebuild_retried_after_refused_group_and_open`: neither session came back within 20 s.
+- `facade.async_completion_once_and_cancel_ids_released`: two completions for one write; Cancel2 of a finished call returned S_OK.
+- `facade.set_name_then_reuse_equal_to_direct`: the tunnel answered OPC_E_DUPLICATENAME where a direct connection gave S_OK.
+
+The connector tests (C-01, C-02, M-01) and `facade.blocked_client_queue_bounded` (M-07) need interfaces added by the fixes: `SendResult`, `write_wait_ms`, `dropped_messages`, `set_callback_queue_limit`. They cannot be compiled against the old code. What they observe is described with each test.
+
+### Test changes, disclosed
+
+- **No existing test was changed.** The connector suite's test transport (`Recorder`) now returns a `SendResult` and can play "busy", because the transport interface changed (C-02). What existing tests expect is unchanged.
+- **New tests corrected before they first passed:**
+  - The C-01 tests first read the item back through a second server object. In the test server every server object has its own values, so the read showed 0 instead of the baseline 1 (the refused writes had visibly not run: no 4242 or 5353). The test server got one process-wide item, `Shared.Int4`, and the tests use it.
+  - The C-03 test first checked `Writable.R8` through a direct client, which is another server object and could never see the wrong write. It now reads the third group's item through the tunnel and checks that it is not 4242 (after the rebuild the plant side has a new server object, whose value starts at 0); against the old code it showed 4242.
+  - The M-07 test first assumed the server's 10 000-change burst ends within 3 s. Under AddressSanitizer it did not, and the changes that arrived after the client was released were, correctly, delivered one by one. The test server now marks the end of a burst (Burst.Int4 reads N), and the test keeps the client blocked until then.
+- **A real fault found by an existing test:** TC-309 failed in the modern build (9 982 of 10 000 updates). The first outbox merged data changes whenever another thread happened to be sending, not only when the channel layer had refused. Fixed in the code (merging only while the channel is full). TC-309 was not changed.
+- The commits do not follow the one-sub-task-per-commit rule for 3a to 3g: the fixes share `src/facade/facade.cpp` and `src/connector/connector.cpp` and were committed together after one full run.

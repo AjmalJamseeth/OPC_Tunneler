@@ -39,3 +39,31 @@ Nothing for the review itself.
 2. Independent review; findings recorded in `docs/reviews/WP-2.13-review.md`.
 3. Findings closed (fixes with tests, or recorded reasons); one commit per finding or small group.
 4. Full run (`build.cmd full`) reported verbatim; merge; progress and gate G-3 summary.
+
+## Result (10 December 2026)
+
+- **Review:** 3 critical, 11 major, 10 minor, 6 notes (`docs/reviews/WP-2.13-review.md`). The reviewer judged reference counting, QueryInterface, the network-input limits and the facade's refusal of writes during a link break sound.
+- **Closure:**
+  - fixed with tests: C-01 to C-03, M-01, M-02, M-03, M-05, M-07 (in part), M-08, M-10;
+  - fixed, verified by reading (no hook to provoke them): M-04, M-06, M-11, N-03, N-07, N-10;
+  - deferred with a reason: M-09 (owner lab check first), N-08 (service host);
+  - recorded for a named later package: N-01, N-02, N-05, O-01, O-05.
+  - ADR-0025 (*provisional*): a write is never carried out late on the plant side.
+- **Against the old code**, the four new facade tests all failed. Corrections to new tests, and the one real fault caught by TC-309, are disclosed in the review record. No existing test was changed.
+- **TC-315, one hour**, repeated on the merged WP-2.12 code: `TC-315 (60 minutes): 2206 scripts of 1000 operations, 2019283 result lines, 0 differences`. Two server starts needed a second attempt, both logged.
+
+`build.cmd full`, at the merge:
+
+```
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 275
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 275
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 275
+===== legacy-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+**Gate G-3:** the equality run TC-315 is clean and review 2.13 is closed or recorded, so G-3 is passed. Under the plan Phases 3 and 4 may follow. Gates G-1 and G-2 are still open (lab runs, 24-hour fuzz), and the owner exception ADR-0018 covers Phase 2 only, so Phase 3 waits for the owner's word.

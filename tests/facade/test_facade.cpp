@@ -2751,6 +2751,8 @@ TEST_CASE("facade.rebuild_refused_group_never_uses_old_handles") {
         CHECK(add_one(server.Get(), L"g1", L"Static.Int4", 11, &g1));
         CHECK(add_one(server.Get(), L"g2", L"Writable.Int4", 12, &g2));
         CHECK(add_one(server.Get(), L"g3", L"Writable.R8", 13, &g3));
+        // g3's item is read through the tunnel (values belong to the server
+        // object; after the rebuild it is a new one, starting at 0).
 
         bench.relay->cut();
         CHECK(wait_until([&] { return !bench.facade->link_up(); }, 10000));
@@ -2774,11 +2776,11 @@ TEST_CASE("facade.rebuild_refused_group_never_uses_old_handles") {
         w.lVal = 4242;
         const HRESULT wr = write_variant(g2, w);
         VARIANT now;
-        CHECK(read_variant(r8, &now) == S_OK);
-        std::printf("    write to the refused group: 0x%08lX; Writable.R8 is %g (1.5 expected, 4242 = the wrong group)\n",
+        CHECK(read_variant(g3, &now) == S_OK);
+        std::printf("    write to the refused group: 0x%08lX; Writable.R8 is %g (4242 = the write reached the wrong group)\n",
                     static_cast<unsigned long>(wr), now.vt == VT_R8 ? now.dblVal : -1.0);
         CHECK(FAILED(wr));
-        CHECK(now.vt == VT_R8 && now.dblVal == 1.5);
+        CHECK(now.vt == VT_R8 && now.dblVal != 4242.0);
         VariantClear(&now);
         // A read of g2 does not return g3's value.
         VARIANT g2v;
