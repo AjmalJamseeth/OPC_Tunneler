@@ -6,11 +6,11 @@
 
 - **Now:** WP-2.10, 32-bit helper for in-process servers (modern build). Branch `wp/2.10-com32-helper`.
   - [x] 1. Brief (`docs/wp/WP-2.10.md`), ADR-0026 (third build preset, provisional), progress
-  - [ ] 2. The `modern-com32` preset and the 32-bit test server DLL; `build.cmd` and CI
+  - [x] 2. The `modern-com32` preset and the 32-bit test server DLL; `build.cmd` and CI
   - [ ] 3. The helper program and its unit tests
   - [ ] 4. The connector's fallback to the helper; the acceptance test
   - [ ] 5. Full run; merge
-- **Then:** Phase 3 (WP-3.1 onward) only after the owner's word (see "Owner actions open": Phase 3 before the lab runs).
+- **Then:** Phase 3 (WP-3.1 onward): **owner said "continue phase 3" on 10 Dec 20:49** (see "Owner actions open").
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; the allow-list fix.
 - **Last full run (`build.cmd full`, WP-2.13 merge):** `100% tests passed, 0 tests failed out of 275` in the legacy, modern and AddressSanitizer builds; both static-analysis builds clean; `ALL STEPS PASSED (full)`.
@@ -66,6 +66,7 @@
   3. The report appears in `tests\fuzz\results\fuzz-24h-<computer>-<date>.txt`. Commit it, or paste its last lines to the next session.
   `RESULT: PASS` at the end means TC-114 passed. Any `FINDING` line comes with a saved input file: keep it for the next session.
 - **Phase 3 before the lab runs? (decision; 1 minute).** Your exception ADR-0018 lets Phase 2 go ahead before the legacy lab runs and the 24-hour fuzz run. Phase 2 is finished except WP-2.6 (parked, DA 3.0) and WP-2.10 (32-bit helper, next). Gate G-3 is passed (equality run clean, review 2.13 closed), so by the plan Phase 3 (access rules, audit, buffer) comes next. Gates G-1 and G-2 are still open, so Phase 3 needs your word. Reply "continue phase 3", or "wait for the lab runs".
+  - **OWNER REPLY 10 Dec 2026 20:49: "continue phase 3".** After WP-2.10 is merged, go on with Phase 3 (WP-3.1, then 3.2 and 3.3) and onward in the R1 sequence. Record as an addendum to ADR-0018. Gates G-1 and G-2 stay open until the lab runs and the 24-hour fuzz run are done.
 - **COM security check, review M-09 (weekend, with the service-mode run; about 10 minutes; administrator).** The reviewer suspects that the facade's "local clients only" permission is not enforced by Windows unless the service sets it for itself. The fix could refuse callbacks from older OPC servers that call back without authentication, so it must be checked on a real machine first. The next session will prepare a script for this check; until then nothing changes.
 - **Decisions from review 2.13 (not urgent; read the files).**
   - `docs/adr/ADR-0025-queued-write-time-limit.md`: a write that waited more than a third of the call time-out (10 s by default) on the plant side is refused instead of carried out late. Confirm, or name another limit.
