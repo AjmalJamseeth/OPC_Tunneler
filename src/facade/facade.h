@@ -48,6 +48,8 @@ struct StatusSnapshot {
     std::string peer_version;
     std::uint64_t queue_bytes = 0;
     std::int64_t clock_offset_ms = 0;
+    // The licence state of this link (WP-5.1, ADR-0044), from the host.
+    std::string licence_state = "not checked";
 };
 
 // The snapshot of a link and its channel layer (the service host's source).

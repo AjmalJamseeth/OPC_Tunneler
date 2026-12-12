@@ -1184,7 +1184,7 @@ void status_value(const std::wstring& name, const StatusFrame& f, VARIANT* out) 
     } else if (name == L"BufferFill") {
         i4(f.buffered);
     } else if (name == L"LicenceState") {
-        text("not checked");
+        text(s.licence_state);
     }
 }
 

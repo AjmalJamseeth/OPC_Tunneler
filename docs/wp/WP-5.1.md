@@ -49,3 +49,12 @@ Decision: ADR-0044 (*provisional*).
   this licence uses format 2, newer than this product understands: update the product
   line 10 comes after the signature, which does not cover it
   ```
+- **Sub-task 4, host, connector, status item** (modern build): service, connector and status-item tests `100% tests passed, 0 tests failed out of 44`. TC-602 output:
+  ```
+  during the trial: status S_OK, LicenceState "trial: 6 s left", status file "trial: 6 s left"
+  link stopped after 7187 ms
+  last_error: The trial session ended after 8 s: this link is not covered by a licence. Load a licence (spancom licence load <file>) and restart the service, or restart the service for a new trial session.
+  LicenceState after: "trial ended"
+  after a restart: link up, licence trial
+  ```
+  Two corrections to new tests before they had ever passed: (1) `service.tc601_licence_states` compared the status file's `test_key` with the string "true", but the test helper returns a JSON value with its line end; it now checks the start of the text. (2) `service.tc602_trial_ends_links` added its OPC group for the `LicenceState` item after the link had stopped; adding a group needs the link (the status items keep answering in groups that exist, WP-4.5). The group is now added during the trial and read again after it. Neither change touches what the product must do.

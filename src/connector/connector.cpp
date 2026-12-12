@@ -1710,6 +1710,10 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
         ack.result = static_cast<std::uint32_t>(E_UNEXPECTED);  // already open
     } else if (!lookup_ || !lookup_(m.exposure, &exposure)) {
         ack.result = codec::TUNNEL_E_NOT_EXPOSED;
+    } else if (settings_.licensed && !settings_.licensed("DA")) {
+        // The licence flag, last of the checks (LIC-003, WP-5.1): the real
+        // server is never started.
+        ack.result = codec::TUNNEL_E_NOT_LICENSED;
     } else {
         bool known = false;
         const HRESULT hr = create_server(exposure.prog_id, &known);

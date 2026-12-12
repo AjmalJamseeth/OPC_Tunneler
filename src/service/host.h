@@ -12,6 +12,10 @@
 // applies exposures and the logging level at once; other changes wait for a
 // restart and are named in the status (CFG-007, WP-4.4, ADR-0036).
 //
+// The licence (WP-5.1, ADR-0044) is checked at the start and whenever
+// licence.lic changes. Links no licence covers run for the trial session from
+// the start; then they are stopped with the reason, and the host runs on.
+//
 // The program must hold a security::CryptoScope for as long as a host runs.
 #pragma once
 
@@ -71,6 +75,7 @@ public:
     std::wstring identity_folder() const { return root_ + L"\\identity"; }
     std::wstring status_path() const { return root_ + L"\\data\\status.json"; }
     std::wstring dumps_folder() const { return root_ + L"\\data\\dumps"; }
+    std::wstring licence_path() const { return root_ + L"\\licence.lic"; }  // WP-5.1
 
     // %ProgramData%\SpanCOM OPC Tunneler (the all-users application-data
     // folder on systems without %ProgramData%).
@@ -83,6 +88,8 @@ private:
     struct Parts;
     void supervise();
     void check_config();  // WP-4.4: reloads config.json when it changed
+    void check_licence();  // WP-5.1: licence.lic, the trial clock, links it ends
+    void log_licence(Parts& p, const char* when);
     void write_status();
     void check_watchdog();
     Error start_facades(Parts& p);

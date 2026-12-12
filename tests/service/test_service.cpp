@@ -1234,42 +1234,52 @@ namespace {
 
 using spancom::test::test_licence;
 
-// One status item read through a client of the tunnel.
-std::wstring read_status_item(LiveClient& c, const wchar_t* name) {
-    std::wstring out = L"?";
+// One status item of a client of the tunnel, added while the link is up
+// (a new group needs the link) and read at any time after (the client-side
+// node answers status items itself, WP-4.5).
+struct StatusItem {
     Microsoft::WRL::ComPtr<spancom::opc::IOPCItemMgt> items;
+    Microsoft::WRL::ComPtr<spancom::opc::IOPCSyncIO> sync;
     spancom::opc::OPCHANDLE group = 0;
-    DWORD revised = 0;
-    if (!c.server || FAILED(c.server->AddGroup(L"lic", TRUE, 500, 1, nullptr, nullptr, 0, &group, &revised,
-                                                spancom::opc::IID_IOPCItemMgt,
-                                                reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf())))) {
-        return out;
-    }
-    std::wstring id = std::wstring(L"_SpanCOM.") + name;
-    spancom::opc::OPCITEMDEF def = {};
-    def.szItemID = &id[0];
-    def.bActive = TRUE;
-    spancom::opc::OPCITEMRESULT* res = nullptr;
-    HRESULT* err = nullptr;
-    if (items->AddItems(1, &def, &res, &err) == S_OK && res != nullptr) {
-        spancom::opc::OPCHANDLE h = res[0].hServer;
-        Microsoft::WRL::ComPtr<spancom::opc::IOPCSyncIO> sync;
+    spancom::opc::OPCHANDLE item = 0;
+
+    bool add(LiveClient& c, const wchar_t* name) {
+        DWORD revised = 0;
+        if (!c.server || FAILED(c.server->AddGroup(L"lic", TRUE, 500, 1, nullptr, nullptr, 0, &group, &revised,
+                                                    spancom::opc::IID_IOPCItemMgt,
+                                                    reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf())))) {
+            return false;
+        }
+        std::wstring id = std::wstring(L"_SpanCOM.") + name;
+        spancom::opc::OPCITEMDEF def = {};
+        def.szItemID = &id[0];
+        def.bActive = TRUE;
+        spancom::opc::OPCITEMRESULT* res = nullptr;
+        HRESULT* err = nullptr;
+        const bool ok = items->AddItems(1, &def, &res, &err) == S_OK && res != nullptr;
+        if (ok) item = res[0].hServer;
+        CoTaskMemFree(res);
+        CoTaskMemFree(err);
         items.As(&sync);
+        return ok && sync;
+    }
+    std::wstring read() {
+        std::wstring out = L"?";
         spancom::opc::OPCITEMSTATE* st = nullptr;
         HRESULT* re = nullptr;
-        if (sync && sync->Read(spancom::opc::OPC_DS_DEVICE, 1, &h, &st, &re) == S_OK && st != nullptr) {
+        if (sync && sync->Read(spancom::opc::OPC_DS_DEVICE, 1, &item, &st, &re) == S_OK && st != nullptr) {
             if (st[0].vDataValue.vt == VT_BSTR) out = st[0].vDataValue.bstrVal;
             VariantClear(&st[0].vDataValue);
         }
         CoTaskMemFree(st);
         CoTaskMemFree(re);
+        return out;
     }
-    CoTaskMemFree(res);
-    CoTaskMemFree(err);
-    items.Reset();
-    c.server->RemoveGroup(group, TRUE);
-    return out;
-}
+    void release() {
+        sync.Reset();
+        items.Reset();
+    }
+};
 
 // Node A (server side) and node B (client side) as console processes, with
 // licences and trial times of their own.
@@ -1338,7 +1348,7 @@ TEST_CASE("service.tc601_licence_states") {
                 status_field(a, "licence.test_key").c_str());
     CHECK_STR_EQ(status_field(a, "licence.licensee"), "Example plant");
     CHECK_STR_EQ(status_field(a, "licence.features"), "DA");
-    CHECK_STR_EQ(status_field(a, "licence.test_key"), "true");
+    CHECK(status_field(a, "licence.test_key").compare(0, 4, "true") == 0);  // a JSON value, not a string
     // Altered while running.
     std::string altered = good;
     altered.replace(altered.find("Example plant"), 13, "Example plbnt");
@@ -1376,7 +1386,9 @@ TEST_CASE("service.tc602_trial_ends_links") {
         LiveClient c;
         CHECK(SUCCEEDED(c.open(L"SpanCOM.LiveA.Remote")));
         CHECK(c.status() == S_OK);
-        const std::wstring during = read_status_item(c, L"LicenceState");
+        StatusItem licence_state;
+        CHECK(licence_state.add(c, L"LicenceState"));
+        const std::wstring during = licence_state.read();
         std::printf("    during the trial: status S_OK, LicenceState \"%ls\", status file \"%s\"\n", during.c_str(),
                     status_field(nodes.b, "links.0.licence").c_str());
         CHECK(during.compare(0, 7, L"trial: ") == 0);
@@ -1389,7 +1401,7 @@ TEST_CASE("service.tc602_trial_ends_links") {
         CHECK(why.find("The trial session ended after 8 s: this link is not covered by a licence.") == 0);
         CHECK_STR_EQ(status_field(nodes.b, "licence.state"), "trial ended");
         CHECK_STR_EQ(status_field(nodes.b, "links.0.licence"), "trial ended");
-        const std::wstring after = read_status_item(c, L"LicenceState");
+        const std::wstring after = licence_state.read();
         std::printf("    LicenceState after: \"%ls\"\n", after.c_str());
         CHECK(after == L"trial ended");
         // The server side lost its peer, and nothing restarts the link.
@@ -1399,6 +1411,7 @@ TEST_CASE("service.tc602_trial_ends_links") {
         CHECK(spancom::test::read_all(nodes.b.path() + L"\\data\\audit.log").find("trial ended") != std::string::npos);
         CHECK(spancom::test::read_all(nodes.b.path() + L"\\data\\logs\\spancom.log").find("The trial session ended") !=
               std::string::npos);
+        licence_state.release();
         c.close();
         // A restart gives a new trial session.
         nodes.stop_b();
