@@ -38,3 +38,5 @@ Decisions: ADR-0038 (*provisional*): file names, sizes and number of old files; 
 ## Record
 
 - **Sub-task 2, tests before the code** (modern build, empty functions): `0% tests passed, 7 tests failed out of 7`.
+- **Sub-task 3, correction of a new test before it ever passed:** `core.log_async_sink_order_and_overflow` wrote its last line straight after releasing the held writer, while the queue could still be full; that line was then (correctly) dropped. The test now waits for the queue to empty before writing it. The expected lines are unchanged.
+- **Sub-task 3, log writer and event log:** all log tests pass, five runs in a row (`100% tests passed, 0 tests failed out of 7` each). Report line: `log: 4 log lines were dropped (the log writer could not keep up)`; the event was found in the Application log as event 2, type warning.

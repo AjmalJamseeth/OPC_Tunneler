@@ -182,6 +182,7 @@ TEST_CASE("core.log_async_sink_order_and_overflow") {
                     static_cast<unsigned long long>(sink.dropped()));
         CHECK(sink.dropped() == 4);
         gate->release();
+        sink.flush();  // the queue empties; the next line has room for the report
         const LogRecord last = record("after");
         sink.write(last, spancom::format_log_record(last));
         sink.flush();

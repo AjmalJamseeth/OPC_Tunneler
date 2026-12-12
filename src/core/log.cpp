@@ -1,8 +1,13 @@
 #include "core/log.h"
+#include "core/text.h"
 
 #include <windows.h>
 
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
+#include <thread>
+#include <utility>
 
 namespace spancom {
 
@@ -210,26 +215,108 @@ void Logger::log(LogLevel level, const std::string& component, const std::string
 
 struct AsyncLogSink::State {
     std::shared_ptr<LogSink> target;
+    std::size_t max_lines = 10000;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<std::pair<LogRecord, std::string>> queue;
+    std::uint64_t dropped = 0;  // in total
+    std::uint64_t pending = 0;  // since the last report
+    bool busy = false;          // the writer is writing a line
+    bool stop = false;
+    std::thread thread;
+
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;) {
+            cv.wait(lock, [this] { return stop || !queue.empty(); });
+            if (queue.empty()) return;  // stopping, and everything is written
+            std::pair<LogRecord, std::string> next = std::move(queue.front());
+            queue.pop_front();
+            busy = true;
+            lock.unlock();
+            target->write(next.first, next.second);  // the disk, outside the lock
+            lock.lock();
+            busy = false;
+            cv.notify_all();
+        }
+    }
 };
 
 AsyncLogSink::AsyncLogSink(std::shared_ptr<LogSink> target, std::size_t max_lines)
     : state_(std::make_shared<State>()) {
-    (void)max_lines;
     state_->target = std::move(target);
+    state_->max_lines = max_lines < 2 ? 2 : max_lines;
+    std::shared_ptr<State> st = state_;
+    state_->thread = std::thread([st] { st->run(); });
 }
-AsyncLogSink::~AsyncLogSink() {}
-void AsyncLogSink::write(const LogRecord& record, const std::string& line) {
-    (void)record;
-    (void)line;  // WP-4.6 sub-task 3
-}
-void AsyncLogSink::flush() {}
-std::uint64_t AsyncLogSink::dropped() const { return 0; }
 
-EventLogSink::EventLogSink(const std::wstring& source) : handle_(nullptr) { (void)source; }
-EventLogSink::~EventLogSink() {}
+AsyncLogSink::~AsyncLogSink() {
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->stop = true;
+    }
+    state_->cv.notify_all();
+    if (state_->thread.joinable()) state_->thread.join();
+}
+
+void AsyncLogSink::write(const LogRecord& record, const std::string& line) {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    State& st = *state_;
+    if (st.stop) return;
+    const std::size_t need = st.pending > 0 ? 2 : 1;
+    if (st.queue.size() + need > st.max_lines) {
+        ++st.dropped;
+        ++st.pending;
+        return;
+    }
+    if (st.pending > 0) {
+        LogRecord r;
+        r.time_utc = current_time_utc();
+        r.level = LogLevel::warning;
+        r.thread_id = GetCurrentThreadId();
+        r.component = "log";
+        r.message = std::to_string(st.pending) + " log lines were dropped (the log writer could not keep up)";
+        st.queue.emplace_back(r, format_log_record(r));
+        st.pending = 0;
+    }
+    st.queue.emplace_back(record, line);
+    st.cv.notify_all();
+}
+
+void AsyncLogSink::flush() {
+    std::unique_lock<std::mutex> lock(state_->mutex);
+    state_->cv.wait(lock, [this] { return state_->queue.empty() && !state_->busy; });
+}
+
+std::uint64_t AsyncLogSink::dropped() const {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return state_->dropped;
+}
+
+EventLogSink::EventLogSink(const std::wstring& source)
+    : handle_(RegisterEventSourceW(nullptr, source.c_str())) {}
+
+EventLogSink::~EventLogSink() {
+    if (handle_ != nullptr) DeregisterEventSource(static_cast<HANDLE>(handle_));
+}
+
 void EventLogSink::write(const LogRecord& record, const std::string& line) {
-    (void)record;
-    (void)line;  // WP-4.6 sub-task 3
+    (void)line;
+    if (handle_ == nullptr) return;
+    WORD type = EVENTLOG_INFORMATION_TYPE;
+    DWORD id = 3;
+    if (record.level == LogLevel::error) {
+        type = EVENTLOG_ERROR_TYPE;
+        id = 1;
+    } else if (record.level == LogLevel::warning) {
+        type = EVENTLOG_WARNING_TYPE;
+        id = 2;
+    } else if (record.component != "service") {
+        return;  // only warnings, errors, and the service's start and stop (ADR-0038)
+    }
+    const std::wstring text = from_utf8(record.component + ": " + escape_log_text(record.message));
+    LPCWSTR strings[1] = {text.c_str()};
+    ReportEventW(static_cast<HANDLE>(handle_), type, 0, id, nullptr, 1, 0, strings, nullptr);
 }
 
 }  // namespace spancom
