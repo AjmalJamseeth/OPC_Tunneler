@@ -1238,3 +1238,59 @@ TEST_CASE("connector.end_sessions_of_exposure") {
     CHECK(connector->end_sessions_of(L"SimReadOnly", reason) == 0);
     connector->close_all();
 }
+
+TEST_CASE("connector.trace_per_exposure") {
+    // WP-4.6 (DGN-003, ADR-0038): the sessions of a traced exposure give a
+    // line per message with name, request number, result and milliseconds;
+    // others none; switched off while running, no more lines.
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    auto on = std::make_shared<std::atomic<bool>>(true);
+    auto lines = std::make_shared<std::vector<std::string>>();
+    auto lines_mutex = std::make_shared<std::mutex>();
+    conn::ConnectorSettings cs;
+    cs.trace_enabled = [on](const std::wstring& exposure) { return exposure == L"Sim" && on->load(); };
+    cs.trace = [lines, lines_mutex](const std::string& line) {
+        std::lock_guard<std::mutex> lock(*lines_mutex);
+        lines->push_back(line);
+    };
+    auto connector = conn::Connector::create(rec, lookup, cs);
+    Client a{connector, rec, 1};
+    Client b{connector, rec, 3};
+    std::uint32_t ga = 0;
+    std::uint32_t gb = 0;
+    std::vector<std::uint32_t> ha;
+    std::vector<std::uint32_t> hb;
+    CHECK(open_with_items(a, L"Sim", {L"Writable.Int4"}, &ga, &ha));
+    CHECK(open_with_items(b, L"SimRules", {L"Writable.Int4"}, &gb, &hb));
+    if (ha.size() != 1 || hb.size() != 1) return;
+    std::int32_t v = 0;
+    CHECK(read_writable(a, ga, ha[0], &v));
+    CHECK(read_writable(b, gb, hb[0], &v));
+    auto snapshot = [lines, lines_mutex] {
+        std::lock_guard<std::mutex> lock(*lines_mutex);
+        return *lines;
+    };
+    auto count = [](const std::vector<std::string>& ls, const std::string& part) {
+        std::size_t n = 0;
+        for (const std::string& l : ls) n += l.find(part) != std::string::npos ? 1 : 0;
+        return n;
+    };
+    std::vector<std::string> got = snapshot();
+    for (const std::string& l : got) std::printf("    trace: %s\n", l.c_str());
+    CHECK(count(got, "OPEN_ACK") == 1);
+    CHECK(count(got, "READ_RESULT") == 1);
+    CHECK(count(got, "result=0x00000000") >= 4);  // open, group, items, read
+    CHECK(count(got, " ms=") >= 4);
+    CHECK(count(got, "ch=1 ") == got.size());  // only the traced exposure's channel
+    CHECK(count(got, "exposure=Sim ") == got.size());
+    // Switched off while the session runs: no more lines.
+    on->store(false);
+    const std::size_t before = got.size();
+    CHECK(read_writable(a, ga, ha[0], &v));
+    CHECK(snapshot().size() == before);
+    on->store(true);
+    CHECK(read_writable(a, ga, ha[0], &v));
+    CHECK(count(snapshot(), "READ_RESULT") == 2);
+    connector->close_all();
+}

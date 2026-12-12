@@ -938,3 +938,123 @@ TEST_CASE("service.status_items_through_host") {
     }
     run_opcsim(L"-unregserver");
 }
+
+// ---------------------------------------------------------------- WP-4.6
+// Logs and trace (DGN-002, DGN-003, ADR-0038).
+
+namespace {
+
+std::size_t count_of(const std::string& text, const std::string& part) {
+    std::size_t n = 0;
+    for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("service.log_file_and_level") {
+    spancom::transport::WinsockScope winsock;
+    DataRoot a;
+    CHECK(!spancom::test::make_identity(a, "node-a").empty());
+    spancom::config::Config c = spancom::test::listen_config("node-a", spancom::test::free_port(), std::string(64, 'b'));
+    CHECK(spancom::test::write_config(a, c));
+    const std::wstring log = a.path() + L"\\data\\logs\\spancom.log";
+    {
+        svc::Host h(options(a));
+        CHECK(h.start().ok());
+        CHECK(wait_for([&] { return status_field(a, "state") == "running"; }, 5000));
+        CHECK(wait_for([&] { return spancom::test::read_all(log).find("started") != std::string::npos; }, 5000));
+        std::string text = spancom::test::read_all(log);
+        CHECK(text.find(" DEBUG ") == std::string::npos);  // level info
+        // Raised to debug while running, with a change that is logged at debug.
+        c.log_level = spancom::LogLevel::debug;
+        spancom::config::Exposure x;
+        x.link = "to-client";
+        x.server = "Sim.A.1";
+        c.exposures.push_back(x);
+        CHECK(spancom::test::write_config(a, c));
+        CHECK(wait_for([&] { return spancom::test::read_all(log).find(" DEBUG ") != std::string::npos; }, 5000));
+        h.stop();
+    }
+    const std::string text = spancom::test::read_all(log);
+    std::printf("    log:\n%s", text.c_str());
+    CHECK(text.find("configuration changed") != std::string::npos);
+    CHECK(text.find("stopped") != std::string::npos);
+}
+
+TEST_CASE("service.trace_toggles_while_running") {
+    // WP-4.6 acceptance (Part 3, 3.5): the trace toggles while running.
+    if (GetConsoleWindow() == nullptr) AllocConsole();
+    CHECK(run_opcsim(L"-regserver") == 0);
+    SecondProgId second;
+    spancom::transport::WinsockScope winsock;
+    {
+        LiveNodes nodes(false);
+        const std::wstring trace = nodes.a.path() + L"\\data\\logs\\trace.log";
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        LiveClient c;
+        CHECK(SUCCEEDED(c.open(L"SpanCOM.LiveA.Remote")));
+        Microsoft::WRL::ComPtr<spancom::opc::IOPCItemMgt> items;
+        spancom::opc::OPCHANDLE group = 0;
+        DWORD revised = 0;
+        CHECK(c.server && SUCCEEDED(c.server->AddGroup(L"tr", TRUE, 1000, 1, nullptr, nullptr, 0, &group, &revised,
+                                                       spancom::opc::IID_IOPCItemMgt,
+                                                       reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf()))));
+        std::wstring id = L"Static.Int4";
+        spancom::opc::OPCITEMDEF def = {};
+        def.szItemID = &id[0];
+        def.bActive = TRUE;
+        spancom::opc::OPCITEMRESULT* res = nullptr;
+        HRESULT* err = nullptr;
+        if (items) CHECK(items->AddItems(1, &def, &res, &err) == S_OK);
+        spancom::opc::OPCHANDLE h = res ? res[0].hServer : 0;
+        CoTaskMemFree(res);
+        CoTaskMemFree(err);
+        Microsoft::WRL::ComPtr<spancom::opc::IOPCSyncIO> sync;
+        if (items) items.As(&sync);
+        auto read = [&] {
+            spancom::opc::OPCITEMSTATE* st = nullptr;
+            HRESULT* re = nullptr;
+            const HRESULT hr = sync ? sync->Read(spancom::opc::OPC_DS_DEVICE, 1, &h, &st, &re) : E_POINTER;
+            if (st != nullptr) VariantClear(&st[0].vDataValue);
+            CoTaskMemFree(st);
+            CoTaskMemFree(re);
+            return hr == S_OK;
+        };
+        CHECK(read());
+        Sleep(500);
+        CHECK(count_of(spancom::test::read_all(trace), "READ_RESULT") == 0);
+        // On while running.
+        nodes.ca.exposures[0].trace = true;
+        CHECK(spancom::test::write_config(nodes.a, nodes.ca));
+        const bool traced = wait_for([&] {
+            read();
+            return count_of(spancom::test::read_all(trace), "READ_RESULT") > 0;
+        }, 10000);
+        CHECK(traced);
+        const std::string on_text = spancom::test::read_all(trace);
+        const std::size_t first = on_text.find("READ_RESULT");
+        if (first != std::string::npos) {
+            const std::size_t bol = on_text.rfind('\n', first);
+            const std::size_t eol = on_text.find('\n', first);
+            std::printf("    trace line: %s\n",
+                        on_text.substr(bol == std::string::npos ? 0 : bol + 1,
+                                       eol == std::string::npos ? std::string::npos : eol - bol - 1).c_str());
+        }
+        // Off while running: no more lines.
+        nodes.ca.exposures[0].trace = false;
+        CHECK(spancom::test::write_config(nodes.a, nodes.ca));
+        Sleep(2500);  // the node looks at its configuration once a second
+        const std::size_t before = count_of(spancom::test::read_all(trace), "READ_RESULT");
+        CHECK(read());
+        Sleep(1000);
+        const std::size_t after = count_of(spancom::test::read_all(trace), "READ_RESULT");
+        std::printf("    READ_RESULT lines: %zu while on, %zu after one more read with the trace off\n", before, after);
+        CHECK(after == before);
+        sync.Reset();
+        items.Reset();
+        c.close();
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    run_opcsim(L"-unregserver");
+}

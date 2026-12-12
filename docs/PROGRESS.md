@@ -2,16 +2,17 @@
 
 ## Current position
 
-**12 December 2026: WP-4.5 (status items) finished and merged. Next: WP-4.6 (logs with rotation, event log, trace) on branch `wp/4.6-logs`.**
+**12 December 2026: WP-4.6 (logs, event log, trace) finished and merged. Next: WP-4.7 (DCOM-hardening checker) on branch `wp/4.7-dcom-checker`.**
 
-- **Now:** WP-4.6, sub-task 1 (brief).
-- **Next action:** WP-4.6 brief, tests first, then the logs (DGN-002, DGN-003); the logging level of WP-4.4 then reaches the running log.
+- **Now:** WP-4.7, sub-task 1 (brief).
+- **Next action:** WP-4.7 brief (DGN-004, TC-505), tests first, then the checker.
+- **WP-4.6 in plain words:** the service writes `data\logs\spancom.log` (start, stop, configuration changes, link up and down, problems), rotated at 10 MiB with 5 old files, through one background writer so nothing waits for the disk; the level follows `service.log_level` while running. Running as a Windows service, warnings, errors, start and stop also go to the Application event log. Each exposure can be traced while running (`spancom log trace <server> on|off`): one line per request in `data\logs\trace.log` with the result and the milliseconds the real OPC server took. `spancom log tail` shows the last lines. Full run clean: 349/349 in legacy, modern and AddressSanitizer, analysis clean. Decision ADR-0038 (*provisional*; see "Owner actions open").
 - **WP-4.5 in plain words:** every OPC server the client side offers shows a branch `_SpanCOM` with 13 read-only items about the tunnel (link state, up or down, round-trip time, last error, reconnect count, up-time, peer name and version, bytes waiting, data changes per second, clock difference, buffered values, licence state). The client-side node answers them itself, so they work while the link is down. TC-504 passes: on a cut, LinkUp went false and RoundTripMs to -1 within 1.5 s; after the link returned, ReconnectCount went up by one. Full run 342/342 in legacy, modern and AddressSanitizer after a repeat (see `docs/wp/WP-4.5.md`: four link tests failed once because the laptop ran out of local ports).
 - **WP-4.4 in plain words:** an exposure added to the configuration can be opened by clients about one second after the file is saved, without a restart; clients on other exposures are not touched. A removed exposure, or one whose read-only flag or item rules change, ends its open sessions with an OPC shutdown request ("The tunnel's configuration for this server changed"); clients reconnect under the new rules. A broken file is refused and the service runs on. Links, remotes, node name, role and service account wait for a restart, and the tool shows "Restart needed". Decision ADR-0036 (*provisional*; see "Owner actions open"). Full run: 337/337 in legacy, modern and AddressSanitizer, com32 7/7, analysis clean after one fix in a test helper.
 - **Done today:** the tests now allow the test server's first start 30 seconds (ADR-0035, your option (b)). Full run on the fix branch: modern-com32 7/7, legacy 325/325, modern 325/325, all three analysis builds clean. AddressSanitizer 322/325: `codec.r07_value_memory_budget` (time-out at 120 s), `peer.fuzz_frames_over_tls` (34 connections, at least 50 required) and `facade.tc307_50000_items_two_sessions` (the 25 000-item read slower than the 30 s call limit). These are speed limits under AddressSanitizer, which makes the program several times slower; none of them touches the changed test code. Run again on their own straight after: `100% tests passed, 0 tests failed out of 3`. The previously failing first opens (TC-209, TC-212, TC-407, the queued-write test) passed in every build.
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; WP-4.3; the allow-list fix; the test-server start fix; WP-4.4; WP-4.5.
-- **Last full run (WP-4.5 merge):** modern-com32 7/7; legacy, modern and AddressSanitizer 342/342; analysis clean. Details in `docs/wp/WP-4.5.md`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; WP-4.3; the allow-list fix; the test-server start fix; WP-4.4; WP-4.5; WP-4.6.
+- **Last full run (WP-4.6 merge):** modern-com32 7/7; legacy, modern and AddressSanitizer 349/349; analysis clean; `ALL STEPS PASSED (full)`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -32,6 +33,7 @@
 
 ## Owner actions open
 
+- **Logs and event log, ADR-0038 (not urgent; 5 minutes).** Service log 10 MiB with 5 old files; trace 10 MiB with 2 old files; the event log gets warnings, errors, start and stop (not link up and down). Say if your site wants other limits or link events in the event log.
 - **Test weakness noted (for information).** The link conformance tests carry on after a failed connection and then crash instead of failing cleanly. Seen once in the WP-4.5 run when the laptop had run out of local ports. A later session will make them stop at the failed connection; no expected result changes.
 - **Status item names, ADR-0037 (not urgent; 5 minutes).** Each OPC server the client side offers gets a branch `_SpanCOM` with 13 read-only items (LinkState, LinkUp, RoundTripMs, LastError, ReconnectCount, UpTimeS, PeerName, PeerVersion, QueueDepth, UpdateRate, ClockOffsetMs, BufferFill, LicenceState). Say if your SCADA expects other names, types or branch name.
 - **Live configuration changes, ADR-0036 (not urgent; 5 minutes).** When an exposure's read-only flag or item rules change while clients are connected, their sessions on it are ended with an OPC shutdown request and they reconnect under the new rules. Reply "accept ADR-0036", or say if running sessions should keep the old rules until the client disconnects.
@@ -120,6 +122,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 4.6 | Done | 12 Dec 2026 | Logs (DGN-002): spancom.log 10 MiB x 6, one writer thread, level live; event log in service mode. Trace per exposure (DGN-003): `exposures[].trace`, live, trace.log with results and timings; `log tail`, `log trace` (ADR-0038). Full run 349/349 in all three builds |
 | 4.5 | Done | 12 Dec 2026 | Status items (DGN-001): branch `_SpanCOM` per remote with 13 read-only items answered by the facade (ADR-0037); browse, groups, reads, subscriptions, properties; TC-504 passes. Full run 342/342 in all three builds |
 | 4.4 | Done | 12 Dec 2026 | Changes applied while running (CFG-007): the host reloads config.json when it changes; exposures and logging level apply at once; sessions of a removed or changed exposure end with a shutdown request (ADR-0036); other settings wait for a restart, shown as `restart_needed`. Full run 337/337 in all three builds |
 | fix | Done | 12 Dec 2026 | Test-server start wait raised to 30 s for the first open (ADR-0035, owner option (b)); no expected result changed. Full run: legacy and modern 325/325, com32 7/7, analysis clean; AddressSanitizer 322/325 on speed limits, the three passing when run again alone |

@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
+#include <map>
 #include <new>
 #include <thread>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "codec/messages.h"
 #include "codec/session.h"
 #include "codec/tunnel_errors.h"
+#include "codec/wire.h"
 #include "core/text.h"
 #include "discovery/discovery.h"
 #include "opc/opc_da.h"
@@ -139,6 +141,101 @@ struct ValueCache {
 //   - what can never be sent, or does not fit, is counted (dropped_).
 // No lock is held while the channel layer is called; one sender at a time
 // keeps the order.
+// The protocol trace of one session (DGN-003, WP-4.6, ADR-0038): a line per
+// message while the exposure's trace is on, asked for every message so that
+// a change applies at once. Answers carry the result (the first field of
+// every session answer) and the milliseconds since the request.
+class SessionTrace {
+public:
+    SessionTrace(std::uint32_t channel, const ConnectorSettings& s)
+        : channel_(channel), enabled_(s.trace_enabled), out_(s.trace) {}
+
+    void set_exposure(const std::wstring& exposure) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        exposure_ = to_utf8(exposure);
+        wide_ = exposure;
+    }
+    void request_in(std::uint16_t type, std::uint32_t id, std::size_t size) {
+        if (!enabled_ || !out_) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (started_.size() >= 4096) started_.clear();  // answers that never came: bounded
+        Start& st = started_[id];
+        st.type = type;
+        st.size = size;
+        st.at_ms = GetTickCount64();
+    }
+    void message_in(std::uint16_t type, std::size_t size) {
+        std::string prefix;
+        if (!active(&prefix)) return;
+        out_(prefix + "in " + codec::message_name(type) + " bytes=" + std::to_string(size));
+    }
+    void out(std::uint16_t type, std::uint32_t id, bool is_response, const std::string& body) {
+        if (!enabled_ || !out_) return;
+        Start st;
+        bool found = false;
+        if (is_response) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = started_.find(id);
+            if (it != started_.end()) {
+                st = it->second;
+                found = true;
+                started_.erase(it);
+            }
+        }
+        std::string prefix;
+        if (!active(&prefix)) return;
+        std::string line = prefix;
+        if (!is_response) {
+            line += "out " + std::string(codec::message_name(type)) + " bytes=" + std::to_string(body.size());
+        } else {
+            if (found) {
+                line += std::string(codec::message_name(st.type)) + " id=" + std::to_string(id) +
+                        " bytes=" + std::to_string(st.size) + " -> ";
+            } else {
+                line += "out id=" + std::to_string(id) + " ";
+            }
+            line += std::string(codec::message_name(type)) + " bytes=" + std::to_string(body.size());
+            codec::Reader r(body.data(), body.size(), codec::Limits());
+            std::uint32_t result = 0;
+            if (r.u32(&result)) {
+                char hex[16];
+                std::snprintf(hex, sizeof hex, "0x%08X", result);
+                line += std::string(" result=") + hex;
+            }
+            if (found) line += " ms=" + std::to_string(GetTickCount64() - st.at_ms);
+        }
+        out_(line);
+    }
+
+private:
+    struct Start {
+        std::uint16_t type = 0;
+        std::size_t size = 0;
+        std::uint64_t at_ms = 0;
+    };
+    // The line's start when the exposure is traced now.
+    bool active(std::string* prefix) {
+        if (!enabled_ || !out_) return false;
+        std::wstring wide;
+        std::string name;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            wide = wide_;
+            name = exposure_;
+        }
+        if (wide.empty() || !enabled_(wide)) return false;
+        *prefix = "exposure=" + name + " ch=" + std::to_string(channel_) + " ";
+        return true;
+    }
+    std::uint32_t channel_;
+    std::function<bool(const std::wstring&)> enabled_;
+    std::function<void(const std::string&)> out_;
+    std::mutex mutex_;
+    std::string exposure_;
+    std::wstring wide_;
+    std::map<std::uint32_t, Start> started_;
+};
+
 class Outbox {
 public:
     static const std::size_t kOrderedLimit = 64u * 1024u * 1024u;
@@ -147,6 +244,7 @@ public:
            std::shared_ptr<std::atomic<std::uint64_t>> dropped)
         : transport_(std::move(transport)), channel_(channel), dropped_(std::move(dropped)) {}
 
+    void set_trace(std::shared_ptr<SessionTrace> t) { trace_ = std::move(t); }  // before the first message
     void send(std::uint16_t type, std::string body) { push_ordered(type, 0, false, std::move(body)); }
     void respond(std::uint16_t type, std::uint32_t id, std::string body) {
         push_ordered(type, id, true, std::move(body));
@@ -305,6 +403,7 @@ private:
     };
 
     void push_ordered(std::uint16_t type, std::uint32_t id, bool is_response, std::string body) {
+        if (trace_) trace_->out(type, id, is_response, body);  // WP-4.6
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (closed_ || parked_) return;  // parked: the link is down
@@ -365,6 +464,7 @@ private:
 
     std::shared_ptr<SessionTransport> transport_;
     std::uint32_t channel_;
+    std::shared_ptr<SessionTrace> trace_;  // WP-4.6; null: no trace
     std::shared_ptr<std::atomic<std::uint64_t>> dropped_;
     std::mutex mutex_;
     std::deque<Entry> queue_;
@@ -664,6 +764,10 @@ public:
           channel_(channel),
           on_open_failed_(std::move(on_open_failed)),
           settings_(settings) {
+        if (settings_.trace_enabled && settings_.trace) {  // WP-4.6
+            trace_ = std::make_shared<SessionTrace>(channel, settings_);
+            outbox_->set_trace(trace_);
+        }
         audit_->log = settings_.audit;
         audit_->peer = to_utf8(settings_.peer);
         audit_->failures = settings_.audit_failures;
@@ -1232,6 +1336,7 @@ private:
     // applied (WP-4.4, ADR-0036).
     mutable std::mutex named_mutex_;
     std::wstring named_exposure_;
+    std::shared_ptr<SessionTrace> trace_;  // WP-4.6; null: no trace
     std::atomic<std::uint64_t> job_started_{0};  // 0: idle
     std::atomic<bool> suspect_{false};
     std::atomic<std::uint32_t> suspect_epoch_{0};  // +1 each time a call becomes suspect
@@ -1278,6 +1383,7 @@ private:
 // found by TC-307 in the AddressSanitizer build, where it delayed keep-alives
 // until the link was declared lost).
 void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std::string& body) {
+    if (trace_) trace_->request_in(type, id, body.size());  // WP-4.6
     // While the real server is hung or down, answered at once instead of
     // queueing behind the hung call (REL-005; Part 2, risk R-04).
     if (unavailable() && type != msg::kOpen) {
@@ -1302,6 +1408,7 @@ void Connector::Session::request(std::uint16_t type, std::uint32_t id, const std
 }
 
 void Connector::Session::message(std::uint16_t type, const std::string& body) {
+    if (trace_) trace_->message_in(type, body.size());  // WP-4.6
     if (unavailable()) {
         complete_now(type, body, codec::TUNNEL_E_SERVER_UNAVAILABLE);
         return;
@@ -1572,6 +1679,7 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
         std::lock_guard<std::mutex> lock(named_mutex_);
         named_exposure_ = m.exposure;
     }
+    if (trace_) trace_->set_exposure(m.exposure);
     if (FAILED(com_init_)) {
         ack.result = static_cast<std::uint32_t>(com_init_);
     } else if (server_ && parked_ && m.exposure == exposure_name_) {

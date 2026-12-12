@@ -11,6 +11,7 @@
 #include "core/config_diff.h"
 #include "core/config_store.h"
 #include "core/json.h"
+#include "core/log.h"
 #include "core/text.h"
 #include "core/version.h"
 #include "facade/facade.h"
@@ -79,6 +80,14 @@ struct ExposureTable {
         }
         std::lock_guard<std::mutex> lock(mutex);
         entries.swap(next);
+    }
+    // The trace switch of the exposure (DGN-003, WP-4.6), as configured now.
+    bool traced(const std::wstring& name) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const Entry& en : entries) {
+            if (from_utf8(en.exposure.server) == name) return en.exposure.trace;
+        }
+        return false;
     }
     bool find(const std::wstring& name, connector::Exposure* out) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -194,6 +203,12 @@ struct Host::Parts {
     std::uint64_t config_stamp = 0;
     std::string config_error;
     std::vector<std::string> restart_needed;
+    // WP-4.6 (DGN-002, DGN-003, ADR-0038): the service log (file, and the
+    // event log in service mode) and the protocol trace, each written by
+    // its own writer thread. Declared last: destroyed first, after the
+    // final records.
+    std::shared_ptr<Logger> log = std::make_shared<Logger>();
+    std::shared_ptr<Logger> trace = std::make_shared<Logger>();
 };
 
 Host::Host(HostOptions options)
@@ -233,8 +248,20 @@ Error Host::start() {
     if (e.ok()) e = make_folder(root_ + L"\\data", std::wstring());
     if (e.ok()) e = make_folder(root_ + L"\\data\\buffer", std::wstring());  // WP-3.3
     if (e.ok()) e = make_folder(dumps_folder(), dump_sddl);
+    if (e.ok()) e = make_folder(root_ + L"\\data\\logs", std::wstring());  // WP-4.6
     if (!e.ok()) {
         return e;
+    }
+    {
+        // The service log: 10 MiB, 5 old files (ADR-0038); one writer thread.
+        auto file = std::make_shared<FileLogSink>(root_ + L"\\data\\logs\\spancom.log", 10ull << 20, 5);
+        if (file->open().ok()) p->log->add_sink(std::make_shared<AsyncLogSink>(file));
+        if (options_.service_mode) {
+            p->log->add_sink(std::make_shared<AsyncLogSink>(std::make_shared<EventLogSink>(L"SpanCOM OPC Tunneler")));
+        }
+        auto trace_file = std::make_shared<FileLogSink>(root_ + L"\\data\\logs\\trace.log", 10ull << 20, 2);
+        if (trace_file->open().ok()) p->trace->add_sink(std::make_shared<AsyncLogSink>(trace_file));
+        p->trace->set_level(LogLevel::info);
     }
     if (options_.install_crash_handler) {
         crash::install(dumps_folder());
@@ -255,6 +282,7 @@ Error Host::start() {
     }
     p->config = p->store->active();
     p->config_stamp = file_stamp(config_path());
+    p->log->set_level(p->config.log_level);
 
     // 3. Identity: loaded, or created at the first start. (The program holds
     // the crypto library's scope for its whole life; it is not nestable.)
@@ -369,9 +397,11 @@ Error Host::start() {
         };
         std::shared_ptr<security::AuditLog> audit_log = p->audit;
         const std::string link_name = cl.name;
-        h.on_link = [conn_holder, fh, audit_log, link_name](bool up) {
+        std::shared_ptr<Logger> service_log = p->log;
+        h.on_link = [conn_holder, fh, audit_log, link_name, service_log](bool up) {
             append_soon(audit_log,
                         security::AuditLog::line("link", {{"link", link_name}, {"state", up ? "up" : "down"}}));
+            service_log->info("link", link_name + (up ? ": up" : ": down"));  // queued, never waits (WP-4.6)
             if (fh.on_link) fh.on_link(up);
             if (auto c = conn_holder->lock()) c->on_link(up);
         };
@@ -383,6 +413,14 @@ Error Host::start() {
             cs.call_timeout_ms = cl.call_timeout_ms;  // the hang guard (REL-005)
             cs.write_wait_ms = cl.call_timeout_ms / 3;  // review C-01, ADR-0025
             cs.audit = p->audit;                        // SEC-008, WP-3.2
+            {
+                // The protocol trace (DGN-003, WP-4.6): asked per message, so the
+                // configuration's switch applies at once.
+                std::shared_ptr<ExposureTable> traced = lp.exposures;
+                std::shared_ptr<Logger> trace_log = p->trace;
+                cs.trace_enabled = [traced](const std::wstring& x) { return traced->traced(x); };
+                cs.trace = [trace_log](const std::string& line) { trace_log->info("trace", line); };
+            }
             cs.peer = from_utf8(cl.name);
             cs.buffer_dir = root_ + L"\\data\\buffer";  // WP-3.3
             std::shared_ptr<ExposureTable> table = lp.exposures;
@@ -423,6 +461,13 @@ Error Host::start() {
         }
     }
 
+    for (const std::string& n : p->notes) p->log->warning("service", n);  // start-up problems
+    for (const Parts::LinkPart& lp : p->links) {
+        if (!lp.start_error.empty()) p->log->warning("link", lp.name + ": " + lp.start_error);
+    }
+    p->log->info("service", "started: node " + p->config.node_name + ", " + config::role_name(p->config.role) +
+                                ", build " + version::full() + ", data folder " + to_utf8(root_));
+
     // 8. Supervisor.
     parts_ = std::move(p);
     io_beat_ms_ = now_ms();
@@ -459,8 +504,9 @@ void Host::stop() {
     parts_->timers->stop();
     parts_->io->stop();
     write_status();  // the last one says "stopped"
+    parts_->log->info("service", "stopped");
     parts_->links.clear();
-    parts_.reset();
+    parts_.reset();  // the log writers finish their lines
 }
 
 // Registers every configured remote as a local OPC server and offers its
@@ -607,6 +653,8 @@ void Host::check_config() {
     if (!report.error.ok()) {
         // Refused (CFG-003): the running configuration stays.
         p.config_error = stamp == 0 ? to_utf8(config_path()) + " is missing" : report.error.to_string();
+        p.log->warning("config", "the changed configuration file was refused; the previous one stays in force: " +
+                                     p.config_error);
         return;
     }
     p.config_error.clear();
@@ -614,11 +662,23 @@ void Host::check_config() {
     const config::ConfigChanges ch = config::compare(p.config, next);
     p.restart_needed = ch.restart_needed;
     if (!ch.any()) return;
+    p.log->set_level(next.log_level);  // first, so that what follows is logged at the new level
+    p.log->info("config", "configuration changed: exposures added " + std::to_string(ch.exposures_added.size()) +
+                              ", removed " + std::to_string(ch.exposures_removed.size()) + ", changed " +
+                              std::to_string(ch.exposures_changed.size()) + ", trace switched " +
+                              std::to_string(ch.traces_changed.size()) + ", log level " +
+                              log_level_name(next.log_level) +
+                              (ch.restart_needed.empty() ? std::string()
+                                                         : ", waiting for a restart: " +
+                                                               std::to_string(ch.restart_needed.size())));
     // Applied at once: exposures (new opens see the new table first, then
     // sessions of removed or changed exposures end) and the logging level.
     for (Parts::LinkPart& lp : p.links) {
         if (!lp.exposures) continue;
         lp.exposures->set(next.exposures, lp.name);
+        std::size_t n = 0;
+        for (const config::Exposure& x : next.exposures) n += x.link == lp.name ? 1 : 0;
+        p.log->debug("config", "link " + lp.name + ": " + std::to_string(n) + " exposure(s) in force");
     }
     std::size_t ended = 0;
     for (Parts::LinkPart& lp : p.links) {
@@ -663,6 +723,7 @@ void Host::check_watchdog() {
         }
         watchdog_fired_ = true;
     }
+    if (parts_) parts_->log->error("watchdog", what);  // WP-4.6
     if (options_.on_watchdog) {
         options_.on_watchdog(what);
         return;

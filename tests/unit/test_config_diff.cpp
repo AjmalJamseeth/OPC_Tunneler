@@ -1,5 +1,6 @@
 // WP-4.4: what changed between two configurations (CFG-007, ADR-0036).
 #include <algorithm>
+#include <cstdio>
 #include <string>
 
 #include "core/config_diff.h"
@@ -154,4 +155,41 @@ TEST_CASE("config.change_restart_needed") {
     CHECK(has(ch.restart_needed, "links.to-third"));
     CHECK(has(ch.restart_needed, "remotes"));
     CHECK_EQ(ch.restart_needed.size(), 7u);
+}
+
+TEST_CASE("config.trace_field") {
+    // WP-4.6 (DGN-003): exposures[].trace, default false; read and written.
+    cfg::Config c = base();
+    c.exposures[0].trace = true;
+    // A complete, valid file for the round trip (base() is for comparisons).
+    cfg::Config valid;
+    valid.node_name = "plant-gw";
+    cfg::Link l;
+    l.name = "to-scada";
+    l.allow = {"10.0.0.0/8"};
+    valid.links.push_back(l);
+    valid.exposures.push_back(c.exposures[0]);
+    valid.exposures.push_back(c.exposures[1]);
+    const std::string text = cfg::to_json(valid);
+    CHECK(text.find("\"trace\": true") != std::string::npos);
+    cfg::Config back;
+    cfg::ConfigError e;
+    CHECK(cfg::parse(text, &back, &e));
+    if (back.exposures.size() == 2) {
+        CHECK(back.exposures[0].trace);
+        CHECK(!back.exposures[1].trace);
+    }
+    // A wrong type is refused with its place.
+    std::string bad = text;
+    const std::size_t at = bad.find("\"trace\": true");
+    if (at != std::string::npos) bad.replace(at, 13, "\"trace\": 1");
+    CHECK(!cfg::parse(bad, &back, &e));
+    std::printf("    refused: %s\n", e.to_string().c_str());
+    CHECK(e.path.find("trace") != std::string::npos);
+    // Only the switch changed: its own kind of change; no session ends.
+    const cfg::ConfigChanges ch = cfg::compare(base(), c);
+    CHECK_EQ(ch.traces_changed.size(), 1u);
+    CHECK(has(ch.traces_changed, "to-scada", "Vendor.A.1"));
+    CHECK(ch.exposures_changed.empty());
+    CHECK(ch.any());
 }

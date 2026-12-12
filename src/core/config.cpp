@@ -578,10 +578,11 @@ bool read_link(Reader& rd, const json::Value& v, const std::string& p, Link* l) 
 }
 
 bool read_exposure(Reader& rd, const json::Value& v, const std::string& p, Exposure* x) {
-    if (!rd.object(v, p, {"link", "server", "read_only", "rules", "buffer"}) ||
+    if (!rd.object(v, p, {"link", "server", "read_only", "rules", "buffer", "trace"}) ||
         !rd.str(v, p, "link", true, 1, 64, &x->link) ||
         !rd.str(v, p, "server", true, 1, 255, &x->server) ||
-        !rd.boolean(v, p, "read_only", &x->read_only)) {
+        !rd.boolean(v, p, "read_only", &x->read_only) ||
+        !rd.boolean(v, p, "trace", &x->trace)) {  // WP-4.6, DGN-003
         return false;
     }
     const json::Value* rules = nullptr;
@@ -850,6 +851,7 @@ std::string to_json(const Config& c) {
         b.set("enabled", json::Value::make_bool(x.buffer.enabled));
         b.set("max_mb", int_value(x.buffer.max_mb));
         o.set("buffer", std::move(b));
+        o.set("trace", json::Value::make_bool(x.trace));  // WP-4.6
         exposures.push_back(std::move(o));
     }
     doc.set("exposures", std::move(exposures));

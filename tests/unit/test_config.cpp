@@ -360,7 +360,8 @@ TEST_CASE("core.config_writes_every_field") {
                  "      \"buffer\": {\n"
                  "        \"enabled\": false,\n"
                  "        \"max_mb\": 64\n"
-                 "      }\n"
+                 "      },\n"
+                 "      \"trace\": false\n"  // WP-4.6, ADR-0038: a new field of the format
                  "    }\n"
                  "  ],\n"
                  "  \"remotes\": [\n"

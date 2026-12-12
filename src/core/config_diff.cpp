@@ -64,8 +64,9 @@ ConfigChanges compare(const Config& before, const Config& after) {
             ch.exposures_added.push_back(key);
         } else if (!same_access(*old, x)) {
             ch.exposures_changed.push_back(key);
-        } else if (!same_buffer(*old, x)) {
-            ch.buffers_changed.push_back(key);
+        } else {
+            if (!same_buffer(*old, x)) ch.buffers_changed.push_back(key);
+            if (old->trace != x.trace) ch.traces_changed.push_back(key);  // WP-4.6
         }
     }
     for (const Exposure& x : before.exposures) {

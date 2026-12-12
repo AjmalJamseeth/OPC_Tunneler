@@ -162,7 +162,6 @@ TEST_CASE("cli.later_packages_answer_code_3") {
         {{L"check", L"dcom"}, "WP-4.7"},  // check preflight: WP-4.3 (ADR-0033 point 3)
         {{L"test", L"browse"}, "WP-4.9"},     {{L"test", L"read"}, "WP-4.9"},
         {{L"test", L"subscribe"}, "WP-4.9"},  {{L"test", L"write"}, "WP-4.9"},
-        {{L"log", L"tail"}, "WP-4.6"},        {{L"log", L"trace"}, "WP-4.6"},
         {{L"support", L"bundle"}, "WP-4.8"},  {{L"licence", L"show"}, "WP-5.1"},
         {{L"licence", L"load"}, "WP-5.1"},
     };
@@ -537,4 +536,36 @@ TEST_CASE("manual.cli_service_commands") {
     CHECK_EQ(run_exe(L"service status --name SpanComTest"), kFailed);
     CHECK_EQ(run_exe(L"service remove --name SpanComTest"), kOk);
     CHECK_EQ(run_exe(L"service status --name SpanComTest"), kFailed);  // not installed
+}
+
+TEST_CASE("cli.log_commands") {
+    // WP-4.6 (Part 2, 7.2; ADR-0038): log tail and log trace.
+    DataRoot root;
+    std::string out;
+    CHECK(spancom::test::write_config(root, sample("node-a")));
+    CHECK_EQ(cli(root, &out, {L"log", L"tail"}), kFailed);  // no log yet
+    CHECK(contains(out, "spancom.log"));
+    CreateDirectoryW((root.path() + L"\\data").c_str(), nullptr);
+    CreateDirectoryW((root.path() + L"\\data\\logs").c_str(), nullptr);
+    std::string text;
+    for (int i = 0; i < 60; ++i) text += "2026-12-12T10:00:00.000Z INFO    [    1] test: line " + std::to_string(i) + "\r\n";
+    CHECK(spancom::test::write_all(root.path() + L"\\data\\logs\\spancom.log", text));
+    CHECK_EQ(cli(root, &out, {L"log", L"tail", L"--lines", L"5"}), kOk);
+    CHECK(contains(out, "line 59"));
+    CHECK(contains(out, "line 55"));
+    CHECK(!contains(out, "line 54"));
+    CHECK_EQ(cli(root, &out, {L"log", L"tail"}), kOk);  // 50 by default
+    CHECK(contains(out, "line 10"));
+    CHECK(!contains(out, "line 9\r") && !contains(out, "line 9\n"));
+    // The trace switch of an exposure.
+    CHECK_EQ(cli(root, &out, {L"expose", L"add", L"--link", L"to-client", L"--server", L"Sim.A.1"}), kOk);
+    CHECK_EQ(cli(root, &out, {L"log", L"trace", L"Sim.A.1", L"on"}), kOk);
+    cfg::Config c = load(root);
+    CHECK(c.exposures.size() == 1 && c.exposures[0].trace);
+    CHECK_EQ(cli(root, &out, {L"log", L"trace", L"Sim.A.1", L"off", L"--link", L"to-client"}), kOk);
+    c = load(root);
+    CHECK(c.exposures.size() == 1 && !c.exposures[0].trace);
+    CHECK_EQ(cli(root, &out, {L"log", L"trace", L"No.Such.1", L"on"}), kFailed);
+    CHECK(contains(out, "No.Such.1"));
+    CHECK_EQ(cli(root, &out, {L"log", L"trace", L"Sim.A.1", L"maybe"}), kUsage);
 }

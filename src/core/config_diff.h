@@ -29,6 +29,8 @@ struct ConfigChanges {
     std::vector<ExposureKey> exposures_changed;
     // Only the store-and-forward settings differ: new sessions only.
     std::vector<ExposureKey> buffers_changed;
+    // The trace switch differs (WP-4.6): applied at once, sessions untouched.
+    std::vector<ExposureKey> traces_changed;
     bool log_level = false;
     // Settings that need a restart, by name: "node.name", "node.role",
     // "service.account", "links.<name>" (added, removed or changed),
@@ -37,7 +39,7 @@ struct ConfigChanges {
 
     bool any() const {
         return !exposures_added.empty() || !exposures_removed.empty() || !exposures_changed.empty() ||
-               !buffers_changed.empty() || log_level || !restart_needed.empty();
+               !buffers_changed.empty() || !traces_changed.empty() || log_level || !restart_needed.empty();
     }
 };
 
