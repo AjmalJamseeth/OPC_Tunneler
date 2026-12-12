@@ -185,7 +185,10 @@ const Group kGroups[] = {
      "  spancom check dcom [--days <1-365>] (DCOM hardening refusals in the System log; 7 days by default)\n"},
     {"test",
      "  spancom test servers\n"
-     "  spancom test browse|read|subscribe|write   (WP-4.9)\n"},
+     "  spancom test browse --server <progid> [--branch <a.b>] [--flat]\n"
+     "  spancom test read --server <progid> --items <id>[,<id>...] [--cache]\n"
+     "  spancom test subscribe --server <progid> --items <id>[,...] [--rate <ms>] [--seconds <n>]\n"
+     "  spancom test write --server <progid> --item <id> --value <v> [--type i4|r8|bool|string] --enable-write\n"},
     {"log",
      "  spancom log tail [--lines <n>]     (the last lines of the service log; 50 by default)\n"
      "  spancom log trace <progid> on|off [--link <link>]\n"
@@ -270,10 +273,10 @@ const std::vector<Spec>& specs() {
         {L"check", L"firewall", {}, {L"--link"}, {}, 0, nullptr},
         {L"check", L"dcom", {}, {L"--days"}, {}, 0, nullptr},
         {L"test", L"servers", {}, {}, {}, 0, nullptr},
-        {L"test", L"browse", {}, {}, {}, 0, "WP-4.9 (test client)"},
-        {L"test", L"read", {}, {}, {}, 0, "WP-4.9 (test client)"},
-        {L"test", L"subscribe", {}, {}, {}, 0, "WP-4.9 (test client)"},
-        {L"test", L"write", {}, {}, {}, 0, "WP-4.9 (test client)"},
+        {L"test", L"browse", {L"--server"}, {L"--branch"}, {L"--flat"}, 0, nullptr},
+        {L"test", L"read", {L"--server", L"--items"}, {}, {L"--cache"}, 0, nullptr},
+        {L"test", L"subscribe", {L"--server", L"--items"}, {L"--rate", L"--seconds"}, {}, 0, nullptr},
+        {L"test", L"write", {L"--server", L"--item", L"--value"}, {L"--type"}, {L"--enable-write"}, 0, nullptr},
         {L"log", L"tail", {}, {L"--lines"}, {}, 0, nullptr},
         {L"log", L"trace", {}, {L"--link"}, {}, 2, nullptr},
         {L"support", L"bundle", {}, {L"--file"}, {}, 0, nullptr},
@@ -1052,10 +1055,11 @@ int dispatch(const Command& c) {
         if (c.sub == L"dcom") return cmd_check_dcom(c);
         return cmd_check_link(c);
     }
-    return cmd_test_servers(c);  // test servers: the only remaining present command
+    if (c.group == L"test" && c.sub != L"servers") return test_client_command(c);  // WP-4.9
+    return cmd_test_servers(c);
 }
 
-const wchar_t* const kFlagNames[] = {L"--read-write", L"--clear"};
+const wchar_t* const kFlagNames[] = {L"--read-write", L"--clear", L"--flat", L"--cache", L"--enable-write"};
 
 bool is_flag(const std::wstring& w) {
     for (const wchar_t* f : kFlagNames) {
@@ -1065,6 +1069,8 @@ bool is_flag(const std::wstring& w) {
 }
 
 }  // namespace
+
+int usage_error(const Command& c, const std::string& problem) { return usage(c.out, c.group, problem); }
 
 bool is_command(const std::vector<std::wstring>& args) {
     const std::vector<std::wstring> a = synonyms(args);

@@ -2,10 +2,11 @@
 
 ## Current position
 
-**12 December 2026: WP-4.8 (support bundle) finished and merged. Next: WP-4.9 (test client) on branch `wp/4.9-test-client`.**
+**12 December 2026: WP-4.9 (test client) finished and merged. Next: WP-4.10 (live monitor in the tool) on branch `wp/4.10-monitor`.**
 
-- **Now:** WP-4.9, sub-task 1 (brief).
-- **Next action:** WP-4.9 brief (Part 3 backlog line 4.9; `spancom test browse|read|subscribe|write`), tests first, then the client.
+- **Now:** WP-4.10, sub-task 1 (brief).
+- **Next action:** WP-4.10 brief (DGN-007: peers, sessions, groups, items and rates; acceptance "counts equal the status items"), tests first, then the monitor.
+- **WP-4.9 in plain words:** `spancom test browse|read|subscribe|write --server <progid>` is a small OPC client for any server on this computer, including the tunnel's own local servers. A write happens only with `--enable-write`. 32-bit in-process servers are reached through the 32-bit helper. Full run 364/364 in all three builds; analysis clean after two small fixes.
 - **WP-4.8 in plain words:** `spancom support bundle` (and the tool's button) writes one ZIP with the configuration, logs, status, versions, Windows patch level and the pre-flight and DCOM checks. Keys, pairing tokens and crash dumps are never included (listed by name only), and any pairing token that slipped into a log is replaced with `<removed>`. A test scans the bundle for the key and the token and finds neither. Full run clean: 359/359 in all three builds.
 - **WP-4.7 in plain words:** `spancom check dcom` (and the tool's "DCOM check" button) reads the System log of the last 7 days and one registry setting, and explains Windows DCOM-hardening refusals (Microsoft KB5004442): how many, when, which users and addresses, and the three ways out (update the client computer, have the client use "packet integrity", or keep DCOM on one computer through the tunnel). It only reads. Full run clean: 355/355 in all three builds. TC-505 "machine with events" waits for your lab run (see "Owner actions open").
 - **WP-4.6 in plain words:** the service writes `data\logs\spancom.log` (start, stop, configuration changes, link up and down, problems), rotated at 10 MiB with 5 old files, through one background writer so nothing waits for the disk; the level follows `service.log_level` while running. Running as a Windows service, warnings, errors, start and stop also go to the Application event log. Each exposure can be traced while running (`spancom log trace <server> on|off`): one line per request in `data\logs\trace.log` with the result and the milliseconds the real OPC server took. `spancom log tail` shows the last lines. Full run clean: 349/349 in legacy, modern and AddressSanitizer, analysis clean. Decision ADR-0038 (*provisional*; see "Owner actions open").
@@ -13,8 +14,8 @@
 - **WP-4.4 in plain words:** an exposure added to the configuration can be opened by clients about one second after the file is saved, without a restart; clients on other exposures are not touched. A removed exposure, or one whose read-only flag or item rules change, ends its open sessions with an OPC shutdown request ("The tunnel's configuration for this server changed"); clients reconnect under the new rules. A broken file is refused and the service runs on. Links, remotes, node name, role and service account wait for a restart, and the tool shows "Restart needed". Decision ADR-0036 (*provisional*; see "Owner actions open"). Full run: 337/337 in legacy, modern and AddressSanitizer, com32 7/7, analysis clean after one fix in a test helper.
 - **Done today:** the tests now allow the test server's first start 30 seconds (ADR-0035, your option (b)). Full run on the fix branch: modern-com32 7/7, legacy 325/325, modern 325/325, all three analysis builds clean. AddressSanitizer 322/325: `codec.r07_value_memory_budget` (time-out at 120 s), `peer.fuzz_frames_over_tls` (34 connections, at least 50 required) and `facade.tc307_50000_items_two_sessions` (the 25 000-item read slower than the 30 s call limit). These are speed limits under AddressSanitizer, which makes the program several times slower; none of them touches the changed test code. Run again on their own straight after: `100% tests passed, 0 tests failed out of 3`. The previously failing first opens (TC-209, TC-212, TC-407, the queued-write test) passed in every build.
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; WP-4.3; the allow-list fix; the test-server start fix; WP-4.4; WP-4.5; WP-4.6; WP-4.7; WP-4.8.
-- **Last full run (WP-4.8 merge):** modern-com32 7/7; legacy, modern and AddressSanitizer 359/359; analysis clean; `ALL STEPS PASSED (full)`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; WP-4.3; the allow-list fix; the test-server start fix; WP-4.4; WP-4.5; WP-4.6; WP-4.7; WP-4.8; WP-4.9.
+- **Last full run (WP-4.9 merge):** modern-com32 7/7; legacy, modern and AddressSanitizer 364/364; analysis clean after fixes (details in `docs/wp/WP-4.9.md`).
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -126,6 +127,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 4.9 | Done (third-party run open) | 12 Dec 2026 | Test client (DGN-006): `test browse|read|subscribe|write`, write only with `--enable-write`, 32-bit in-process servers through the helper (ADR-0041). Full run 364/364 in all three builds |
 | 4.8 | Done | 12 Dec 2026 | Support bundle (DGN-005): one ZIP (own writer) with configuration, logs, status, versions, checks; identity folder, dumps and buffers never included; 64-digit hex runs removed except known fingerprints (ADR-0040). Acceptance scan passes. Full run 359/359 in all three builds |
 | 4.7 | Done (TC-505 lab half open) | 12 Dec 2026 | DCOM-hardening checker (DGN-004): System-log events 10036/10037/10038 and the registry setting, explained with remedies; `check dcom`, tool button (ADR-0039; citation of KB5004442). Full run 355/355 in all three builds |
 | 4.6 | Done | 12 Dec 2026 | Logs (DGN-002): spancom.log 10 MiB x 6, one writer thread, level live; event log in service mode. Trace per exposure (DGN-003): `exposures[].trace`, live, trace.log with results and timings; `log tail`, `log trace` (ADR-0038). Full run 349/349 in all three builds |

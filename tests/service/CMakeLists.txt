@@ -8,7 +8,9 @@ target_link_libraries(spancom_service_tests PRIVATE
 target_compile_definitions(spancom_service_tests PRIVATE
   SPANCOM_EXE_PATH=L"$<TARGET_FILE:spancom>"
   SPANCOM_CFG_PATH=L"$<TARGET_FILE:spancom-cfg>"
-  SPANCOM_OPCSIM_PATH=L"$<TARGET_FILE:spancom_opcsim>")
+  SPANCOM_OPCSIM_PATH=L"$<TARGET_FILE:spancom_opcsim>"
+  SPANCOM_OPCSIM32_PATH=L"${SPANCOM_COM32_DIR}/tests/com32/Release/spancom_opcsim32.dll"
+  SPANCOM_COM32_HELPER_PATH=L"${SPANCOM_COM32_DIR}/src/com32/Release/spancom-com32.exe")
 add_dependencies(spancom_service_tests spancom spancom-cfg spancom_opcsim)
 spancom_console_executable(spancom_service_tests)
 

@@ -60,6 +60,10 @@ Result<std::string> secret_reader_sid(const config::Config& config);
 
 // The pairing commands (cli_pair.cpp).
 int pair_command(const Command& c);
+// The usage of the command's group with the problem; the usage exit code.
+int usage_error(const Command& c, const std::string& problem);
+// test browse|read|subscribe|write (WP-4.9, cli_test.cpp).
+int test_client_command(const Command& c);
 
 }  // namespace cli
 }  // namespace spancom
