@@ -9,7 +9,9 @@
 #include <authz.h>
 #include <iphlpapi.h>
 #include <ocidl.h>
+#include <netfw.h>
 #include <sddl.h>
+#include <wrl/client.h>
 
 #include <cstdio>
 #include <memory>
@@ -620,15 +622,171 @@ bool has_problem(const std::vector<Finding>& findings) {
 }
 
 // --------------------------------------------------------------- firewall
-// (sub-task 4)
 
-std::vector<FirewallRule> firewall_rules(const config::Config&, const std::wstring&) {
-    return std::vector<FirewallRule>();
+namespace {
+
+// A BSTR owned for the length of a call.
+class Bstr {
+public:
+    explicit Bstr(const std::wstring& s) : b_(SysAllocStringLen(s.data(), static_cast<UINT>(s.size()))) {}
+    ~Bstr() { SysFreeString(b_); }
+    Bstr(const Bstr&) = delete;
+    Bstr& operator=(const Bstr&) = delete;
+    BSTR get() const { return b_; }
+
+private:
+    BSTR b_;
+};
+
+std::wstring take(BSTR b) {
+    std::wstring s = b != nullptr ? std::wstring(b, SysStringLen(b)) : std::wstring();
+    SysFreeString(b);
+    return s;
 }
-std::string netsh_command(const FirewallRule&) { return std::string(); }
-Result<bool> firewall_rule_present(const FirewallRule&) { return false; }
-Error apply_firewall_rule(const FirewallRule&) { return Error(ErrorCode::internal, "not written yet"); }
-Error remove_firewall_rule(const std::string&) { return Error(ErrorCode::internal, "not written yet"); }
+
+// COM for the length of one firewall call (the caller's apartment is kept
+// when it has one).
+class ComScope {
+public:
+    ComScope() : hr_(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) {}
+    ~ComScope() {
+        if (SUCCEEDED(hr_)) CoUninitialize();
+    }
+    bool ok() const { return SUCCEEDED(hr_) || hr_ == RPC_E_CHANGED_MODE; }
+
+private:
+    HRESULT hr_;
+};
+
+Error fw_error(const std::string& what, HRESULT hr) {
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "0x%08lX", static_cast<unsigned long>(hr));
+    if (hr == E_ACCESSDENIED || hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
+        return Error(ErrorCode::access_denied, what + ": access denied (run the command prompt as administrator)");
+    }
+    return Error(ErrorCode::io_error, what + " (" + buf + ")");
+}
+
+Error open_rules(Microsoft::WRL::ComPtr<INetFwRules>* rules) {
+    Microsoft::WRL::ComPtr<INetFwPolicy2> policy;
+    HRESULT hr = CoCreateInstance(__uuidof(NetFwPolicy2), nullptr, CLSCTX_INPROC_SERVER, __uuidof(INetFwPolicy2),
+                                  reinterpret_cast<void**>(policy.GetAddressOf()));
+    if (FAILED(hr)) return fw_error("the Windows Firewall cannot be reached", hr);
+    hr = policy->get_Rules(rules->GetAddressOf());
+    if (FAILED(hr)) return fw_error("the firewall rules cannot be read", hr);
+    return Error::success();
+}
+
+std::string join_remote(const std::vector<std::string>& remote) {
+    std::string s;
+    for (const std::string& r : remote) s += (s.empty() ? "" : ",") + r;
+    return s;
+}
+
+}  // namespace
+
+std::vector<FirewallRule> firewall_rules(const config::Config& config, const std::wstring& program) {
+    std::vector<FirewallRule> out;
+    for (const config::Link& l : config.links) {
+        if (l.mode != config::LinkMode::listen) continue;
+        FirewallRule r;
+        r.name = "SpanCOM OPC Tunneler - " + l.name;
+        r.link = l.name;
+        r.port = config::effective_port(l);
+        r.program = program;
+        r.remote = l.allow;  // NET-005: the same addresses the link admits
+        out.push_back(r);
+    }
+    return out;
+}
+
+std::string netsh_command(const FirewallRule& rule) {
+    std::string s = "netsh advfirewall firewall add rule name=\"" + rule.name +
+                    "\" dir=in action=allow protocol=TCP localport=" + std::to_string(rule.port) + " program=\"" +
+                    to_utf8(rule.program) + "\"";
+    if (!rule.remote.empty()) s += " remoteip=" + join_remote(rule.remote);
+    s += " enable=yes profile=any";
+    return s;
+}
+
+Result<bool> firewall_rule_present(const FirewallRule& rule) {
+    ComScope com;
+    if (!com.ok()) return Error(ErrorCode::internal, "COM cannot be started");
+    Microsoft::WRL::ComPtr<INetFwRules> rules;
+    const Error e = open_rules(&rules);
+    if (!e.ok()) return e;
+    Microsoft::WRL::ComPtr<INetFwRule> r;
+    Bstr name(from_utf8(rule.name));
+    if (FAILED(rules->Item(name.get(), r.GetAddressOf())) || !r) return false;
+    VARIANT_BOOL enabled = VARIANT_FALSE;
+    NET_FW_RULE_DIRECTION dir = NET_FW_RULE_DIR_OUT;
+    NET_FW_ACTION action = NET_FW_ACTION_BLOCK;
+    LONG protocol = 0;
+    BSTR ports = nullptr;
+    BSTR app = nullptr;
+    if (FAILED(r->get_Enabled(&enabled)) || FAILED(r->get_Direction(&dir)) || FAILED(r->get_Action(&action)) ||
+        FAILED(r->get_Protocol(&protocol)) || FAILED(r->get_LocalPorts(&ports)) ||
+        FAILED(r->get_ApplicationName(&app))) {
+        SysFreeString(ports);
+        SysFreeString(app);
+        return false;
+    }
+    const std::wstring p = take(ports);
+    const std::wstring a = take(app);
+    return enabled == VARIANT_TRUE && dir == NET_FW_RULE_DIR_IN && action == NET_FW_ACTION_ALLOW &&
+           protocol == NET_FW_IP_PROTOCOL_TCP && p == std::to_wstring(rule.port) &&
+           _wcsicmp(a.c_str(), rule.program.c_str()) == 0;
+}
+
+Error remove_firewall_rule(const std::string& name) {
+    ComScope com;
+    if (!com.ok()) return Error(ErrorCode::internal, "COM cannot be started");
+    Microsoft::WRL::ComPtr<INetFwRules> rules;
+    const Error e = open_rules(&rules);
+    if (!e.ok()) return e;
+    Bstr n(from_utf8(name));
+    // Remove takes one rule of that name at a time.
+    for (int i = 0; i < 100; ++i) {
+        Microsoft::WRL::ComPtr<INetFwRule> r;
+        if (FAILED(rules->Item(n.get(), r.GetAddressOf())) || !r) return Error::success();
+        const HRESULT hr = rules->Remove(n.get());
+        if (FAILED(hr)) return fw_error("the rule \"" + name + "\" cannot be removed", hr);
+    }
+    return Error::success();
+}
+
+Error apply_firewall_rule(const FirewallRule& rule) {
+    Error e = remove_firewall_rule(rule.name);  // applying again replaces it
+    if (!e.ok()) return e;
+    ComScope com;
+    if (!com.ok()) return Error(ErrorCode::internal, "COM cannot be started");
+    Microsoft::WRL::ComPtr<INetFwRules> rules;
+    e = open_rules(&rules);
+    if (!e.ok()) return e;
+    Microsoft::WRL::ComPtr<INetFwRule> r;
+    HRESULT hr = CoCreateInstance(__uuidof(NetFwRule), nullptr, CLSCTX_INPROC_SERVER, __uuidof(INetFwRule),
+                                  reinterpret_cast<void**>(r.GetAddressOf()));
+    if (FAILED(hr)) return fw_error("a firewall rule cannot be made", hr);
+    Bstr name(from_utf8(rule.name));
+    Bstr description(L"Inbound AJTP link of the SpanCOM OPC Tunneler (CFG-005)");
+    Bstr app(rule.program);
+    Bstr ports(std::to_wstring(rule.port));
+    Bstr remote(from_utf8(rule.remote.empty() ? std::string("*") : join_remote(rule.remote)));
+    if (SUCCEEDED(hr)) hr = r->put_Name(name.get());
+    if (SUCCEEDED(hr)) hr = r->put_Description(description.get());
+    if (SUCCEEDED(hr)) hr = r->put_ApplicationName(app.get());
+    if (SUCCEEDED(hr)) hr = r->put_Protocol(NET_FW_IP_PROTOCOL_TCP);
+    if (SUCCEEDED(hr)) hr = r->put_LocalPorts(ports.get());
+    if (SUCCEEDED(hr)) hr = r->put_RemoteAddresses(remote.get());
+    if (SUCCEEDED(hr)) hr = r->put_Direction(NET_FW_RULE_DIR_IN);
+    if (SUCCEEDED(hr)) hr = r->put_Action(NET_FW_ACTION_ALLOW);
+    if (SUCCEEDED(hr)) hr = r->put_Profiles(NET_FW_PROFILE2_ALL);
+    if (SUCCEEDED(hr)) hr = r->put_Enabled(VARIANT_TRUE);
+    if (FAILED(hr)) return fw_error("the rule's settings were refused", hr);
+    hr = rules->Add(r.Get());
+    if (FAILED(hr)) return fw_error("the rule cannot be added", hr);
+    return Error::success();
+}
 
 }  // namespace diag
 }  // namespace spancom

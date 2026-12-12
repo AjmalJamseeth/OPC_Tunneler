@@ -8,10 +8,10 @@
   - [x] 1. Brief, ADR-0034, progress.
   - [x] 2. Tests, with empty pre-flight and firewall functions (7 tests: `0% tests passed, 7 tests failed out of 7`; plus the administrator test `manual.tc502_firewall_apply`).
   - [x] 3. Pre-flight library and `check preflight` (5 `preflight.*` pass; the firewall half of `cli.preflight_and_firewall` waits for sub-task 4).
-  - [ ] 4. Firewall rule: `check firewall`, `service firewall`.
+  - [x] 4. Firewall rule: `check firewall`, `service firewall` (18 of 18 `preflight.*` and `cli.*` pass; TC-502 is the administrator test in `run-as-service.cmd`).
   - [ ] 5. Wizard in the tool.
   - [ ] 6. Full run, results, merge; owner items TC-501 and TC-502.
-- **Next action:** sub-task 4.
+- **Next action:** sub-task 5 (wizard in the tool).
 - **Just finished:** investigation `fix/test-server-start-delay`. The test failures come from Windows' slow start of the test server on this laptop, not from our code. Your decision (a) or (b) is in "Owner actions open".
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; the allow-list fix.

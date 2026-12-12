@@ -150,7 +150,8 @@ struct Group {
 const Group kGroups[] = {
     {"service",
      "  spancom service install [--account <name> [--password <pw>]] [--name <service>]\n"
-     "  spancom service remove|start|stop|status [--name <service>]\n"},
+     "  spancom service remove|start|stop|status [--name <service>]\n"
+     "  spancom service firewall [--link <link>]   (adds the inbound rule; administrator)\n"},
     {"config",
      "  spancom config show\n"
      "  spancom config validate [--file <file>]\n"
@@ -178,6 +179,7 @@ const Group kGroups[] = {
     {"check",
      "  spancom check link [--link <link>]\n"
      "  spancom check preflight\n"
+     "  spancom check firewall [--link <link>]\n"
      "  spancom check dcom                 (WP-4.7)\n"},
     {"test",
      "  spancom test servers\n"
@@ -239,6 +241,7 @@ const std::vector<Spec>& specs() {
         {L"service", L"start", {}, {}, {}, 0, nullptr},
         {L"service", L"stop", {}, {}, {}, 0, nullptr},
         {L"service", L"status", {}, {}, {}, 0, nullptr},
+        {L"service", L"firewall", {}, {L"--link"}, {}, 0, nullptr},
         {L"config", L"show", {}, {}, {}, 0, nullptr},
         {L"config", L"validate", {}, {L"--file"}, {}, 0, nullptr},
         {L"config", L"export", {L"--file"}, {}, {}, 0, nullptr},
@@ -258,6 +261,7 @@ const std::vector<Spec>& specs() {
         {L"remote", L"remove", {L"--link", L"--server"}, {}, {}, 0, nullptr},
         {L"check", L"link", {}, {L"--link"}, {}, 0, nullptr},
         {L"check", L"preflight", {}, {}, {}, 0, nullptr},
+        {L"check", L"firewall", {}, {L"--link"}, {}, 0, nullptr},
         {L"check", L"dcom", {}, {}, {}, 0, "WP-4.7 (DCOM-hardening checker)"},
         {L"test", L"servers", {}, {}, {}, 0, nullptr},
         {L"test", L"browse", {}, {}, {}, 0, "WP-4.9 (test client)"},
@@ -866,13 +870,77 @@ int cmd_check_preflight(const Command& c) {
     return diag::has_problem(findings) ? kExitFailed : kExitOk;
 }
 
+// The full path of spancom.exe: this program when it is spancom.exe,
+// otherwise the one beside it (the configuration tool, the tests).
+std::wstring spancom_program() {
+    wchar_t buf[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    std::wstring self(buf, n < MAX_PATH ? n : 0);
+    const std::size_t slash = self.find_last_of(L'\\');
+    const std::wstring dir = slash == std::wstring::npos ? std::wstring() : self.substr(0, slash + 1);
+    const std::wstring name = slash == std::wstring::npos ? self : self.substr(slash + 1);
+    return _wcsicmp(name.c_str(), L"spancom.exe") == 0 ? self : dir + L"spancom.exe";
+}
+
+// CFG-005, ADR-0034: check firewall shows the rules and whether they are in
+// place (0 when all are); service firewall applies them.
+int cmd_firewall(const Command& c, bool apply) {
+    config::Config cfg;
+    const Error e = load_config(c, &cfg);
+    if (!e.ok()) {
+        return fail(c, e);
+    }
+    const std::string want = c.opt_utf8(L"--link");
+    std::vector<diag::FirewallRule> rules;
+    for (const diag::FirewallRule& r : diag::firewall_rules(cfg, spancom_program())) {
+        if (want.empty() || r.link == want) rules.push_back(r);
+    }
+    if (rules.empty()) {
+        if (!want.empty()) {
+            return fail(c, "there is no listening link named \"" + want + "\"");
+        }
+        c.say("no listening link: no inbound rule needed (dialing links connect out, NET-003)");
+        return kExitOk;
+    }
+    int code = kExitOk;
+    for (const diag::FirewallRule& r : rules) {
+        c.say("link " + r.link + ": " + diag::netsh_command(r));
+        if (apply) {
+            const Error ae = diag::apply_firewall_rule(r);
+            if (!ae.ok()) {
+                c.say("  failed: " + ae.to_string());
+                code = kExitFailed;
+            } else {
+                c.say("  applied");
+            }
+            continue;
+        }
+        Result<bool> present = diag::firewall_rule_present(r);
+        if (!present.ok()) {
+            c.say("  cannot be checked: " + present.error().to_string());
+            code = kExitFailed;
+        } else if (present.value()) {
+            c.say("  in place");
+        } else {
+            c.say("  not in place: apply it with \"spancom service firewall --link " + r.link +
+                  "\" (administrator), or type the line above");
+            code = kExitFailed;
+        }
+    }
+    return code;
+}
+
 int dispatch(const Command& c) {
-    if (c.group == L"service") return cmd_service(c);
+    if (c.group == L"service") return c.sub == L"firewall" ? cmd_firewall(c, true) : cmd_service(c);
     if (c.group == L"config") return cmd_config(c);
     if (c.group == L"pair") return pair_command(c);
     if (c.group == L"expose") return cmd_expose(c);
     if (c.group == L"remote") return cmd_remote(c);
-    if (c.group == L"check") return c.sub == L"preflight" ? cmd_check_preflight(c) : cmd_check_link(c);
+    if (c.group == L"check") {
+        if (c.sub == L"preflight") return cmd_check_preflight(c);
+        if (c.sub == L"firewall") return cmd_firewall(c, false);
+        return cmd_check_link(c);
+    }
     return cmd_test_servers(c);  // test servers: the only remaining present command
 }
 
@@ -895,7 +963,7 @@ bool is_command(const std::vector<std::wstring>& args) {
     if (a[0] == L"service") {
         // The bare "service" is the entry Windows uses (ADR-0033, point 4).
         return a.size() > 1 && (a[1] == L"install" || a[1] == L"remove" || a[1] == L"start" ||
-                                a[1] == L"stop" || a[1] == L"status");
+                                a[1] == L"stop" || a[1] == L"status" || a[1] == L"firewall");
     }
     return a[0] == L"help" || find_group(a[0]) != nullptr;
 }
