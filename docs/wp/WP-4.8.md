@@ -54,3 +54,15 @@ Decision: ADR-0040 (*provisional*).
   private key bytes: not in the bundle
   crash dump: not in the bundle
   ```
+- **Sub-task 5, full run** (`build.cmd full`):
+  ```
+  modern-com32:  100% tests passed, 0 tests failed out of 7
+  legacy:        100% tests passed, 0 tests failed out of 359
+  modern:        100% tests passed, 0 tests failed out of 359
+  modern-asan:   100% tests passed, 0 tests failed out of 359
+  ALL STEPS PASSED (full)
+  ```
+
+## Result
+
+Done. DGN-005 holds; the acceptance (no key, token or licence secret, scanned by a test) passes. The licence package (WP-5.1) must extend the scan with its secret (ADR-0040 point 6). Decision ADR-0040 (*provisional*).
