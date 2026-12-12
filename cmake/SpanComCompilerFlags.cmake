@@ -92,3 +92,13 @@ function(spancom_console_executable target)
     set_property(GLOBAL APPEND PROPERTY SPANCOM_SHIPPED_TARGETS ${target})
   endif()
 endfunction()
+
+# The same for a windowed executable (the configuration tool, WP-4.2).
+function(spancom_gui_executable target)
+  cmake_parse_arguments(arg "SHIPPED" "" "" ${ARGN})
+  target_link_options(${target} PRIVATE
+    "/SUBSYSTEM:WINDOWS,${SPANCOM_SUBSYSTEM_VERSION}")
+  if(arg_SHIPPED)
+    set_property(GLOBAL APPEND PROPERTY SPANCOM_SHIPPED_TARGETS ${target})
+  endif()
+endfunction()
