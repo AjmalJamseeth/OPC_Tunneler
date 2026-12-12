@@ -17,6 +17,7 @@
 #include "core/log.h"
 #include "core/text.h"
 #include "core/version.h"
+#include "diag/dcom_check.h"
 #include "diag/preflight.h"
 #include "discovery/discovery.h"
 #include "security/secret_store.h"
@@ -180,7 +181,7 @@ const Group kGroups[] = {
      "  spancom check link [--link <link>]\n"
      "  spancom check preflight\n"
      "  spancom check firewall [--link <link>]\n"
-     "  spancom check dcom                 (WP-4.7)\n"},
+     "  spancom check dcom [--days <1-365>] (DCOM hardening refusals in the System log; 7 days by default)\n"},
     {"test",
      "  spancom test servers\n"
      "  spancom test browse|read|subscribe|write   (WP-4.9)\n"},
@@ -265,7 +266,7 @@ const std::vector<Spec>& specs() {
         {L"check", L"link", {}, {L"--link"}, {}, 0, nullptr},
         {L"check", L"preflight", {}, {}, {}, 0, nullptr},
         {L"check", L"firewall", {}, {L"--link"}, {}, 0, nullptr},
-        {L"check", L"dcom", {}, {}, {}, 0, "WP-4.7 (DCOM-hardening checker)"},
+        {L"check", L"dcom", {}, {L"--days"}, {}, 0, nullptr},
         {L"test", L"servers", {}, {}, {}, 0, nullptr},
         {L"test", L"browse", {}, {}, {}, 0, "WP-4.9 (test client)"},
         {L"test", L"read", {}, {}, {}, 0, "WP-4.9 (test client)"},
@@ -889,6 +890,18 @@ int cmd_check_preflight(const Command& c) {
     return diag::has_problem(findings) ? kExitFailed : kExitOk;
 }
 
+// DGN-004, WP-4.7 (ADR-0039): reads the System log and one registry value.
+int cmd_check_dcom(const Command& c) {
+    std::uint64_t days = 7;
+    if (c.has(L"--days") && (!parse_number(c.opt(L"--days"), 365, &days) || days == 0)) {
+        return usage(c.out, c.group, "--days must be a whole number from 1 to 365");
+    }
+    c.say("DCOM hardening check (Microsoft KB5004442), last " + std::to_string(days) + " days:");
+    const std::vector<diag::Finding> findings = diag::check_dcom(static_cast<unsigned>(days));
+    c.out->append(diag::format(findings));
+    return diag::has_problem(findings) ? kExitFailed : kExitOk;
+}
+
 // The full path of spancom.exe: this program when it is spancom.exe,
 // otherwise the one beside it (the configuration tool, the tests).
 std::wstring spancom_program() {
@@ -1021,6 +1034,7 @@ int dispatch(const Command& c) {
     if (c.group == L"check") {
         if (c.sub == L"preflight") return cmd_check_preflight(c);
         if (c.sub == L"firewall") return cmd_firewall(c, false);
+        if (c.sub == L"dcom") return cmd_check_dcom(c);
         return cmd_check_link(c);
     }
     return cmd_test_servers(c);  // test servers: the only remaining present command

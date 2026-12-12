@@ -40,3 +40,11 @@ Decision: ADR-0039 (*provisional*): which events, how many days, the wording of 
 ## Record
 
 - **Sub-task 2, tests before the code** (modern build, empty functions): `0% tests passed, 6 tests failed out of 6`. `cli.later_packages_answer_code_3` no longer lists `check dcom`. The order of the insertion strings of event 10036 (domain, user, SID, address) is assumed from the article's description of what the event contains; **[confirm]** in the lab.
+- **Sub-tasks 3 and 4, checker, command and tool button** (committed together): DCOM, command-line and tool tests `100% tests passed, 0 tests failed out of 26`. On the build laptop (Windows 11, no refusals): `[ok] System log: No DCOM hardening refusals in the System log in the last 7 days` and `[ok] RequireIntegrityActivationAuthenticationLevel: not set: hardening on, as Windows intends` — the "machine without" half of TC-505. With synthetic records of a refused client:
+  ```
+  [problem] Activations refused here (server side): This computer refused 3 DCOM activation(s) in the last 7 days
+  because the client asked for too low an authentication level (event 10036); newest 2026-12-11 10:00 UTC;
+  from PLANT\opcuser at 10.1.2.3, PLANT\scada at 10.1.2.4 | remedy: Bring the client computers named here up to
+  the Windows updates of November 2022 or later, or have the OPC client use the authentication level "packet
+  integrity"; or connect those clients through the tunnel, so that DCOM stays on one computer (Microsoft KB5004442).
+  ```

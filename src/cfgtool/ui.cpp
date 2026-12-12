@@ -589,8 +589,9 @@ void Tool::build_diagnostics() {
     button(p, L"Pre-flight check", 0, 0, 150, [this] { act(check_preflight()); });
     button(p, L"Firewall rule", 160, 0, 150, [this] { act(check_firewall(std::string())); });
     button(p, L"Link state", 320, 0, 150, [this] { act(check_link(std::string())); });
-    label(p, L"The DCOM checker (WP-4.7), logs (WP-4.6) and the support bundle (WP-4.8) come with their work "
-             L"packages.",
+    button(p, L"DCOM check", 480, 0, 150, [this] { act(check_dcom()); });  // WP-4.7
+    label(p, L"The support bundle (WP-4.8) comes with its work package. The service log and the trace are in "
+             L"data\\logs (spancom log tail, spancom log trace).",
           0, 40, 860);
     pages_.push_back(p);
 }
