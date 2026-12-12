@@ -1,10 +1,10 @@
 # WP-2.11 service host tests. Each TEST_CASE is registered separately.
 
-set(_sources test_service.cpp)
+set(_sources test_service.cpp test_cli.cpp)
 add_executable(spancom_service_tests service_main.cpp ${_sources} service_test_util.h)
 target_include_directories(spancom_service_tests PRIVATE ../unit)
 target_link_libraries(spancom_service_tests PRIVATE
-  spancom_service spancom_opc spancom_build_flags dbghelp shell32 ole32 oleaut32)
+  spancom_service spancom_cli spancom_opc spancom_build_flags dbghelp shell32 ole32 oleaut32)
 target_compile_definitions(spancom_service_tests PRIVATE
   SPANCOM_EXE_PATH=L"$<TARGET_FILE:spancom>"
   SPANCOM_OPCSIM_PATH=L"$<TARGET_FILE:spancom_opcsim>")

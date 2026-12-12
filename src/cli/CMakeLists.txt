@@ -1,0 +1,9 @@
+# M-12 command line (WP-4.1; CFG-003, CFG-009; Part 2, 7.2; ADR-0033).
+add_library(spancom_cli STATIC
+  cli.cpp
+  cli.h
+)
+target_include_directories(spancom_cli PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(spancom_cli
+  PUBLIC spancom_core spancom_security spancom_service spancom_discovery
+  PRIVATE spancom_build_flags advapi32 ole32)
