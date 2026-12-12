@@ -4,7 +4,7 @@
 
 **12 December 2026: the test-server start fix (your option (b)) is merged. Working on WP-4.4 (changes applied while running) on branch `wp/4.4-live-changes`.**
 
-- **Now:** WP-4.4, sub-task 2 (tests written first; they must fail before the code is added). Brief: `docs/wp/WP-4.4.md`; decision ADR-0036 (*provisional*, for information).
+- **Now:** WP-4.4, sub-task 7 (full run in every build, then merge). Sub-tasks 1 to 6 are done: tests failed first (11 of 12), then 12/12 with the code. Brief: `docs/wp/WP-4.4.md`; decision ADR-0036 (*provisional*, for information).
 - **Next action:** sub-tasks 3 to 7 of WP-4.4 (see the brief), then WP-4.5.
 - **Done today:** the tests now allow the test server's first start 30 seconds (ADR-0035, your option (b)). Full run on the fix branch: modern-com32 7/7, legacy 325/325, modern 325/325, all three analysis builds clean. AddressSanitizer 322/325: `codec.r07_value_memory_budget` (time-out at 120 s), `peer.fuzz_frames_over_tls` (34 connections, at least 50 required) and `facade.tc307_50000_items_two_sessions` (the 25 000-item read slower than the 30 s call limit). These are speed limits under AddressSanitizer, which makes the program several times slower; none of them touches the changed test code. Run again on their own straight after: `100% tests passed, 0 tests failed out of 3`. The previously failing first opens (TC-209, TC-212, TC-407, the queued-write test) passed in every build.
 - **Finished:**
