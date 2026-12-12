@@ -206,4 +206,30 @@ void Logger::log(LogLevel level, const std::string& component, const std::string
     }
 }
 
+// ---------------------------------------------------------------- WP-4.6
+
+struct AsyncLogSink::State {
+    std::shared_ptr<LogSink> target;
+};
+
+AsyncLogSink::AsyncLogSink(std::shared_ptr<LogSink> target, std::size_t max_lines)
+    : state_(std::make_shared<State>()) {
+    (void)max_lines;
+    state_->target = std::move(target);
+}
+AsyncLogSink::~AsyncLogSink() {}
+void AsyncLogSink::write(const LogRecord& record, const std::string& line) {
+    (void)record;
+    (void)line;  // WP-4.6 sub-task 3
+}
+void AsyncLogSink::flush() {}
+std::uint64_t AsyncLogSink::dropped() const { return 0; }
+
+EventLogSink::EventLogSink(const std::wstring& source) : handle_(nullptr) { (void)source; }
+EventLogSink::~EventLogSink() {}
+void EventLogSink::write(const LogRecord& record, const std::string& line) {
+    (void)record;
+    (void)line;  // WP-4.6 sub-task 3
+}
+
 }  // namespace spancom

@@ -101,6 +101,11 @@ struct ConnectorSettings {
     std::wstring peer;  // how the records name the peer (the link)
     // Where buffer files go (WP-3.3); empty: the user's temporary folder.
     std::wstring buffer_dir;
+    // The protocol trace (DGN-003, WP-4.6, ADR-0038): whether the sessions
+    // of an exposure are traced (asked for every message, so a change
+    // applies at once), and where the lines go. Either null: no trace.
+    std::function<bool(const std::wstring& exposure)> trace_enabled;
+    std::function<void(const std::string& line)> trace;
     // Set by the connector: records that could not be written after the
     // write was carried out.
     std::shared_ptr<std::atomic<std::uint64_t>> audit_failures;

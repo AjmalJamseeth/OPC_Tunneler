@@ -1,10 +1,16 @@
 // WP-1.1: logging base.
 #include <windows.h>
 
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "test_files.h"
 #include "testrunner.h"
 
@@ -111,4 +117,130 @@ TEST_CASE("core.log_file_rotation") {
     CHECK(current.size() >= 2 && current.substr(current.size() - 2) == "\r\n");
     // No line is split between files.
     CHECK(old1.substr(old1.size() - 2) == "\r\n");
+}
+
+// ---------------------------------------------------------------- WP-4.6
+
+namespace {
+
+// A sink that holds its first write until released, to fill the queue.
+class GateSink : public spancom::LogSink {
+public:
+    void write(const LogRecord&, const std::string& line) override {
+        std::unique_lock<std::mutex> lock(m_);
+        entered_ = true;
+        cv_.notify_all();
+        cv_.wait(lock, [this] { return open_; });
+        lines_.push_back(line);
+    }
+    void wait_entered() {
+        std::unique_lock<std::mutex> lock(m_);
+        cv_.wait_for(lock, std::chrono::seconds(5), [this] { return entered_; });
+    }
+    void release() {
+        std::lock_guard<std::mutex> lock(m_);
+        open_ = true;
+        cv_.notify_all();
+    }
+    std::vector<std::string> lines() {
+        std::lock_guard<std::mutex> lock(m_);
+        return lines_;
+    }
+
+private:
+    std::mutex m_;
+    std::condition_variable cv_;
+    bool entered_ = false;
+    bool open_ = false;
+    std::vector<std::string> lines_;
+};
+
+LogRecord record(const std::string& text, LogLevel level = LogLevel::info) {
+    LogRecord r;
+    r.time_utc = spancom::current_time_utc();
+    r.level = level;
+    r.thread_id = GetCurrentThreadId();
+    r.component = "test";
+    r.message = text;
+    return r;
+}
+
+}  // namespace
+
+TEST_CASE("core.log_async_sink_order_and_overflow") {
+    auto gate = std::make_shared<GateSink>();
+    {
+        spancom::AsyncLogSink sink(gate, 10);
+        const LogRecord first = record("line 0");
+        sink.write(first, spancom::format_log_record(first));
+        gate->wait_entered();  // the writer holds line 0; the queue is empty
+        for (int i = 1; i <= 14; ++i) {
+            const LogRecord r = record("line " + std::to_string(i));
+            sink.write(r, spancom::format_log_record(r));
+        }
+        std::printf("    dropped while the writer was held: %llu\n",
+                    static_cast<unsigned long long>(sink.dropped()));
+        CHECK(sink.dropped() == 4);
+        gate->release();
+        const LogRecord last = record("after");
+        sink.write(last, spancom::format_log_record(last));
+        sink.flush();
+        const std::vector<std::string> lines = gate->lines();
+        CHECK(lines.size() == 13);  // lines 0 to 10, the report, "after"
+        if (lines.size() == 13) {
+            for (int i = 0; i <= 10; ++i) CHECK(lines[i].find("line " + std::to_string(i)) != std::string::npos);
+            std::printf("    report: %s\n", lines[11].c_str());
+            CHECK(lines[11].find("4 log lines were dropped") != std::string::npos);
+            CHECK(lines[12].find("after") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("core.log_event_log_sink") {
+    // Written to the Application log and read back.
+    char unique[64];
+    std::snprintf(unique, sizeof unique, "spancom test %lu-%llu", GetCurrentProcessId(),
+                  static_cast<unsigned long long>(GetTickCount64()));
+    {
+        spancom::EventLogSink sink(L"SpanCOM OPC Tunneler");
+        const LogRecord r = record(unique, LogLevel::warning);
+        sink.write(r, spancom::format_log_record(r));
+        const LogRecord quiet = record(std::string(unique) + " info", LogLevel::info);
+        sink.write(quiet, spancom::format_log_record(quiet));  // not an event: info outside "service"
+    }
+    bool found = false;
+    bool found_info = false;
+    HANDLE h = OpenEventLogW(nullptr, L"Application");
+    CHECK(h != nullptr);
+    std::vector<BYTE> buf(64 * 1024);
+    int records = 0;
+    while (h != nullptr && records < 500) {
+        DWORD read = 0;
+        DWORD needed = 0;
+        if (!ReadEventLogW(h, EVENTLOG_SEQUENTIAL_READ | EVENTLOG_BACKWARDS_READ, 0, buf.data(),
+                           static_cast<DWORD>(buf.size()), &read, &needed)) {
+            break;
+        }
+        for (DWORD off = 0; off < read;) {
+            const EVENTLOGRECORD* e = reinterpret_cast<const EVENTLOGRECORD*>(buf.data() + off);
+            const wchar_t* text = reinterpret_cast<const wchar_t*>(buf.data() + off + e->StringOffset);
+            if (e->NumStrings > 0) {
+                const std::string t = spancom::to_utf8(text);
+                if (t.find(std::string(unique) + " info") != std::string::npos) {
+                    found_info = true;
+                } else if (t.find(unique) != std::string::npos) {
+                    found = true;
+                    std::printf("    found: event %lu, type %u\n", e->EventID & 0xFFFF, e->EventType);
+                    CHECK((e->EventID & 0xFFFF) == 2);
+                    CHECK(e->EventType == EVENTLOG_WARNING_TYPE);
+                }
+            }
+            ++records;
+            off += e->Length;
+        }
+        if (found) break;
+    }
+    if (h != nullptr) CloseEventLog(h);
+    CHECK(found);
+    CHECK(!found_info);
 }

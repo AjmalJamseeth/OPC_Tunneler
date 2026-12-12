@@ -86,6 +86,41 @@ private:
     std::uint64_t size_;
 };
 
+// Hands lines to one writer thread (Part 2, 5.2; WP-4.6, ADR-0038), so that
+// no caller waits for the disk. At most max_lines wait; beyond that lines
+// are dropped and counted, and the next line written to the target is
+// preceded by a record saying how many were lost.
+class AsyncLogSink : public LogSink {
+public:
+    AsyncLogSink(std::shared_ptr<LogSink> target, std::size_t max_lines = 10000);
+    ~AsyncLogSink() override;  // writes what is waiting, then stops
+    AsyncLogSink(const AsyncLogSink&) = delete;
+    AsyncLogSink& operator=(const AsyncLogSink&) = delete;
+    void write(const LogRecord& record, const std::string& line) override;
+    // Waits until every line handed over so far has been written.
+    void flush();
+    std::uint64_t dropped() const;
+
+private:
+    struct State;
+    std::shared_ptr<State> state_;
+};
+
+// The Windows Application event log (DGN-002, ADR-0038): records of level
+// warning and error, and records of the component "service" (start and
+// stop). Event IDs: 1 error, 2 warning, 3 information.
+class EventLogSink : public LogSink {
+public:
+    explicit EventLogSink(const std::wstring& source);
+    ~EventLogSink() override;
+    EventLogSink(const EventLogSink&) = delete;
+    EventLogSink& operator=(const EventLogSink&) = delete;
+    void write(const LogRecord& record, const std::string& line) override;
+
+private:
+    void* handle_;  // HANDLE from RegisterEventSourceW; null when unavailable
+};
+
 // Thread-safe. Records below the level are dropped before formatting.
 class Logger {
 public:

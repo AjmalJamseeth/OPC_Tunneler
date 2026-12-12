@@ -66,6 +66,7 @@ struct Exposure {
     bool has_rules = false;  // false: no item rules at all
     Rules rules;
     Buffer buffer;
+    bool trace = false;  // DGN-003, WP-4.6: protocol trace of its sessions
 };
 
 struct Remote {
