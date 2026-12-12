@@ -518,3 +518,23 @@ TEST_CASE("cli.program_exit_codes") {
     CHECK_EQ(run_exe(L"config validate --data \"" + root.path() + L"\""), kOk);
     CHECK_EQ(run_exe(L"version"), kOk);
 }
+
+TEST_CASE("manual.cli_service_commands") {
+    // WP-4.1 with administrator rights; run by tests/service/run-as-service.cmd.
+    // The service commands of the real program against a test service.
+    DataRoot root;
+    CHECK(spancom::test::make_identity(root, "service-node").size() == 64);
+    CHECK(spancom::test::write_config(root, spancom::test::listen_config("service-node",
+                                                                         spancom::test::free_port(),
+                                                                         std::string(64, 'a'))));
+    const std::wstring data = L" --name SpanComTest --data \"" + root.path() + L"\"";
+    run_exe(L"service remove --name SpanComTest");  // a left-over from an interrupted run
+    CHECK_EQ(run_exe(L"service install" + data), kOk);
+    CHECK_EQ(run_exe(L"service status --name SpanComTest"), kFailed);  // installed, stopped
+    CHECK_EQ(run_exe(L"service start --name SpanComTest"), kOk);
+    CHECK_EQ(run_exe(L"service status --name SpanComTest"), kOk);      // running
+    CHECK_EQ(run_exe(L"service stop --name SpanComTest"), kOk);
+    CHECK_EQ(run_exe(L"service status --name SpanComTest"), kFailed);
+    CHECK_EQ(run_exe(L"service remove --name SpanComTest"), kOk);
+    CHECK_EQ(run_exe(L"service status --name SpanComTest"), kFailed);  // not installed
+}
