@@ -48,3 +48,11 @@ Decisions: ADR-0038 (*provisional*): file names, sizes and number of old files; 
   exposure=Sim ch=1 OPEN id=1 bytes=29 -> OPEN_ACK bytes=84 result=0x00000000 ms=203
   exposure=Sim ch=1 READ id=4 bytes=13 -> READ_RESULT bytes=32 result=0x00000000 ms=0
   ```
+- **Sub-task 6, service host:** `spancom.log` (start, stop, configuration changes, link up and down, start-up problems, watchdog), the event log in service mode, `trace.log` with the switch read from the live exposure table. `service.log_file_and_level` and `service.trace_toggles_while_running` pass. Log excerpt:
+  ```
+  INFO    service: started: node node-a, server-side, build SpanCOM OPC Tunneler 0.1.0 (modern, x64), ...
+  INFO    config: configuration changed: exposures added 1, removed 0, changed 0, trace switched 0, log level debug
+  DEBUG   config: link to-client: 1 exposure(s) in force
+  INFO    service: stopped
+  ```
+  Acceptance: `trace: exposure=SpanCOM.TestSim.1 ch=1 READ id=13 bytes=13 -> READ_RESULT bytes=32 result=0x00000000 ms=0`; `READ_RESULT lines: 1 while on, 1 after one more read with the trace off`.
