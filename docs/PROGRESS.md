@@ -8,9 +8,9 @@
   - [x] 1. Brief, progress.
   - [x] 2. Tests, with an empty action layer and program (4 tests `cfgtool.*`: `0% tests passed, 4 tests failed out of 4`).
   - [x] 3. Action layer and overview rows (3 of 4 `cfgtool.*` pass; the self-test waits for sub-task 4).
-  - [ ] 4. The windows and the self-test.
+  - [x] 4. The windows and the self-test (4 of 4 `cfgtool.*` pass).
   - [ ] 5. Full run, results, merge; lab item for the owner.
-- **Next action:** sub-task 4.
+- **Next action:** sub-task 5 (full run in all builds).
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; the allow-list fix.
 - **Last full run (WP-4.1 merge):** `100% tests passed, 0 tests failed out of 312` in the legacy, modern and AddressSanitizer builds (first try, no re-run), 7/7 in modern-com32; all three static-analysis builds clean; `ALL STEPS PASSED (full)`.

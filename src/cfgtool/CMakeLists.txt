@@ -8,6 +8,6 @@ target_link_libraries(spancom_cfgtool
   PUBLIC spancom_core spancom_cli
   PRIVATE spancom_build_flags)
 
-add_executable(spancom-cfg WIN32 main.cpp)
+add_executable(spancom-cfg WIN32 main.cpp ui.cpp ui.h)
 target_link_libraries(spancom-cfg PRIVATE spancom_cfgtool spancom_build_flags comctl32 shell32)
 spancom_gui_executable(spancom-cfg SHIPPED)
