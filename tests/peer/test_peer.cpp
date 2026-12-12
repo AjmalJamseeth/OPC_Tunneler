@@ -234,7 +234,15 @@ void expect(const char* check, const std::function<void(RawPeer&)>& act) {
     Server server;
     CHECK(server.start(env, peer_id->fingerprint()));
     RawPeer peer(peer_id);
-    CHECK(peer.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    const bool connected = peer.connect(env.io, server.link->listen_port(), server.id->fingerprint());
+    CHECK(connected);
+    if (!connected) {
+        // Fails here, cleanly: without a connection the action would use a
+        // session that does not exist (seen once when the computer had run
+        // out of local ports, WP-4.5). Expected results are unchanged.
+        server.stop();
+        return;
+    }
     act(peer);
     CHECK_STR_EQ(peer.error_check(), check);
     CHECK(spancom::test::wait_for([&] { return peer.closed.load(); }, 5000));
@@ -315,7 +323,12 @@ TEST_CASE("peer.conformance_credit_exceeded") {
     Server server;
     CHECK(server.start(env, peer_id->fingerprint()));
     RawPeer peer(peer_id);
-    CHECK(peer.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    const bool connected = peer.connect(env.io, server.link->listen_port(), server.id->fingerprint());
+    CHECK(connected);
+    if (!connected) {  // fails cleanly (see expect)
+        server.stop();
+        return;
+    }
     CHECK(peer.handshake());
     CHECK(spancom::test::wait_for([&] { return server.ups.load() == 1; }));
     server.mux->set_consuming(3, false);  // nothing consumed: no credit comes back
@@ -446,7 +459,12 @@ TEST_CASE("peer.r02_silent_peer_is_released") {
     CHECK(spancom::test::wait_for([&] { return env.io.outstanding() > 0; }));
     const int baseline = env.io.outstanding();  // the listener's accepts
     RawPeer peer(peer_id);
-    CHECK(peer.connect(env.io, server.link->listen_port(), server.id->fingerprint()));
+    const bool connected = peer.connect(env.io, server.link->listen_port(), server.id->fingerprint());
+    CHECK(connected);
+    if (!connected) {  // fails cleanly (see expect)
+        server.stop();
+        return;
+    }
     peer.conn->set_reading(false);  // from now on the peer neither reads nor closes
     peer.frame(codec::msg::kKeepalive, 0, std::string(8, '\0'), 0, 5);  // bad sequence
     const unsigned long long t0 = GetTickCount64();
