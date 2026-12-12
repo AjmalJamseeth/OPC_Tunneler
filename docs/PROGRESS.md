@@ -4,7 +4,7 @@
 
 **12 December 2026: WP-4.4 (changes applied while running) finished and merged. Next: WP-4.5 (status items) on branch `wp/4.5-status-items`.**
 
-- **Now:** WP-4.5, sub-task 1 (brief).
+- **Now:** WP-4.5, sub-task 2 (tests first). Brief `docs/wp/WP-4.5.md`, decision ADR-0037 (*provisional*).
 - **Next action:** WP-4.5 brief, tests first, then the status items (DGN-001, TC-504).
 - **WP-4.4 in plain words:** an exposure added to the configuration can be opened by clients about one second after the file is saved, without a restart; clients on other exposures are not touched. A removed exposure, or one whose read-only flag or item rules change, ends its open sessions with an OPC shutdown request ("The tunnel's configuration for this server changed"); clients reconnect under the new rules. A broken file is refused and the service runs on. Links, remotes, node name, role and service account wait for a restart, and the tool shows "Restart needed". Decision ADR-0036 (*provisional*; see "Owner actions open"). Full run: 337/337 in legacy, modern and AddressSanitizer, com32 7/7, analysis clean after one fix in a test helper.
 - **Done today:** the tests now allow the test server's first start 30 seconds (ADR-0035, your option (b)). Full run on the fix branch: modern-com32 7/7, legacy 325/325, modern 325/325, all three analysis builds clean. AddressSanitizer 322/325: `codec.r07_value_memory_budget` (time-out at 120 s), `peer.fuzz_frames_over_tls` (34 connections, at least 50 required) and `facade.tc307_50000_items_two_sessions` (the 25 000-item read slower than the 30 s call limit). These are speed limits under AddressSanitizer, which makes the program several times slower; none of them touches the changed test code. Run again on their own straight after: `100% tests passed, 0 tests failed out of 3`. The previously failing first opens (TC-209, TC-212, TC-407, the queued-write test) passed in every build.
@@ -31,6 +31,7 @@
 
 ## Owner actions open
 
+- **Status item names, ADR-0037 (not urgent; 5 minutes).** Each OPC server the client side offers gets a branch `_SpanCOM` with 13 read-only items (LinkState, LinkUp, RoundTripMs, LastError, ReconnectCount, UpTimeS, PeerName, PeerVersion, QueueDepth, UpdateRate, ClockOffsetMs, BufferFill, LicenceState). Say if your SCADA expects other names, types or branch name.
 - **Live configuration changes, ADR-0036 (not urgent; 5 minutes).** When an exposure's read-only flag or item rules change while clients are connected, their sessions on it are ended with an OPC shutdown request and they reconnect under the new rules. Reply "accept ADR-0036", or say if running sessions should keep the old rules until the client disconnects.
 - **Pairing wizard on two machines, TC-501 (with the lab runs; about 15 minutes; time yourself).** On two machines with the WP-4.2 copies of `spancom.exe` and `spancom-cfg.exe`, follow Part 2, 7.3 using only the tool's Pairing tab:
   - on the server machine: Pre-flight check, export, Show and Apply firewall rule;
