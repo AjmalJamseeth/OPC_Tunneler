@@ -2,7 +2,7 @@
 
 ## Current position
 
-**12 December 2026: Phase 4 is complete (WP-4.1 to WP-4.10). Phase 5 waits for your word (see "Your decision" below); meanwhile small fixes and lab scripts that need no decision.**
+**12 December 2026: Phase 4 is complete (WP-4.1 to WP-4.10). Phase 5 waits for your word (see "Your decision" below). Nothing else is open that does not need you.**
 
 - **Now:** stopped, waiting for you: Phase 5 needs your word (below). Everything that needed no decision is done: Phase 4, the link-test fix, and the lab scripts for review M-09 and TC-211.
 - **Your decision (1 minute): Phase 5.** The owner exceptions so far (ADR-0009, ADR-0027, ADR-0032) let Phases 1, 3 and 4 go ahead before the legacy lab runs; Phase 5 (licence, installer, matrix, performance, manuals, pilot) is not covered. Reply "continue phase 5" to start WP-5.1, or say what to do first. Phase 5 also needs from you: where the **licence signing key** is kept (it must not be in the repository; WP-5.1 can start with a test key and a placeholder for yours), the **code-signing certificate** (ADR-0007; WP-5.2 can build unsigned installers until then), and the lab machines for the matrix (WP-5.3, 5.5).
