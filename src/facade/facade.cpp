@@ -300,6 +300,22 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         groups_[handle] = std::move(link);
     }
+    // For the monitor (WP-4.10): the groups and their items (status items
+    // included). Each GroupLink is locked alone, after the session's lock.
+    void count(std::uint32_t* groups, std::uint32_t* items) {
+        std::vector<std::shared_ptr<GroupLink>> all;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto& kv : groups_) {
+                if (auto g = kv.second.lock()) all.push_back(g);
+            }
+        }
+        for (const auto& g : all) {
+            std::lock_guard<std::mutex> lock(g->mutex);
+            ++*groups;
+            *items += static_cast<std::uint32_t>(g->client_of.size());
+        }
+    }
     void remove_group(opc::OPCHANDLE handle) {
         std::lock_guard<std::mutex> lock(mutex_);
         groups_.erase(handle);
@@ -3903,7 +3919,19 @@ StatusSnapshot Facade::status_snapshot() const {
 
 std::uint32_t Facade::update_rate() const { return counters_->rate(); }
 
-Facade::Statistics Facade::statistics() const { return Statistics(); }  // WP-4.10 sub-task 3
+Facade::Statistics Facade::statistics() const {
+    std::vector<std::shared_ptr<SessionCore>> cores;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& kv : sessions_) {
+            if (auto c = kv.second.lock()) cores.push_back(c);
+        }
+    }
+    Statistics s;
+    s.sessions = static_cast<std::uint32_t>(cores.size());
+    for (const auto& c : cores) c->count(&s.groups, &s.items);  // outside the facade's lock
+    return s;
+}
 std::uint32_t Facade::last_replay_values() const { return counters_->buffered(); }
 
 std::shared_ptr<Facade> Facade::create(std::uint32_t call_timeout_ms) {

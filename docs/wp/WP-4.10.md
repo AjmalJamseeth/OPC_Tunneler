@@ -31,3 +31,11 @@ Decision: ADR-0042 (*provisional*): what the status file carries, and that the m
 ## Record
 
 - **Sub-task 2, tests before the code** (modern build, empty functions): `0% tests passed, 2 tests failed out of 2`.
+- **Sub-tasks 3 and 4, counts, status fields, monitor rows and tab** (committed together): monitor, tool, facade and status-item tests `100% tests passed, 0 tests failed out of 39`. Acceptance output:
+  ```
+  status item ReconnectCount: 0
+  monitor  Link: to-server: up, peer node-a, round trip 0 ms, reconnects 0, waiting 0 bytes, up 2 s
+  monitor  Local clients: to-server: 1 session(s), 1 group(s), 5 item(s), 3 change(s)/s
+  status item ReconnectCount after the restart: 1
+  monitor  Link: to-server: up, peer node-a, round trip 1 ms, reconnects 1, waiting 0 bytes
+  ```

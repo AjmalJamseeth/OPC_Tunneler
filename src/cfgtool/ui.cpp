@@ -34,6 +34,7 @@ const int kHeight = 720;
 const int kPageTop = 40;   // below the tab headers
 const int kBottom = 470;   // where the command and answer boxes start
 const UINT_PTR kLinkTestTimer = 1;
+const UINT_PTR kMonitorTimer = 2;  // WP-4.10: the Monitor tab, once a second
 
 std::wstring crlf(const std::string& utf8) {
     std::wstring t;
@@ -106,6 +107,8 @@ private:
     void build_links();
     void build_security();
     void build_later(const wchar_t* title, const wchar_t* text);
+    void build_monitor();
+    void refresh_monitor();
     void build_diagnostics();
     void start_link_test();
     void on_link_test_tick();
@@ -139,6 +142,9 @@ private:
 
     // Fields the handlers read.
     HWND overview_list_ = nullptr;
+    HWND mon_list_ = nullptr, mon_server_ = nullptr;  // WP-4.10
+    int monitor_page_ = -1;
+    int selected_ = 0;
     HWND node_name_ = nullptr, role_ = nullptr, log_level_ = nullptr;
     HWND ex_link_ = nullptr, ex_address_ = nullptr, ex_hours_ = nullptr, ex_file_ = nullptr;
     HWND im_file_ = nullptr, im_link_ = nullptr;
@@ -597,6 +603,27 @@ void Tool::build_diagnostics() {
     pages_.push_back(p);
 }
 
+// The live monitor (DGN-007, WP-4.10, ADR-0042): read from the service's
+// status file once a second while the tab is shown.
+void Tool::build_monitor() {
+    Page p;
+    p.title = L"Monitor";
+    mon_list_ = list(p, 0, 0, 860, 330);
+    label(p, L"Exposure (server ProgID):", 0, 342, 170);
+    mon_server_ = edit(p, 175, 340, 300);
+    button(p, L"Trace on", 485, 338, 100, [this] { act(log_trace(text_of(mon_server_), true)); refresh_monitor(); });
+    button(p, L"Trace off", 595, 338, 100, [this] { act(log_trace(text_of(mon_server_), false)); refresh_monitor(); });
+    p.refresh = [this] { refresh_monitor(); };
+    monitor_page_ = static_cast<int>(pages_.size());
+    pages_.push_back(p);
+}
+
+void Tool::refresh_monitor() {
+    std::vector<std::wstring> lines;
+    for (const Row& r : monitor(options_.root)) lines.push_back(from_utf8(r.label + ":  " + r.value));
+    list_set(mon_list_, lines);
+}
+
 void Tool::build_later(const wchar_t* title, const wchar_t* text) {
     Page p;
     p.title = title;
@@ -648,7 +675,7 @@ bool Tool::create_window() {
     build_remotes();
     build_links();
     build_security();
-    build_later(L"Monitor", L"The live monitor (sessions, groups, items, rates, queues) comes with WP-4.10.");
+    build_monitor();
     build_diagnostics();
     build_later(L"Licence", L"The licence state and loading a licence file come with WP-5.1.");
     for (std::size_t i = 0; i < pages_.size(); ++i) {
@@ -659,6 +686,7 @@ bool Tool::create_window() {
             failed_ = true;
         }
     }
+    SetTimer(main_, kMonitorTimer, 1000, nullptr);  // WP-4.10; refreshes only while the Monitor tab is shown
     return !failed_;
 }
 
@@ -718,6 +746,8 @@ void Tool::refresh_all() {
 }
 
 void Tool::select(int index) {
+    selected_ = index;
+    if (index == monitor_page_) refresh_monitor();
     for (std::size_t i = 0; i < pages_.size(); ++i) {
         for (HWND c : pages_[i].controls) {
             ShowWindow(c, static_cast<int>(i) == index ? SW_SHOW : SW_HIDE);
@@ -759,6 +789,9 @@ LRESULT CALLBACK Tool::proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_TIMER:
             if (self != nullptr && wp == kLinkTestTimer) self->on_link_test_tick();
+            if (self != nullptr && wp == kMonitorTimer && self->selected_ == self->monitor_page_) {
+                self->refresh_monitor();
+            }
             return 0;
         case WM_DESTROY:
             PostQuitMessage(0);

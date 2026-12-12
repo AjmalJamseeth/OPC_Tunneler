@@ -4,7 +4,7 @@
 
 **12 December 2026: WP-4.9 (test client) finished and merged. Next: WP-4.10 (live monitor in the tool) on branch `wp/4.10-monitor`.**
 
-- **Now:** WP-4.10, sub-task 3 (counts into the status file). Tests written and failing first (2 of 2). Brief `docs/wp/WP-4.10.md`, decision ADR-0042 (*provisional*).
+- **Now:** WP-4.10, sub-task 5 (full run, merge). The acceptance passes: the monitor's counts equal the status items. Brief `docs/wp/WP-4.10.md`, decision ADR-0042 (*provisional*).
 - **Next action:** WP-4.10 brief (DGN-007: peers, sessions, groups, items and rates; acceptance "counts equal the status items"), tests first, then the monitor.
 - **WP-4.9 in plain words:** `spancom test browse|read|subscribe|write --server <progid>` is a small OPC client for any server on this computer, including the tunnel's own local servers. A write happens only with `--enable-write`. 32-bit in-process servers are reached through the 32-bit helper. Full run 364/364 in all three builds; analysis clean after two small fixes.
 - **WP-4.8 in plain words:** `spancom support bundle` (and the tool's button) writes one ZIP with the configuration, logs, status, versions, Windows patch level and the pre-flight and DCOM checks. Keys, pairing tokens and crash dumps are never included (listed by name only), and any pairing token that slipped into a log is replaced with `<removed>`. A test scans the bundle for the key and the token and finds neither. Full run clean: 359/359 in all three builds.

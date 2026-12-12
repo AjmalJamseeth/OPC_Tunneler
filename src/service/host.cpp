@@ -769,6 +769,29 @@ void Host::write_status() {
         // applied to data.
         l.set("clock_offset_ms", json::Value::make_integer(st.clock_offset_ms));
         l.set("last_error", str(lp.start_error.empty() ? st.last_error : lp.start_error));
+        // For the monitor (DGN-007, WP-4.10, ADR-0042): the numbers the status
+        // items show, and the sessions on each side.
+        const bool up = st.state == link::LinkState::up;
+        const std::uint64_t now = now_ms();
+        l.set("rtt_ms", json::Value::make_integer(up ? static_cast<std::int64_t>(st.rtt_last_ms) : -1));
+        l.set("reconnects", json::Value::make_integer(static_cast<std::int64_t>(st.reconnects)));
+        l.set("queue_bytes", json::Value::make_integer(static_cast<std::int64_t>(lp.mux->queued_total())));
+        l.set("up_time_s", json::Value::make_integer(up && st.up_since_ms != 0 && now >= st.up_since_ms
+                                                          ? static_cast<std::int64_t>((now - st.up_since_ms) / 1000)
+                                                          : 0));
+        if (lp.facade) {
+            const facade::Facade::Statistics fs = lp.facade->statistics();
+            l.set("sessions", json::Value::make_integer(fs.sessions));
+            l.set("groups", json::Value::make_integer(fs.groups));
+            l.set("items", json::Value::make_integer(fs.items));
+            l.set("update_rate", json::Value::make_integer(lp.facade->update_rate()));
+        }
+        if (lp.connector) {
+            l.set("peer_sessions", json::Value::make_integer(static_cast<std::int64_t>(lp.connector->session_count())));
+            l.set("parked", json::Value::make_integer(static_cast<std::int64_t>(lp.connector->parked_count())));
+            l.set("buffered",
+                  json::Value::make_integer(static_cast<std::int64_t>(lp.connector->buffer_totals().buffered)));
+        }
         links.push_back(std::move(l));
     }
     doc.set("links", std::move(links));

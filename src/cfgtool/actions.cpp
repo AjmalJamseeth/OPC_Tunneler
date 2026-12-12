@@ -180,6 +180,7 @@ std::vector<Words> link_changes(const config::Link& b, const config::Link& a) {
 Words check_preflight() { return {L"check", L"preflight"}; }
 Words check_dcom() { return {L"check", L"dcom"}; }
 Words support_bundle() { return {L"support", L"bundle"}; }
+Words log_trace(const std::string& server, bool on) { return {L"log", L"trace", w(server), on ? L"on" : L"off"}; }
 
 namespace {
 Words with_link(Words words, const std::string& link) {
@@ -335,9 +336,82 @@ std::vector<Row> overview(const std::wstring& root_in, const std::wstring& servi
     return rows;
 }
 
-std::vector<Row> monitor(const std::wstring& root) {
-    (void)root;
-    return std::vector<Row>();  // WP-4.10 sub-task 4
+std::vector<Row> monitor(const std::wstring& root_in) {
+    const std::wstring root = root_in.empty() ? service::Host::default_data_root() : root_in;
+    std::vector<Row> rows;
+    // The service's status file, written every second (ADR-0042).
+    json::Value status;
+    bool have_status = false;
+    std::uint64_t written = 0;
+    {
+        Result<std::string> text = config::read_file(root + L"\\data\\status.json", 4u * 1024u * 1024u);
+        json::ParseError pe;
+        if (text.ok() && json::parse(text.value(), &status, &pe) && status.is_object()) {
+            have_status = true;
+            const json::Value* at = status.find("written_utc");
+            if (at != nullptr && at->is_integer()) written = static_cast<std::uint64_t>(at->as_integer());
+        }
+    }
+    const std::uint64_t now = current_time_utc();
+    const bool live = have_status && field(status, "state") == "running" && written + kStaleHundredNs >= now;
+    auto num = [](const json::Value& o, const char* key, std::int64_t* out) {
+        const json::Value* v = o.find(key);
+        if (v == nullptr || !v->is_integer()) return false;
+        *out = v->as_integer();
+        return true;
+    };
+    if (!live) {
+        std::string why = "not running";
+        if (have_status && written != 0 && now > written) {
+            why += " (the status is " + std::to_string((now - written) / 10000000ull) + " s old)";
+        }
+        rows.push_back({"Service", why});
+    } else {
+        rows.push_back({"Service", "running"});
+        const json::Value* links = status.find("links");
+        for (std::size_t i = 0; links != nullptr && links->is_array() && i < links->elements().size(); ++i) {
+            const json::Value& l = links->elements()[i];
+            const std::string name = field(l, "name");
+            std::string value = name + ": " + field(l, "state");
+            if (!field(l, "peer_node").empty()) value += ", peer " + field(l, "peer_node");
+            std::int64_t n = 0;
+            if (num(l, "rtt_ms", &n) && n >= 0) value += ", round trip " + std::to_string(n) + " ms";
+            if (num(l, "reconnects", &n)) value += ", reconnects " + std::to_string(n);
+            if (num(l, "queue_bytes", &n)) value += ", waiting " + std::to_string(n) + " bytes";
+            if (num(l, "up_time_s", &n) && n > 0) value += ", up " + std::to_string(n) + " s";
+            if (field(l, "state") != "up" && !field(l, "last_error").empty()) {
+                value += ", last error: " + field(l, "last_error");
+            }
+            rows.push_back({"Link", value});
+            std::int64_t sessions = 0;
+            std::int64_t groups = 0;
+            std::int64_t items = 0;
+            std::int64_t rate = 0;
+            if (num(l, "sessions", &sessions) && num(l, "groups", &groups) && num(l, "items", &items) &&
+                num(l, "update_rate", &rate)) {
+                rows.push_back({"Local clients", name + ": " + std::to_string(sessions) + " session(s), " +
+                                                     std::to_string(groups) + " group(s), " + std::to_string(items) +
+                                                     " item(s), " + std::to_string(rate) + " change(s)/s"});
+            }
+            std::int64_t parked = 0;
+            std::int64_t buffered = 0;
+            if (num(l, "peer_sessions", &sessions) && num(l, "parked", &parked) && num(l, "buffered", &buffered)) {
+                rows.push_back({"Peer sessions", name + ": " + std::to_string(sessions) + " session(s), " +
+                                                     std::to_string(parked) + " parked, " + std::to_string(buffered) +
+                                                     " buffered value(s)"});
+            }
+        }
+    }
+    // The trace switch of each exposure, from the configuration (WP-4.6).
+    Result<std::string> text = config::read_file(root + L"\\config.json", 4u * 1024u * 1024u);
+    config::Config cfg;
+    config::ConfigError ce;
+    if (text.ok() && config::parse(text.value(), &cfg, &ce)) {
+        for (const config::Exposure& x : cfg.exposures) {
+            rows.push_back({"Trace", x.server + " on " + x.link + ": " + (x.trace ? "on" : "off")});
+        }
+    }
+    return rows;
 }
 
 }  // namespace cfgtool

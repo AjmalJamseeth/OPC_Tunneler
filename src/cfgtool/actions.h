@@ -48,6 +48,7 @@ Words remote_remove(const std::string& link, const std::string& server);
 Words check_preflight();
 Words check_dcom();  // WP-4.7
 Words support_bundle();  // WP-4.8
+Words log_trace(const std::string& server, bool on);  // WP-4.6, the Monitor tab
 Words check_firewall(const std::string& link);    // link may be empty: all
 Words service_firewall(const std::string& link);  // link may be empty: all
 Words check_link(const std::string& link);
