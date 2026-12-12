@@ -161,7 +161,16 @@ TEST_CASE("config.trace_field") {
     // WP-4.6 (DGN-003): exposures[].trace, default false; read and written.
     cfg::Config c = base();
     c.exposures[0].trace = true;
-    const std::string text = cfg::to_json(c);
+    // A complete, valid file for the round trip (base() is for comparisons).
+    cfg::Config valid;
+    valid.node_name = "plant-gw";
+    cfg::Link l;
+    l.name = "to-scada";
+    l.allow = {"10.0.0.0/8"};
+    valid.links.push_back(l);
+    valid.exposures.push_back(c.exposures[0]);
+    valid.exposures.push_back(c.exposures[1]);
+    const std::string text = cfg::to_json(valid);
     CHECK(text.find("\"trace\": true") != std::string::npos);
     cfg::Config back;
     cfg::ConfigError e;

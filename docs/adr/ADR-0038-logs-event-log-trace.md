@@ -20,6 +20,10 @@ DGN-002 asks for logging with levels, rotation, a size limit and key events in t
 - **Trace on the client side as well.** Not in R1: the client side only relays; the time a call takes is visible on the server side, where the trace runs.
 - **Every info record in the event log.** Not taken: the event log is for operators; link flapping would flood it.
 
+## Consequences
+
+The configuration file gains one field, `exposures[].trace` (Part 2, Appendix C). Files without it stay valid (default false). The test that checks the exact text of a written file (WP-1.1) gains the field in its expected text.
+
 ## Owner
 
 For information. Say if your site needs different limits or wants link up and down events in the event log.
