@@ -32,3 +32,7 @@ Decision: ADR-0041 (*provisional*): the option names, `--enable-write`, and that
 2. Tests (they fail: the commands answer "later").
 3. The client (connect, browse, read, subscribe, write); the commands.
 4. Full run, analysis, result, merge, progress.
+
+## Record
+
+- **Sub-task 2, tests before the code** (modern build; the commands still answer "later"): the five new tests fail (`cli.test_browse`, `_read`, `_subscribe`, `_write`, `_inproc32`). `cli.later_packages_answer_code_3` no longer lists the four `test` commands. The service tests get the paths of the 32-bit test server and helper, as the connector tests have; the client reads the helper's path from `SPANCOM_COM32_HELPER` when set (tests), otherwise next to the program (ADR-0041 addendum below).

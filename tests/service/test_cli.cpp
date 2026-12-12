@@ -3,6 +3,7 @@
 // code (0 done, 1 failed, 2 wrong command line, 3 later package).
 #include <winsock2.h>
 #include <windows.h>
+#include <wrl/client.h>
 
 #include <cstdio>
 #include <functional>
@@ -159,8 +160,6 @@ TEST_CASE("cli.later_packages_answer_code_3") {
     };
     DataRoot root;
     const Later later[] = {
-        {{L"test", L"browse"}, "WP-4.9"},     {{L"test", L"read"}, "WP-4.9"},
-        {{L"test", L"subscribe"}, "WP-4.9"},  {{L"test", L"write"}, "WP-4.9"},
           {{L"licence", L"show"}, "WP-5.1"},
         {{L"licence", L"load"}, "WP-5.1"},
     };
@@ -579,4 +578,138 @@ TEST_CASE("cli.check_dcom") {
     CHECK(contains(out, "DCOM"));
     CHECK(contains(out, "3 days"));
     CHECK_EQ(cli(root, &out, {L"check", L"dcom", L"--days", L"0"}), kUsage);
+}
+
+// ---------------------------------------------------------------- WP-4.9
+// The test client (DGN-006, ADR-0041) against the project's test simulation
+// server, standing in for the third-party simulators (WP-2.1).
+
+namespace {
+
+int run_program(const std::wstring& cmd_line) {
+    std::wstring cmd = cmd_line;
+    STARTUPINFOW si = {};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return -1;
+    }
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, 20000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    return static_cast<int>(code);
+}
+
+int opcsim(const wchar_t* arg) { return run_program(L"\"" + std::wstring(SPANCOM_OPCSIM_PATH) + L"\" " + arg); }
+
+bool regsvr32(bool reg) {
+    wchar_t dir[MAX_PATH] = {};
+    if (GetSystemWow64DirectoryW(dir, MAX_PATH) == 0) GetSystemDirectoryW(dir, MAX_PATH);
+    return run_program(L"\"" + std::wstring(dir) + L"\\regsvr32.exe\" /s " + (reg ? L"" : L"/u ") + L"\"" +
+                       std::wstring(SPANCOM_OPCSIM32_PATH) + L"\"") == 0;
+}
+
+}  // namespace
+
+TEST_CASE("cli.test_browse") {
+    CHECK(opcsim(L"-regserver") == 0);
+    DataRoot root;
+    std::string out;
+    CHECK_EQ(cli(root, &out, {L"test", L"browse", L"--server", L"SpanCOM.TestSim.1"}), kOk);
+    CHECK(contains(out, "branch Static"));
+    CHECK_EQ(cli(root, &out, {L"test", L"browse", L"--server", L"SpanCOM.TestSim.1", L"--branch", L"Static"}), kOk);
+    CHECK(contains(out, "item Int4"));
+    CHECK(contains(out, "Static.Int4"));
+    CHECK_EQ(cli(root, &out, {L"test", L"browse", L"--server", L"SpanCOM.TestSim.1", L"--flat"}), kOk);
+    CHECK(contains(out, "Static.Int4"));
+    CHECK(contains(out, "Ramp.Int4"));
+    CHECK_EQ(cli(root, &out, {L"test", L"browse", L"--server", L"No.Such.Server.1"}), kFailed);
+    CHECK(contains(out, "No.Such.Server.1"));
+    opcsim(L"-unregserver");
+}
+
+TEST_CASE("cli.test_read") {
+    CHECK(opcsim(L"-regserver") == 0);
+    DataRoot root;
+    std::string out;
+    CHECK_EQ(cli(root, &out, {L"test", L"read", L"--server", L"SpanCOM.TestSim.1", L"--items", L"Static.Int4"}), kOk);
+    CHECK(contains(out, "Static.Int4 = 1234"));
+    CHECK(contains(out, "VT_I4"));
+    CHECK(contains(out, "good"));
+    CHECK_EQ(cli(root, &out, {L"test", L"read", L"--server", L"SpanCOM.TestSim.1", L"--items",
+                              L"Static.Int4,No.Such.Item", L"--cache"}),
+             kFailed);
+    CHECK(contains(out, "Static.Int4 = 1234"));
+    CHECK(contains(out, "No.Such.Item"));
+    CHECK(contains(out, "0xC0040007"));  // OPC_E_UNKNOWNITEMID
+    opcsim(L"-unregserver");
+}
+
+TEST_CASE("cli.test_subscribe") {
+    CHECK(opcsim(L"-regserver") == 0);
+    DataRoot root;
+    std::string out;
+    CHECK_EQ(cli(root, &out, {L"test", L"subscribe", L"--server", L"SpanCOM.TestSim.1", L"--items", L"Ramp.Int4",
+                              L"--rate", L"100", L"--seconds", L"2"}),
+             kOk);
+    // Lines "Ramp.Int4 = <n> ..." in rising order, at least 5 of them.
+    std::vector<long> values;
+    for (std::size_t at = out.find("Ramp.Int4 = "); at != std::string::npos; at = out.find("Ramp.Int4 = ", at + 1)) {
+        values.push_back(std::atol(out.c_str() + at + 12));
+    }
+    std::printf("    changes received: %zu\n", values.size());
+    CHECK(values.size() >= 5);
+    for (std::size_t i = 1; i < values.size(); ++i) CHECK(values[i] > values[i - 1]);
+    CHECK(contains(out, "change(s) in 2 s"));
+    opcsim(L"-unregserver");
+}
+
+TEST_CASE("cli.test_write") {
+    CHECK(opcsim(L"-regserver") == 0);
+    // One reference held for the whole test, so that the test server (which
+    // keeps values in its process) stays running between the commands.
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    CLSID clsid = {};
+    Microsoft::WRL::ComPtr<IUnknown> held;
+    if (SUCCEEDED(CLSIDFromProgID(L"SpanCOM.TestSim.1", &clsid))) {
+        CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER, IID_IUnknown,
+                         reinterpret_cast<void**>(held.GetAddressOf()));
+    }
+    CHECK(held);
+    DataRoot root;
+    std::string out;
+    // Not enabled: nothing is written.
+    CHECK_EQ(cli(root, &out, {L"test", L"write", L"--server", L"SpanCOM.TestSim.1", L"--item", L"Writable.Int4",
+                              L"--value", L"77"}),
+             kUsage);
+    CHECK(contains(out, "--enable-write"));
+    CHECK_EQ(cli(root, &out, {L"test", L"write", L"--server", L"SpanCOM.TestSim.1", L"--item", L"Writable.Int4",
+                              L"--value", L"77", L"--enable-write"}),
+             kOk);
+    CHECK(contains(out, "written"));
+    CHECK_EQ(cli(root, &out, {L"test", L"read", L"--server", L"SpanCOM.TestSim.1", L"--items", L"Writable.Int4"}), kOk);
+    CHECK(contains(out, "Writable.Int4 = 77"));
+    CHECK_EQ(cli(root, &out, {L"test", L"write", L"--server", L"SpanCOM.TestSim.1", L"--item", L"Writable.Int4",
+                              L"--value", L"abc", L"--type", L"i4", L"--enable-write"}),
+             kUsage);  // not a number
+    held.Reset();
+    if (SUCCEEDED(com)) CoUninitialize();
+    opcsim(L"-unregserver");
+}
+
+TEST_CASE("cli.test_inproc32") {
+    // The 32-bit in-process test server: loaded directly by the 32-bit build,
+    // through the helper (WP-2.10) by the modern build.
+    CHECK(regsvr32(true));
+    SetEnvironmentVariableW(L"SPANCOM_COM32_HELPER", SPANCOM_COM32_HELPER_PATH);
+    DataRoot root;
+    std::string out;
+    CHECK_EQ(cli(root, &out, {L"test", L"browse", L"--server", L"SpanCOM.TestSim32.1", L"--flat"}), kOk);
+    CHECK(contains(out, "Static.Int4"));
+    CHECK_EQ(cli(root, &out, {L"test", L"read", L"--server", L"SpanCOM.TestSim32.1", L"--items", L"Static.Int4"}), kOk);
+    CHECK(contains(out, "Static.Int4 = 1234"));
+    SetEnvironmentVariableW(L"SPANCOM_COM32_HELPER", nullptr);
+    CHECK(regsvr32(false));
 }
