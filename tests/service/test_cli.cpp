@@ -675,8 +675,8 @@ TEST_CASE("cli.test_write") {
     CLSID clsid = {};
     Microsoft::WRL::ComPtr<IUnknown> held;
     if (SUCCEEDED(CLSIDFromProgID(L"SpanCOM.TestSim.1", &clsid))) {
-        CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER, IID_IUnknown,
-                         reinterpret_cast<void**>(held.GetAddressOf()));
+        CHECK(SUCCEEDED(CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER, IID_IUnknown,
+                                         reinterpret_cast<void**>(held.GetAddressOf()))));
     }
     CHECK(held);
     DataRoot root;

@@ -44,3 +44,16 @@ Decision: ADR-0041 (*provisional*): the option names, `--enable-write`, and that
   written: Shared.Int4 = 77 (VT_I4)
   Shared.Int4 = 77  VT_I4  good  2026-12-12 10:01:47.896 UTC
   ```
+- **Sub-task 4, full run** (`build.cmd full`):
+  ```
+  modern-com32:  100% tests passed, 0 tests failed out of 7
+  legacy:        100% tests passed, 0 tests failed out of 364
+  modern:        100% tests passed, 0 tests failed out of 364
+  modern-asan:   100% tests passed, 0 tests failed out of 364
+  legacy-analyze: test_cli.cpp(678): warning C6031: Return value ignored: 'CoCreateInstance'
+  ```
+  The new test now checks that result; then the modern analysis named the item-results loop of the client (`C6001`, the server fills every entry), suppressed as the facade does for the same pattern. Afterwards: all three analysis builds clean; command-line tests `100% tests passed, 0 tests failed out of 21` in legacy, modern and AddressSanitizer.
+
+## Result
+
+Done. DGN-006 holds: lists, browses, reads and subscribes (and, enabled, writes) against the test simulation server and its 32-bit in-process variant. To be repeated with third-party simulation servers once the owner names them. Decision ADR-0041 (*provisional*).

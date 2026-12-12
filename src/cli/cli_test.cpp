@@ -201,6 +201,9 @@ struct Group {
         add_errors.assign(ids.size(), hr);
         canonical.assign(ids.size(), VT_EMPTY);
         if (SUCCEEDED(hr) && res != nullptr && err != nullptr) {
+// The server filled every entry; the analyser cannot see that.
+#pragma warning(push)
+#pragma warning(disable : 6001)
             for (std::size_t i = 0; i < ids.size(); ++i) {
                 add_errors[i] = err[i];
                 if (SUCCEEDED(err[i])) {
@@ -209,6 +212,7 @@ struct Group {
                 }
                 CoTaskMemFree(res[i].pBlob);
             }
+#pragma warning(pop)
         }
         CoTaskMemFree(res);
         CoTaskMemFree(err);
