@@ -668,8 +668,9 @@ TEST_CASE("cli.test_subscribe") {
 
 TEST_CASE("cli.test_write") {
     CHECK(opcsim(L"-regserver") == 0);
-    // One reference held for the whole test, so that the test server (which
-    // keeps values in its process) stays running between the commands.
+    // One reference held for the whole test, so that the test server stays
+    // running between the commands; Shared.Int4 is the item whose value is
+    // one for the whole server process (every other item is per connection).
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     CLSID clsid = {};
     Microsoft::WRL::ComPtr<IUnknown> held;
@@ -681,17 +682,17 @@ TEST_CASE("cli.test_write") {
     DataRoot root;
     std::string out;
     // Not enabled: nothing is written.
-    CHECK_EQ(cli(root, &out, {L"test", L"write", L"--server", L"SpanCOM.TestSim.1", L"--item", L"Writable.Int4",
+    CHECK_EQ(cli(root, &out, {L"test", L"write", L"--server", L"SpanCOM.TestSim.1", L"--item", L"Shared.Int4",
                               L"--value", L"77"}),
              kUsage);
     CHECK(contains(out, "--enable-write"));
-    CHECK_EQ(cli(root, &out, {L"test", L"write", L"--server", L"SpanCOM.TestSim.1", L"--item", L"Writable.Int4",
+    CHECK_EQ(cli(root, &out, {L"test", L"write", L"--server", L"SpanCOM.TestSim.1", L"--item", L"Shared.Int4",
                               L"--value", L"77", L"--enable-write"}),
              kOk);
     CHECK(contains(out, "written"));
-    CHECK_EQ(cli(root, &out, {L"test", L"read", L"--server", L"SpanCOM.TestSim.1", L"--items", L"Writable.Int4"}), kOk);
-    CHECK(contains(out, "Writable.Int4 = 77"));
-    CHECK_EQ(cli(root, &out, {L"test", L"write", L"--server", L"SpanCOM.TestSim.1", L"--item", L"Writable.Int4",
+    CHECK_EQ(cli(root, &out, {L"test", L"read", L"--server", L"SpanCOM.TestSim.1", L"--items", L"Shared.Int4"}), kOk);
+    CHECK(contains(out, "Shared.Int4 = 77"));
+    CHECK_EQ(cli(root, &out, {L"test", L"write", L"--server", L"SpanCOM.TestSim.1", L"--item", L"Shared.Int4",
                               L"--value", L"abc", L"--type", L"i4", L"--enable-write"}),
              kUsage);  // not a number
     held.Reset();
