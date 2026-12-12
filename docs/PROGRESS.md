@@ -4,8 +4,9 @@
 
 **12 December 2026: Phase 4 under way (owner: "Continue phase 4", ADR-0032). WP-4.1 (command line) and WP-4.2 (configuration tool) finished and merged.**
 
-- **Now:** fix package `fix/test-server-start-delay`. The test server sometimes takes several seconds to start when a test starts it straight after the previous one ended. TC-212 failed on this in three re-runs of the WP-4.2 modern tests, and it is likely the same cause as the TC-407 failures. Details are in `docs/wp/WP-4.2.md`, "Result".
-- **Next action:** find where the start-up time goes, then WP-4.3 (pairing wizard, firewall rule, pre-flight check).
+- **Now:** WP-4.3 (pairing wizard, firewall rule, pre-flight check; CFG-004 to CFG-006) on branch `wp/4.3-pairing-wizard`.
+- **Next action:** write the WP-4.3 brief (sub-task 1).
+- **Just finished:** investigation `fix/test-server-start-delay`. The test failures come from Windows' slow start of the test server on this laptop, not from our code. Your decision (a) or (b) is in "Owner actions open".
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; the allow-list fix.
 - **Last full run (WP-4.2 merge):** legacy 318/318, AddressSanitizer 318/318, modern-com32 7/7, all analysis builds clean. Modern: 317/318. TC-212 fails in the full modern run because of the test-server start delay now being investigated; it passes on its own. Details in `docs/wp/WP-4.2.md`.
@@ -84,7 +85,18 @@
 - **Store-and-forward: changes in the detection window (for information; a later decision).** When the cable is cut, the plant side notices only after the keep-alive detection time (about 1.6 s in the test). Data changes it sent in that time are lost; the buffer keeps everything after it. The test showed exactly one gap of 100 values. Closing this needs the client side to acknowledge received data: a protocol addition, which a later work package can take up (ADR-0031). Say if it is needed for R1.
 - **Store-and-forward, 5-minute run (TC-409, any time; about 6 minutes).** In a command prompt in `D:\Dev\OPC_Tunneler`, after `build.cmd`, run `tests\facade\run-buffer-5min.cmd`, and paste the line starting "TC-409".
 - **Audit with two Windows accounts, TC-211 (weekend; about 10 minutes; administrator).** The automated test proves the records carry the account each write brings, and that the facade reads the real caller's account. A run with two real Windows users needs a second local user. When convenient: create a local user, run your OPC test client once as yourself and once as that user (Run as different user), write a value each time through the tunnel, and look at `data\audit.log` on the server-side node: each write must show the right account. A later session will prepare a script for this.
-- **TC-407 right after a fresh build (for information; one decision).** TC-407 (the hung-server test) has the shortest time limits in the suite: 2 s to open a session. In 5 of about 12 full runs it failed straight after the programs were rebuilt, and it passed every time it was run alone or re-run without rebuilding. The scanner on the laptop (Kaspersky) checks each freshly built program when it first starts: a fresh copy of the test server took 385 ms to start, a second start 80 ms. The test is not changed. If you agree, add an exclusion for `D:\Dev\OPC_Tunneler\build` in the scanner. That is your security setting, so it is your decision. Otherwise the sessions re-run the tests and report both runs.
+- **Slow start of the test OPC server, TC-212 and TC-407 (decision; 2 minutes; read `docs/reviews/FIX-test-server-start-delay.md`).** Measured on 12 December 2026:
+  - when Windows starts the test server for a client, it sometimes takes up to 11 seconds before the program's first line even runs; started directly, the same program needs 20 milliseconds;
+  - once running, it is ready in 10 milliseconds;
+  - Kaspersky is running on the laptop and is the likely cause;
+  - the tests that wait 10 seconds for the first open then fail: TC-212 failed in three re-runs of WP-4.2, and TC-407 straight after fresh builds;
+  - the product is not affected (it allows 30 seconds), and no test was changed.
+
+  Choose:
+  - **(a), recommended:** in Kaspersky, add an exclusion (scanning and process monitoring) for `D:\Dev\OPC_Tunneleruild`. Reply "exclusion added", and the next session repeats the measurement.
+  - **(b):** reply "raise the start wait", and the tests' wait for the test server's first start is raised from 10 to 30 seconds, recorded in a decision record. Expected results stay unchanged.
+
+  Until then, sessions re-run the tests and report every run.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.
   - What the tunnel guarantees instead (NFR-003):
