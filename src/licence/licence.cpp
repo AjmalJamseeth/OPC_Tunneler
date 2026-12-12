@@ -9,6 +9,8 @@
 #include <initializer_list>
 
 #include "core/config_store.h"
+#include "core/json.h"
+#include "core/log.h"
 #include "psa/crypto.h"
 #include "security/crypto.h"
 
@@ -506,6 +508,98 @@ std::vector<std::string> show_lines(const NodeLicence& n) {
     }
     if (n.test_key) out.push_back(std::string("Warning:    ") + kTestKeyWarning);
     return out;
+}
+
+namespace {
+
+// The running service's licence object from data\status.json, when the file
+// is fresh; null otherwise.
+bool service_licence(const std::wstring& root, json::Value* out) {
+    Result<std::string> text = config::read_file(root + L"\\data\\status.json", 4u * 1024u * 1024u);
+    json::Value doc;
+    json::ParseError pe;
+    if (!text.ok() || !json::parse(text.value(), &doc, &pe) || !doc.is_object()) return false;
+    const json::Value* state = doc.find("state");
+    const json::Value* at = doc.find("written_utc");
+    const json::Value* lic = doc.find("licence");
+    if (state == nullptr || !state->is_string() || state->as_string() != "running" || at == nullptr ||
+        !at->is_integer() || lic == nullptr || !lic->is_object()) {
+        return false;
+    }
+    const std::uint64_t stale = 10ull * 1000ull * 10000ull;  // 10 s in 100 ns units
+    if (static_cast<std::uint64_t>(at->as_integer()) + stale < current_time_utc()) return false;
+    *out = *lic;
+    return true;
+}
+
+std::string text_field(const json::Value& v, const char* name) {
+    const json::Value* f = v.find(name);
+    return f != nullptr && f->is_string() ? f->as_string() : std::string();
+}
+
+std::int64_t int_field(const json::Value& v, const char* name) {
+    const json::Value* f = v.find(name);
+    return f != nullptr && f->is_integer() ? f->as_integer() : 0;
+}
+
+const char* const kEnded =
+    "trial ended: links no licence covers are stopped; load a licence and restart the service";
+
+NodeLicence node_view(const std::wstring& root, std::string* fingerprint) {
+    Result<std::string> fp = certificate_fingerprint(root + L"\\identity\\node.crt");
+    *fingerprint = fp.ok() ? fp.value() : std::string();
+    return check_node(root + L"\\licence.lic", *fingerprint, today_utc(), product_public_key());
+}
+
+std::string licensed_text(const Licence& l) {
+    return "licensed to " + l.licensee + " (" + feature_text(l.features) + "), " +
+           (l.expires.empty() ? std::string("no expiry") : "until " + l.expires);
+}
+
+}  // namespace
+
+std::vector<std::string> report_lines(const std::wstring& root) {
+    std::string fp;
+    const NodeLicence n = node_view(root, &fp);
+    std::vector<std::string> out = show_lines(n);
+    out.push_back("This node:  " + (fp.empty() ? std::string("no identity yet (the service makes it at its first start)")
+                                               : fp + " (give this fingerprint when ordering a licence)"));
+    json::Value lic;
+    if (!service_licence(root, &lic)) {
+        out.push_back("Service:    not running");
+    } else {
+        const std::string state = text_field(lic, "state");
+        if (state == "licensed") {
+            out.push_back("Service:    running; the licence is in force");
+        } else if (state == "trial ended") {
+            out.push_back(std::string("Service:    running; ") + kEnded);
+        } else {
+            out.push_back("Service:    running; trial: " +
+                          duration_text(static_cast<std::uint64_t>(int_field(lic, "trial_left_s")) * 1000u) +
+                          " left");
+        }
+    }
+    return out;
+}
+
+std::string summary_text(const std::wstring& root) {
+    json::Value lic;
+    if (service_licence(root, &lic)) {
+        const std::string state = text_field(lic, "state");
+        if (state == "licensed") {
+            const std::string exp = text_field(lic, "expires");
+            return "licensed to " + text_field(lic, "licensee") + " (" + text_field(lic, "features") + "), " +
+                   (exp == "never" ? std::string("no expiry") : "until " + exp);
+        }
+        if (state == "trial ended") return kEnded;
+        const std::string problem = text_field(lic, "problem");
+        return "trial: " + duration_text(static_cast<std::uint64_t>(int_field(lic, "trial_left_s")) * 1000u) +
+               " left" + (problem.empty() ? std::string() : " (" + problem + ")");
+    }
+    std::string fp;
+    const NodeLicence n = node_view(root, &fp);
+    if (n.valid) return licensed_text(n.licence);
+    return (n.present ? "refused: " + n.problem : std::string("no licence")) + "; " + kRunsTrial;
 }
 
 }  // namespace licence

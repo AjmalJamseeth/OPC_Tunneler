@@ -58,3 +58,16 @@ Decision: ADR-0044 (*provisional*).
   after a restart: link up, licence trial
   ```
   Two corrections to new tests before they had ever passed: (1) `service.tc601_licence_states` compared the status file's `test_key` with the string "true", but the test helper returns a JSON value with its line end; it now checks the start of the text. (2) `service.tc602_trial_ends_links` added its OPC group for the `LicenceState` item after the link had stopped; adding a group needs the link (the status items keep answering in groups that exist, WP-4.5). The group is now added during the trial and read again after it. Neither change touches what the product must do.
+- **Sub-task 5, command line, tool, support bundle** (modern build): command-line, tool and support tests `100% tests passed, 0 tests failed out of 33`. One older test changed with this package, as the brief foresaw for `cli.later_packages_answer_code_3`: `cli.program_exit_codes` used `licence show` as its example of a command answering 3 ("later package"); that command now exists, so the line checks that it answers 0. No command answers 3 any more; the code stays reserved. Output of `cli.licence_show_and_load` (abridged):
+  ```
+  spancom licence show -> 0
+    | Licence:    no licence installed: the service runs a 2 h trial session from each start
+    | Warning:    test licence key: not for release
+    | This node:  5cf40044…5585 (give this fingerprint when ordering a licence)
+  spancom licence load …\order.lic -> 1
+    | failed: the licence is refused: the signature does not match: the file was changed after it was signed, or it was signed with another key. The installed licence, if any, is kept.
+  spancom licence load …\order.lic -> 1
+    | failed: the licence is refused: the licence expired on 2020-01-31. The installed licence, if any, is kept.
+  spancom licence load …\order.lic -> 0
+    | licence installed: …\licence.lic
+  ```

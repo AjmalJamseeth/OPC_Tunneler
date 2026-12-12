@@ -503,7 +503,9 @@ TEST_CASE("cli.program_exit_codes") {
     CHECK_EQ(run_exe(L"help"), kOk);
     CHECK_EQ(run_exe(L"nosuch"), kUsage);
     CHECK_EQ(run_exe(L"config validate --data \"" + root.path() + L"\""), kFailed);
-    CHECK_EQ(run_exe(L"licence show"), kLater);
+    // Code 3 (a later package) was checked with "licence show" until WP-5.1
+    // brought that command; it now answers 0 (changed with WP-5.1).
+    CHECK_EQ(run_exe(L"licence show --data \"" + root.path() + L"\""), kOk);
     CHECK(spancom::test::write_config(root, sample("node-a")));
     CHECK_EQ(run_exe(L"config validate --data \"" + root.path() + L"\""), kOk);
     CHECK_EQ(run_exe(L"version"), kOk);

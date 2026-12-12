@@ -148,5 +148,17 @@ std::string trial_ended_message(const Trial& trial);
 // The lines of "spancom licence show" (and the tool's Licence tab).
 std::vector<std::string> show_lines(const NodeLicence& n);
 
+// ------------------------------------------------- a data folder's view
+// For the command line, the tool and the support bundle: the licence in
+// root\licence.lic as this node checks it (its fingerprint from
+// identity\node.crt), and what the running service says in
+// data\status.json when that is fresh (written in the last 10 s).
+
+// show_lines, then "This node: <fingerprint>" and "Service: ...".
+std::vector<std::string> report_lines(const std::wstring& root);
+// One line for the overview: "licensed to X (DA), until D", "trial: 1 h
+// left", "trial ended: ...", "no licence: ...".
+std::string summary_text(const std::wstring& root);
+
 }  // namespace licence
 }  // namespace spancom

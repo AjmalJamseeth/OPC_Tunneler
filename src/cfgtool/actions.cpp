@@ -11,6 +11,7 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "core/text.h"
+#include "licence/licence.h"
 #include "security/pairing.h"
 #include "service/host.h"
 #include "service/service_control.h"
@@ -195,7 +196,7 @@ Words with_link(Words words, const std::string& link) {
 Words check_firewall(const std::string& link) { return with_link({L"check", L"firewall"}, link); }
 Words service_firewall(const std::string& link) { return with_link({L"service", L"firewall"}, link); }
 Words check_link(const std::string& link) { return with_link({L"check", L"link"}, link); }
-Words licence_load(const std::wstring&) { return Words(); }
+Words licence_load(const std::wstring& file) { return {L"licence", L"load", file}; }
 
 bool pairing_summary(const std::wstring& file, std::vector<Row>* rows, std::string* reason) {
     rows->clear();
@@ -334,10 +335,26 @@ std::vector<Row> overview(const std::wstring& root_in, const std::wstring& servi
                             "the saved file was refused; the service runs on with the previous one: " + refused});
         }
     }
+    rows.push_back({"Licence", licence::summary_text(root)});  // WP-5.1
     return rows;
 }
 
-std::vector<Row> licence_rows(const std::wstring&) { return std::vector<Row>(); }
+std::vector<Row> licence_rows(const std::wstring& root_in) {
+    const std::wstring root = root_in.empty() ? service::Host::default_data_root() : root_in;
+    std::vector<Row> rows;
+    // "Label:   value" lines of "spancom licence show" (one source for both).
+    for (const std::string& line : licence::report_lines(root)) {
+        const std::size_t colon = line.find(':');
+        if (colon == std::string::npos) {
+            rows.push_back({"", line});
+            continue;
+        }
+        std::size_t v = colon + 1;
+        while (v < line.size() && line[v] == ' ') ++v;
+        rows.push_back({line.substr(0, colon), line.substr(v)});
+    }
+    return rows;
+}
 
 std::vector<Row> monitor(const std::wstring& root_in) {
     const std::wstring root = root_in.empty() ? service::Host::default_data_root() : root_in;

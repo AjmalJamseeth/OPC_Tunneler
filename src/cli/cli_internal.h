@@ -64,6 +64,8 @@ int pair_command(const Command& c);
 int usage_error(const Command& c, const std::string& problem);
 // test browse|read|subscribe|write (WP-4.9, cli_test.cpp).
 int test_client_command(const Command& c);
+// licence show|load (WP-5.1, cli_licence.cpp).
+int licence_command(const Command& c);
 
 }  // namespace cli
 }  // namespace spancom
