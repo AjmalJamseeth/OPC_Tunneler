@@ -590,8 +590,9 @@ void Tool::build_diagnostics() {
     button(p, L"Firewall rule", 160, 0, 150, [this] { act(check_firewall(std::string())); });
     button(p, L"Link state", 320, 0, 150, [this] { act(check_link(std::string())); });
     button(p, L"DCOM check", 480, 0, 150, [this] { act(check_dcom()); });  // WP-4.7
-    label(p, L"The support bundle (WP-4.8) comes with its work package. The service log and the trace are in "
-             L"data\\logs (spancom log tail, spancom log trace).",
+    button(p, L"Support bundle", 640, 0, 150, [this] { act(support_bundle()); });  // WP-4.8
+    label(p, L"The support bundle is written to data\\support; it never holds keys, tokens or crash dumps. The "
+             L"service log and the trace are in data\\logs (spancom log tail, spancom log trace).",
           0, 40, 860);
     pages_.push_back(p);
 }

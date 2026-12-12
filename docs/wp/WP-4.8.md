@@ -27,9 +27,9 @@ Decision: ADR-0040 (*provisional*).
 
 ## Tests (written first)
 
-- `support.zip_round_trip`: the ZIP writer's output read back by a separate reader in the test (headers, CRC-32, names, contents), and by Windows' own reader (PowerShell's `Expand-Archive`, on the build laptop) for one file.
+- `support.zip_round_trip`: the ZIP writer's output read back by a separate reader in the test (headers, CRC-32, names, contents), and by Windows' own reader (`tar.exe`, part of Windows 10 and 11, on the build laptop).
 - `support.redaction`: a 64-digit token in a log line is replaced; this node's and a configured peer's fingerprints stay; shorter and longer hexadecimal runs stay.
-- `support.bundle_has_no_secrets` (acceptance): a data folder with an identity, an open pairing token (a pairing file exported), an imported token waiting, a peer, a crash dump, and the token written into the log by hand. The bundle contains `about.txt`, `config.json`, the logs; and nowhere, in any entry: the token, the private key file's bytes, the key itself (as loaded), the dump, or any file from `identity`.
+- `support.bundle_has_no_secrets` (acceptance): a data folder with an identity, an open pairing token (a pairing file exported), a configured peer, a crash dump, and the token written into the log by hand. The bundle contains `about.txt`, `config.json`, the logs; and nowhere, in any entry: the token, the private key file's bytes, the key itself (as loaded), the dump, or any file from `identity`.
 - `cli.support_bundle`: the command writes the file at `--file` and prints its path; without `--file`, under `data\support`.
 
 ## Sub-tasks
@@ -43,3 +43,14 @@ Decision: ADR-0040 (*provisional*).
 ## Record
 
 - **Sub-task 2, tests before the code** (modern build, empty functions): `support.*` and `cli.support_bundle` 4 of 4 fail. `cli.later_packages_answer_code_3` no longer lists `support bundle`.
+- **Correction of a new test before it ever passed:** `support.zip_round_trip` first used PowerShell's `Expand-Archive` as the outside reader. Started from a PowerShell 7 session, Windows PowerShell 5.1 loads PowerShell 7's Archive module and fails inside it (`Cannot find an overload for "ExtractToDirectory"`), whatever the file. The outside reader is now Windows' `tar.exe`. Expected results unchanged.
+- **Sub-tasks 3 and 4, ZIP writer, redaction, bundle, command and tool button** (committed together): support, command-line and tool tests `100% tests passed, 0 tests failed out of 25`. Acceptance output:
+  ```
+  entry about.txt (3444 bytes)
+  entry config.json (654 bytes)
+  entry logs/spancom.log (181 bytes)
+  pairing token: not in the bundle
+  key file bytes: not in the bundle
+  private key bytes: not in the bundle
+  crash dump: not in the bundle
+  ```

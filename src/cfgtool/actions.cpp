@@ -179,6 +179,7 @@ std::vector<Words> link_changes(const config::Link& b, const config::Link& a) {
 
 Words check_preflight() { return {L"check", L"preflight"}; }
 Words check_dcom() { return {L"check", L"dcom"}; }
+Words support_bundle() { return {L"support", L"bundle"}; }
 
 namespace {
 Words with_link(Words words, const std::string& link) {

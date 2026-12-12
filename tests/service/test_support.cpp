@@ -84,20 +84,27 @@ TEST_CASE("support.zip_round_trip") {
     CHECK(entries["about.txt"] == "hello\r\n");
     CHECK(entries["logs/spancom.log"] == big);
     CHECK(entries.count("empty.txt") == 1 && entries["empty.txt"].empty());
-    // Windows' own reader (PowerShell's Expand-Archive) takes it too.
+    // Windows' own ZIP reader takes it too: tar.exe, part of Windows 10 and
+    // 11 (a separate implementation from the writer and from read_zip).
     const std::wstring dest = root.path() + L"\\out";
-    std::wstring cmd = L"powershell.exe -NoProfile -NonInteractive -Command \"Expand-Archive -LiteralPath '" + path +
-                       L"' -DestinationPath '" + dest + L"'\"";
+    CreateDirectoryW(dest.c_str(), nullptr);
+    wchar_t sys[MAX_PATH] = {};
+    GetSystemDirectoryW(sys, MAX_PATH);
+    std::wstring cmd = L"\"" + std::wstring(sys) + L"\\tar.exe\" -xf \"" + path + L"\" -C \"" + dest + L"\"";
     STARTUPINFOW si = {};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi = {};
     CHECK(CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi) !=
           FALSE);
+    DWORD code = 1;
     if (pi.hProcess != nullptr) {
         WaitForSingleObject(pi.hProcess, 60000);
+        GetExitCodeProcess(pi.hProcess, &code);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
+    std::printf("    tar.exe exit code: %lu\n", code);
+    CHECK(code == 0);
     CHECK(spancom::test::read_all(dest + L"\\about.txt") == "hello\r\n");
     CHECK(spancom::test::read_all(dest + L"\\logs\\spancom.log") == big);
 }

@@ -18,6 +18,7 @@
 #include "core/text.h"
 #include "core/version.h"
 #include "diag/dcom_check.h"
+#include "diag/support_bundle.h"
 #include "diag/preflight.h"
 #include "discovery/discovery.h"
 #include "security/secret_store.h"
@@ -189,7 +190,8 @@ const Group kGroups[] = {
      "  spancom log tail [--lines <n>]     (the last lines of the service log; 50 by default)\n"
      "  spancom log trace <progid> on|off [--link <link>]\n"
      "                                     (the protocol trace of an exposure; applies while running)\n"},
-    {"support", "  spancom support bundle             (WP-4.8)\n"},
+    {"support",
+     "  spancom support bundle [--file <zip>]  (configuration, logs, versions and checks; never keys or tokens)\n"},
     {"licence", "  spancom licence show|load          (WP-5.1)\n"},
 };
 
@@ -274,7 +276,7 @@ const std::vector<Spec>& specs() {
         {L"test", L"write", {}, {}, {}, 0, "WP-4.9 (test client)"},
         {L"log", L"tail", {}, {L"--lines"}, {}, 0, nullptr},
         {L"log", L"trace", {}, {L"--link"}, {}, 2, nullptr},
-        {L"support", L"bundle", {}, {}, {}, 0, "WP-4.8 (support bundle)"},
+        {L"support", L"bundle", {}, {L"--file"}, {}, 0, nullptr},
         {L"licence", L"show", {}, {}, {}, 0, "WP-5.1 (licence)"},
         {L"licence", L"load", {}, {}, {}, 0, "WP-5.1 (licence)"},
     };
@@ -1024,6 +1026,18 @@ int cmd_log_trace(const Command& c) {
     return kExitOk;
 }
 
+// DGN-005, WP-4.8 (ADR-0040).
+int cmd_support_bundle(const Command& c) {
+    Result<diag::BundleReport> r = diag::write_support_bundle(c.root, c.opt(L"--file"), c.service_name);
+    if (!r.ok()) {
+        return fail(c, r.error());
+    }
+    c.say("support bundle written: " + to_utf8(r.value().path));
+    c.say(std::to_string(r.value().entries.size()) + " file(s) included; left out (listed in about.txt): " +
+          std::to_string(r.value().left_out.size()));
+    return kExitOk;
+}
+
 int dispatch(const Command& c) {
     if (c.group == L"service") return c.sub == L"firewall" ? cmd_firewall(c, true) : cmd_service(c);
     if (c.group == L"config") return cmd_config(c);
@@ -1031,6 +1045,7 @@ int dispatch(const Command& c) {
     if (c.group == L"expose") return cmd_expose(c);
     if (c.group == L"remote") return cmd_remote(c);
     if (c.group == L"log") return c.sub == L"tail" ? cmd_log_tail(c) : cmd_log_trace(c);
+    if (c.group == L"support") return cmd_support_bundle(c);
     if (c.group == L"check") {
         if (c.sub == L"preflight") return cmd_check_preflight(c);
         if (c.sub == L"firewall") return cmd_firewall(c, false);
