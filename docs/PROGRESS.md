@@ -39,7 +39,7 @@
   - on the client machine: Read the file, compare the fingerprint, Import, start the service, Test link.
 
   Note the minutes from the start to "The link is up". TC-501 passes under 15 minutes. Tell the next session the time and anything that was unclear.
-- **Firewall rule, TC-502 (with the service-mode run).** It is now part of `tests\serviceun-as-service.cmd` (administrator): the rule is applied, read back (port and program) and removed. `RESULT: PASS` covers it.
+- **Firewall rule, TC-502 (with the service-mode run).** It is now part of `tests\service\run-as-service.cmd` (administrator): the rule is applied, read back (port and program) and removed. `RESULT: PASS` covers it.
 - **Configuration tool on the oldest and newest systems, WP-4.2 (with the lab runs; about 5 minutes per machine).** Copy `build\legacy\src\cfgtool\Release\spancom-cfg.exe` and `build\legacy\src\service\Release\spancom.exe` to the Server 2008 SP2 machine, and the `build\modern` pair to a modern machine. On each:
   1. In a command prompt, run `spancom-cfg --self-test --data C:\SpanComTest`, then `echo %errorlevel%`. It must show `0`.
   2. Run `spancom-cfg --data C:\SpanComTest` and look at each tab. Press "status" on "Role and service" and check that the "Equivalent command" box shows the command.
