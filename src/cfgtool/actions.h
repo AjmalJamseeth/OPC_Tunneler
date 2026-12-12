@@ -44,6 +44,12 @@ Words expose_rule(const std::string& link, const std::string& server, const std:
 Words remote_add(const std::string& link, const std::string& server, const std::string& local_progid);
 Words remote_remove(const std::string& link, const std::string& server);
 
+// The pairing wizard's steps (WP-4.3, CFG-004 to CFG-006).
+Words check_preflight();
+Words check_firewall(const std::string& link);    // link may be empty: all
+Words service_firewall(const std::string& link);  // link may be empty: all
+Words check_link(const std::string& link);
+
 // The Link settings tab: one "config set" per field that differs between
 // before and after (name and mode are not changed here).
 std::vector<Words> link_changes(const config::Link& before, const config::Link& after);
@@ -56,7 +62,7 @@ struct Outcome {
 };
 Outcome run(const Words& words, const std::wstring& root);
 
-// ---- The Overview tab.
+// ---- The Overview tab, and the wizard's summary of a pairing file.
 struct Row {
     std::string label;
     std::string value;
@@ -65,6 +71,10 @@ struct Row {
 // when empty) and the service's state: role, service, links, exposures,
 // remotes. Problems are rows too ("Configuration: refused: ...").
 std::vector<Row> overview(const std::wstring& root, const std::wstring& service_name);
+
+// What a pairing file says, for confirmation before import: Peer, Address,
+// Port, Fingerprint, Valid until. False with the reason (damaged, expired).
+bool pairing_summary(const std::wstring& file, std::vector<Row>* rows, std::string* reason);
 
 }  // namespace cfgtool
 }  // namespace spancom

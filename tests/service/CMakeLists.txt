@@ -1,6 +1,6 @@
 # WP-2.11 service host tests. Each TEST_CASE is registered separately.
 
-set(_sources test_service.cpp test_cli.cpp test_cfgtool.cpp)
+set(_sources test_service.cpp test_cli.cpp test_cfgtool.cpp test_preflight.cpp)
 add_executable(spancom_service_tests service_main.cpp ${_sources} service_test_util.h)
 target_include_directories(spancom_service_tests PRIVATE ../unit)
 target_link_libraries(spancom_service_tests PRIVATE

@@ -7,5 +7,5 @@ add_library(spancom_cli STATIC
 )
 target_include_directories(spancom_cli PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(spancom_cli
-  PUBLIC spancom_core spancom_security spancom_service spancom_discovery
+  PUBLIC spancom_core spancom_security spancom_service spancom_discovery spancom_diag
   PRIVATE spancom_build_flags advapi32 ole32)

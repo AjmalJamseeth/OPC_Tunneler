@@ -176,6 +176,12 @@ std::vector<Words> link_changes(const config::Link& b, const config::Link& a) {
     return out;
 }
 
+Words check_preflight() { return Words(); }
+Words check_firewall(const std::string&) { return Words(); }
+Words service_firewall(const std::string&) { return Words(); }
+Words check_link(const std::string&) { return Words(); }
+bool pairing_summary(const std::wstring&, std::vector<Row>*, std::string*) { return false; }
+
 Outcome run(const Words& words, const std::wstring& root) {
     Outcome o;
     const Words full = with_data(words, root);
