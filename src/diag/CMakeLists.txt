@@ -1,5 +1,7 @@
 # Diagnostics (WP-4.3): pre-flight check and firewall rule (CFG-005, CFG-006; ADR-0034).
 add_library(spancom_diag STATIC
+  dcom_check.cpp
+  dcom_check.h
   preflight.cpp
   preflight.h
 )

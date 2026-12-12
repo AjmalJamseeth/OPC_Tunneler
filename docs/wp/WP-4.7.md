@@ -36,3 +36,7 @@ Decision: ADR-0039 (*provisional*): which events, how many days, the wording of 
 3. Reading the System log and the registry; the analysis.
 4. `check dcom`; the tool's button.
 5. Full run, analysis, result, merge, progress.
+
+## Record
+
+- **Sub-task 2, tests before the code** (modern build, empty functions): `0% tests passed, 6 tests failed out of 6`. `cli.later_packages_answer_code_3` no longer lists `check dcom`. The order of the insertion strings of event 10036 (domain, user, SID, address) is assumed from the article's description of what the event contains; **[confirm]** in the lab.

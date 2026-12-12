@@ -16,3 +16,4 @@
 ## Not in the article — **[confirm]**
 
 - **Event source name.** The article does not name it. Microsoft Q&A threads about these events (for example https://learn.microsoft.com/en-us/answers/questions/1055789/event-id-10036-distributedcom) show the source as "DistributedCOM". The checker matches the three IDs in the System log from that source. To be confirmed on a lab machine with real events (owner, TC-505).
+- **Order of the insertion strings of event 10036.** The article says the record names the client's domain, user, SID and address, but not in which order. The checker assumes that order; if it differs it still counts the events, and only the names shown would be mixed up. To be confirmed in the lab.

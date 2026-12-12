@@ -159,7 +159,6 @@ TEST_CASE("cli.later_packages_answer_code_3") {
     };
     DataRoot root;
     const Later later[] = {
-        {{L"check", L"dcom"}, "WP-4.7"},  // check preflight: WP-4.3 (ADR-0033 point 3)
         {{L"test", L"browse"}, "WP-4.9"},     {{L"test", L"read"}, "WP-4.9"},
         {{L"test", L"subscribe"}, "WP-4.9"},  {{L"test", L"write"}, "WP-4.9"},
         {{L"support", L"bundle"}, "WP-4.8"},  {{L"licence", L"show"}, "WP-5.1"},
@@ -568,4 +567,16 @@ TEST_CASE("cli.log_commands") {
     CHECK_EQ(cli(root, &out, {L"log", L"trace", L"No.Such.1", L"on"}), kFailed);
     CHECK(contains(out, "No.Such.1"));
     CHECK_EQ(cli(root, &out, {L"log", L"trace", L"Sim.A.1", L"maybe"}), kUsage);
+}
+
+TEST_CASE("cli.check_dcom") {
+    // WP-4.7: the findings are printed and the exit code matches them.
+    DataRoot root;
+    std::string out;
+    const int code = cli(root, &out, {L"check", L"dcom", L"--days", L"3"});
+    std::printf("%s", out.c_str());
+    CHECK(code == kOk || code == kFailed);
+    CHECK(contains(out, "DCOM"));
+    CHECK(contains(out, "3 days"));
+    CHECK_EQ(cli(root, &out, {L"check", L"dcom", L"--days", L"0"}), kUsage);
 }
