@@ -7,6 +7,7 @@
 #include <olectl.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -3562,6 +3564,481 @@ TEST_CASE("facade.tc410_buffer_overflow_drops_oldest") {
         CHECK(audited >= totals.dropped);  // audited when taken up, at least what had been dropped when counted here
         CHECK(r.in_order);
         CHECK(r.gaps <= 1);  // the oldest are gone: one gap at the cut, none later
+    }
+    run_sim(L"-unregserver");
+}
+
+// ---------------------------------------------------------------- WP-4.5
+// Status items under a configurable branch (DGN-001, ADR-0037).
+
+namespace {
+
+// Values per client handle, as text, from data changes and read
+// completions; the transactions seen.
+class ValueSink : public opc::IOPCDataCallback {
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == opc::IID_IOPCDataCallback) {
+            *ppv = static_cast<opc::IOPCDataCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP OnDataChange(DWORD transid, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n, opc::OPCHANDLE* c,
+                              VARIANT* v, WORD* q, FILETIME*, HRESULT*) override {
+        store(transid, n, c, v, q, false);
+        return S_OK;
+    }
+    STDMETHODIMP OnReadComplete(DWORD transid, opc::OPCHANDLE, HRESULT, HRESULT, DWORD n, opc::OPCHANDLE* c,
+                                VARIANT* v, WORD* q, FILETIME*, HRESULT*) override {
+        store(transid, n, c, v, q, true);
+        return S_OK;
+    }
+    STDMETHODIMP OnWriteComplete(DWORD, opc::OPCHANDLE, HRESULT, DWORD, opc::OPCHANDLE*, HRESULT*) override {
+        return S_OK;
+    }
+    STDMETHODIMP OnCancelComplete(DWORD, opc::OPCHANDLE) override { return S_OK; }
+
+    std::wstring value(opc::OPCHANDLE c) {
+        std::lock_guard<std::mutex> lock(m_);
+        auto it = values_.find(c);
+        return it == values_.end() ? std::wstring() : it->second;
+    }
+    std::vector<std::wstring> history(opc::OPCHANDLE c) {
+        std::lock_guard<std::mutex> lock(m_);
+        return history_[c];
+    }
+    bool read_completed(DWORD transid) {
+        std::lock_guard<std::mutex> lock(m_);
+        return reads_.count(transid) != 0;
+    }
+    bool refreshed(DWORD transid) {
+        std::lock_guard<std::mutex> lock(m_);
+        return refreshes_.count(transid) != 0;
+    }
+
+private:
+    void store(DWORD transid, DWORD n, opc::OPCHANDLE* c, VARIANT* v, WORD* q, bool read) {
+        std::lock_guard<std::mutex> lock(m_);
+        if (read) reads_.insert(transid);
+        else if (transid != 0) refreshes_.insert(transid);
+        for (DWORD i = 0; i < n; ++i) {
+            VARIANT t;
+            VariantInit(&t);
+            std::wstring text = L"?";
+            if (SUCCEEDED(VariantChangeType(&t, &v[i], 0, VT_BSTR)) && t.bstrVal != nullptr) text = t.bstrVal;
+            VariantClear(&t);
+            if (q[i] != opc::OPC_QUALITY_GOOD) text += L" (quality not good)";
+            values_[c[i]] = text;
+            history_[c[i]].push_back(text);
+        }
+    }
+    std::atomic<ULONG> refs_{0};
+    std::mutex m_;
+    std::map<opc::OPCHANDLE, std::wstring> values_;
+    std::map<opc::OPCHANDLE, std::vector<std::wstring>> history_;
+    std::set<DWORD> reads_;
+    std::set<DWORD> refreshes_;
+};
+
+// The bench's client link as the status items' source (as the host does).
+void use_client_link(Bench& bench) {
+    std::weak_ptr<link::Link> l = bench.client_link;
+    std::weak_ptr<link::Mux> m = bench.client_mux;
+    bench.facade->set_status_source([l, m] {
+        auto link = l.lock();
+        auto mux = m.lock();
+        if (!link) return fac::StatusSnapshot();
+        return fac::status_of(link->status(), mux ? mux->queued_total() : 0, link::TimerService::now_ms());
+    });
+}
+
+std::wstring text_of(const VARIANT& v) {
+    VARIANT t;
+    VariantInit(&t);
+    std::wstring s = L"?";
+    if (SUCCEEDED(VariantChangeType(&t, const_cast<VARIANT*>(&v), 0, VT_BSTR)) && t.bstrVal != nullptr) s = t.bstrVal;
+    VariantClear(&t);
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("facade.status_items_browse") {
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        use_client_link(bench);
+        const std::vector<std::wstring> names = fac::status_item_names();
+        CHECK(names.size() == 13);
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", L"_SpanCOM", &factory)));
+        ComPtr<opc::IOPCServer> server;
+        CHECK(factory && SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                           reinterpret_cast<void**>(server.GetAddressOf()))));
+        ComPtr<opc::IOPCBrowseServerAddressSpace> b;
+        if (server) server.As(&b);
+        CHECK(b);
+        if (b) {
+            ComPtr<IEnumString> e;
+            CHECK(SUCCEEDED(b->BrowseOPCItemIDs(opc::OPC_BRANCH, L"", VT_EMPTY, 0, e.GetAddressOf())));
+            const std::vector<std::wstring> roots = strings_of(e.Get());
+            std::printf("    branches at the root: %s\n", join(roots).c_str());
+            CHECK(std::find(roots.begin(), roots.end(), L"_SpanCOM") != roots.end());
+            CHECK(std::find(roots.begin(), roots.end(), L"Static") != roots.end());  // the real server's
+            CHECK(b->ChangeBrowsePosition(opc::OPC_BROWSE_DOWN, L"_SpanCOM") == S_OK);
+            e.Reset();
+            CHECK(SUCCEEDED(b->BrowseOPCItemIDs(opc::OPC_LEAF, L"", VT_EMPTY, 0, e.GetAddressOf())));
+            const std::vector<std::wstring> leaves = strings_of(e.Get());
+            std::printf("    leaves of _SpanCOM: %s\n", join(leaves).c_str());
+            CHECK(leaves == names);
+            e.Reset();
+            CHECK(SUCCEEDED(b->BrowseOPCItemIDs(opc::OPC_BRANCH, L"", VT_EMPTY, 0, e.GetAddressOf())));
+            CHECK(strings_of(e.Get()).empty());
+            LPWSTR id = nullptr;
+            wchar_t leaf[] = L"LinkState";
+            CHECK(b->GetItemID(leaf, &id) == S_OK);
+            CHECK(id != nullptr && std::wstring(id) == L"_SpanCOM.LinkState");
+            CoTaskMemFree(id);
+            CHECK(b->ChangeBrowsePosition(opc::OPC_BROWSE_UP, L"") == S_OK);
+            // Back at the root of the real server: its branch works as before.
+            CHECK(b->ChangeBrowsePosition(opc::OPC_BROWSE_DOWN, L"Static") == S_OK);
+            e.Reset();
+            CHECK(SUCCEEDED(b->BrowseOPCItemIDs(opc::OPC_LEAF, L"", VT_EMPTY, 0, e.GetAddressOf())));
+            const std::vector<std::wstring> stat = strings_of(e.Get());
+            CHECK(std::find(stat.begin(), stat.end(), L"Int4") != stat.end());
+            CHECK(b->ChangeBrowsePosition(opc::OPC_BROWSE_TO, L"") == S_OK);
+            // A flat list holds the status items' full IDs too.
+            e.Reset();
+            CHECK(SUCCEEDED(b->BrowseOPCItemIDs(opc::OPC_FLAT, L"", VT_EMPTY, 0, e.GetAddressOf())));
+            const std::vector<std::wstring> flat = strings_of(e.Get());
+            CHECK(std::find(flat.begin(), flat.end(), L"_SpanCOM.RoundTripMs") != flat.end());
+            CHECK(std::find(flat.begin(), flat.end(), L"Static.Int4") != flat.end());
+        }
+        b.Reset();
+        server.Reset();
+        // Branch switched off: no trace of it.
+        ComPtr<IClassFactory> off;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", L"", &off)));
+        ComPtr<opc::IOPCServer> s2;
+        CHECK(off && SUCCEEDED(off->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                   reinterpret_cast<void**>(s2.GetAddressOf()))));
+        ComPtr<opc::IOPCBrowseServerAddressSpace> b2;
+        if (s2) s2.As(&b2);
+        if (b2) {
+            ComPtr<IEnumString> e;
+            CHECK(SUCCEEDED(b2->BrowseOPCItemIDs(opc::OPC_BRANCH, L"", VT_EMPTY, 0, e.GetAddressOf())));
+            const std::vector<std::wstring> roots = strings_of(e.Get());
+            CHECK(std::find(roots.begin(), roots.end(), L"_SpanCOM") == roots.end());
+        }
+        b2.Reset();
+        s2.Reset();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("facade.status_items_read_and_add") {
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        use_client_link(bench);
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", L"_SpanCOM", &factory)));
+        Session s;
+        ComPtr<opc::IOPCServer> server;
+        CHECK(factory && SUCCEEDED(factory->CreateInstance(nullptr, opc::IID_IOPCServer,
+                                                           reinterpret_cast<void**>(server.GetAddressOf()))));
+        DWORD revised = 0;
+        CHECK(server && SUCCEEDED(server->AddGroup(L"st", TRUE, 100, 81, nullptr, nullptr, 0, &s.group, &revised,
+                                                   opc::IID_IOPCItemMgt,
+                                                   reinterpret_cast<LPUNKNOWN*>(s.items.GetAddressOf()))));
+        std::vector<std::wstring> ids = {L"Static.Int4", L"_SpanCOM.LinkState", L"_SpanCOM.LinkUp",
+                                         L"_SpanCOM.ReconnectCount", L"_SpanCOM.LicenceState"};
+        std::vector<opc::OPCITEMDEF> defs(ids.size());
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            defs[i] = opc::OPCITEMDEF();
+            defs[i].szItemID = &ids[i][0];
+            defs[i].bActive = TRUE;
+            defs[i].hClient = static_cast<opc::OPCHANDLE>(900 + i);
+        }
+        opc::OPCITEMRESULT* res = nullptr;
+        HRESULT* err = nullptr;
+        if (s.items) CHECK(s.items->AddItems(static_cast<DWORD>(ids.size()), defs.data(), &res, &err) == S_OK);
+        const VARTYPE types[] = {VT_I4, VT_BSTR, VT_BOOL, VT_I4, VT_BSTR};
+        for (std::size_t i = 0; res != nullptr && i < ids.size(); ++i) {
+            CHECK(err[i] == S_OK);
+            CHECK(res[i].vtCanonicalDataType == types[i]);
+            if (i > 0) CHECK(res[i].dwAccessRights == opc::OPC_READABLE);
+            s.h.push_back(res[i].hServer);
+        }
+        CoTaskMemFree(res);
+        CoTaskMemFree(err);
+        if (s.items) s.items.As(&s.sync);
+        CHECK(s.h.size() == ids.size());
+        if (s.h.size() != ids.size() || !s.sync) return;
+        // Synchronous reads, from the device and from the cache.
+        for (opc::OPCDATASOURCE src : {opc::OPC_DS_DEVICE, opc::OPC_DS_CACHE}) {
+            opc::OPCITEMSTATE* st = nullptr;
+            HRESULT* re = nullptr;
+            CHECK(s.sync->Read(src, static_cast<DWORD>(s.h.size()), s.h.data(), &st, &re) == S_OK);
+            if (st != nullptr) {
+                std::printf("    read (%s): %ls=%ls %ls=%ls %ls=%ls %ls=%ls %ls=%ls\n",
+                            src == opc::OPC_DS_DEVICE ? "device" : "cache", ids[0].c_str(),
+                            text_of(st[0].vDataValue).c_str(), ids[1].c_str(), text_of(st[1].vDataValue).c_str(),
+                            ids[2].c_str(), text_of(st[2].vDataValue).c_str(), ids[3].c_str(),
+                            text_of(st[3].vDataValue).c_str(), ids[4].c_str(), text_of(st[4].vDataValue).c_str());
+                if (src == opc::OPC_DS_DEVICE) CHECK(st[0].vDataValue.vt == VT_I4 && st[0].vDataValue.lVal == 1234);
+                CHECK(st[1].vDataValue.vt == VT_BSTR && text_of(st[1].vDataValue) == L"up");
+                CHECK(st[2].vDataValue.vt == VT_BOOL && st[2].vDataValue.boolVal == VARIANT_TRUE);
+                CHECK(st[3].vDataValue.vt == VT_I4 && st[3].vDataValue.lVal == 0);
+                CHECK(text_of(st[4].vDataValue) == L"not checked");
+                for (std::size_t i = 1; i < ids.size(); ++i) {
+                    CHECK(st[i].wQuality == opc::OPC_QUALITY_GOOD);
+                    CHECK(st[i].hClient == 900 + i);
+                    CHECK(st[i].ftTimeStamp.dwHighDateTime != 0);
+                }
+                for (std::size_t i = 0; i < ids.size(); ++i) VariantClear(&st[i].vDataValue);
+            }
+            CoTaskMemFree(st);
+            CoTaskMemFree(re);
+        }
+        // Writes: refused for status items (OPC_E_BADRIGHTS), never sent on.
+        {
+            VARIANT v;
+            VariantInit(&v);
+            v.vt = VT_I4;
+            v.lVal = 5;
+            opc::OPCHANDLE wh = s.h[3];
+            HRESULT* we = nullptr;
+            CHECK(s.sync->Write(1, &wh, &v, &we) == S_FALSE);
+            if (we != nullptr) {
+                std::printf("    write to a status item: 0x%08lX\n", static_cast<unsigned long>(we[0]));
+                CHECK(we[0] == opc::OPC_E_BADRIGHTS);
+            }
+            CoTaskMemFree(we);
+        }
+        // Asynchronous read and refresh deliver the status items too.
+        ComPtr<IConnectionPointContainer> cpc;
+        s.items.As(&cpc);
+        ComPtr<IConnectionPoint> cp;
+        CHECK(cpc && SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<ValueSink> sink(new ValueSink);
+        DWORD cookie = 0;
+        CHECK(cp && SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+        CHECK(wait_until([&] { return sink->value(901) == L"up"; }, 5000));  // the initial callback
+        ComPtr<opc::IOPCAsyncIO2> async;
+        s.items.As(&async);
+        CHECK(async);
+        if (async) {
+            DWORD cancel = 0;
+            HRESULT* ae = nullptr;
+            opc::OPCHANDLE rh[2] = {s.h[2], s.h[0]};
+            CHECK(async->Read(2, rh, 4711, &cancel, &ae) == S_OK);
+            CoTaskMemFree(ae);
+            CHECK(wait_until([&] { return sink->read_completed(4711); }, 5000));
+            CHECK(async->Refresh2(opc::OPC_DS_CACHE, 4712, &cancel) == S_OK);
+            CHECK(wait_until([&] { return sink->refreshed(4712); }, 5000));
+            CHECK(sink->value(902) == L"True" || sink->value(902) == L"-1");
+            opc::OPCHANDLE wh = s.h[1];
+            VARIANT v;
+            VariantInit(&v);
+            v.vt = VT_BSTR;
+            v.bstrVal = SysAllocString(L"down");
+            CHECK(async->Write(1, &wh, &v, 4713, &cancel, &ae) == S_FALSE);
+            if (ae != nullptr) CHECK(ae[0] == opc::OPC_E_BADRIGHTS);
+            CoTaskMemFree(ae);
+            VariantClear(&v);
+        }
+        // Item properties (DA 2.05a 4.4.6): type, value, quality, timestamp, rights.
+        ComPtr<opc::IOPCItemProperties> props;
+        server.As(&props);
+        CHECK(props);
+        if (props) {
+            wchar_t id[] = L"_SpanCOM.LinkState";
+            DWORD pids[] = {1, 2, 3, 4, 5};
+            VARIANT* pv = nullptr;
+            HRESULT* pe = nullptr;
+            CHECK(props->GetItemProperties(id, 5, pids, &pv, &pe) == S_OK);
+            if (pv != nullptr) {
+                CHECK(pv[0].vt == VT_I2 && pv[0].iVal == VT_BSTR);
+                CHECK(text_of(pv[1]) == L"up");
+                CHECK(pv[2].vt == VT_I2 && pv[2].iVal == static_cast<SHORT>(opc::OPC_QUALITY_GOOD));
+                CHECK(pv[3].vt == VT_DATE);
+                CHECK(pv[4].vt == VT_I4 && pv[4].lVal == static_cast<LONG>(opc::OPC_READABLE));
+                for (int i = 0; i < 5; ++i) VariantClear(&pv[i]);
+            }
+            CoTaskMemFree(pv);
+            CoTaskMemFree(pe);
+        }
+        // The item enumerator lists them with the real item.
+        ComPtr<IUnknown> en;
+        CHECK(SUCCEEDED(s.items->CreateEnumerator(opc::IID_IEnumOPCItemAttributes, en.GetAddressOf())));
+        ComPtr<opc::IEnumOPCItemAttributes> attrs;
+        if (en) en.As(&attrs);
+        std::set<std::wstring> listed;
+        if (attrs) {
+            opc::OPCITEMATTRIBUTES* a = nullptr;
+            ULONG got = 0;
+            attrs->Next(20, &a, &got);
+// The enumerator filled every entry it counts; the analyser cannot see that.
+#pragma warning(push)
+#pragma warning(disable : 6001)
+            for (ULONG i = 0; a != nullptr && i < got; ++i) {
+                if (a[i].szItemID != nullptr) listed.insert(a[i].szItemID);
+                CoTaskMemFree(a[i].szItemID);
+                CoTaskMemFree(a[i].szAccessPath);
+                CoTaskMemFree(a[i].pBlob);
+                VariantClear(&a[i].vEUInfo);
+            }
+#pragma warning(pop)
+            CoTaskMemFree(a);
+        }
+        CHECK(listed.size() == ids.size());
+        CHECK(listed.count(L"_SpanCOM.ReconnectCount") == 1);
+        cp->Unadvise(cookie);
+        async.Reset();
+        attrs.Reset();
+        en.Reset();
+        props.Reset();
+        cp.Reset();
+        cpc.Reset();
+        s = Session();
+        server.Reset();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("facade.status_items_validate_and_remove") {
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        CHECK(bench.start());
+        use_client_link(bench);
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", L"_SpanCOM", &factory)));
+        Session s;
+        CHECK(open_session(factory.Get(), {L"_SpanCOM.LinkState", L"_SpanCOM.ReconnectCount"}, 82, 100, &s));
+        CHECK(s.h.size() == 2);
+        if (s.h.size() != 2 || !s.sync) return;
+        // Validate: a known status item passes, an unknown one under the branch does not.
+        std::wstring good = L"_SpanCOM.PeerName";
+        std::wstring bad = L"_SpanCOM.NoSuchItem";
+        opc::OPCITEMDEF d[2] = {};
+        d[0].szItemID = &good[0];
+        d[1].szItemID = &bad[0];
+        opc::OPCITEMRESULT* vr = nullptr;
+        HRESULT* ve = nullptr;
+        CHECK(s.items->ValidateItems(2, d, FALSE, &vr, &ve) == S_FALSE);
+        if (ve != nullptr) {
+            CHECK(ve[0] == S_OK);
+            CHECK(ve[1] == opc::OPC_E_UNKNOWNITEMID);
+            CHECK(vr[0].vtCanonicalDataType == VT_BSTR);
+        }
+        CoTaskMemFree(vr);
+        CoTaskMemFree(ve);
+        // Active state and client handles.
+        HRESULT* e = nullptr;
+        CHECK(s.items->SetActiveState(1, &s.h[0], FALSE, &e) == S_OK);
+        CoTaskMemFree(e);
+        opc::OPCHANDLE nc = 777;
+        CHECK(s.items->SetClientHandles(1, &s.h[1], &nc, &e) == S_OK);
+        CoTaskMemFree(e);
+        // Requested type: the count as text.
+        VARTYPE want = VT_BSTR;
+        CHECK(s.items->SetDatatypes(1, &s.h[1], &want, &e) == S_OK);
+        CoTaskMemFree(e);
+        opc::OPCITEMSTATE* st = nullptr;
+        HRESULT* re = nullptr;
+        CHECK(s.sync->Read(opc::OPC_DS_DEVICE, 1, &s.h[1], &st, &re) == S_OK);
+        if (st != nullptr) {
+            CHECK(st[0].vDataValue.vt == VT_BSTR && text_of(st[0].vDataValue) == L"0");
+            CHECK(st[0].hClient == 777);
+            VariantClear(&st[0].vDataValue);
+        }
+        CoTaskMemFree(st);
+        CoTaskMemFree(re);
+        // Removed: the handle is gone.
+        CHECK(s.items->RemoveItems(1, &s.h[1], &e) == S_OK);
+        CoTaskMemFree(e);
+        st = nullptr;
+        re = nullptr;
+        CHECK(s.sync->Read(opc::OPC_DS_DEVICE, 1, &s.h[1], &st, &re) == S_FALSE);
+        if (re != nullptr) CHECK(re[0] == opc::OPC_E_INVALIDHANDLE);
+        if (st != nullptr) VariantClear(&st[0].vDataValue);
+        CoTaskMemFree(st);
+        CoTaskMemFree(re);
+        s = Session();
+        bench.stop();
+    }
+    run_sim(L"-unregserver");
+}
+
+TEST_CASE("facade.tc504_status_items_follow_link") {
+    // TC-504 (DGN-001): link cut and restored; link state, reconnect count
+    // and round-trip time change accordingly.
+    CHECK(run_sim(L"-regserver") == 0);
+    Com com;
+    {
+        Bench bench;
+        bench.use_relay = true;
+        CHECK(bench.start());
+        use_client_link(bench);
+        ComPtr<IClassFactory> factory;
+        CHECK(SUCCEEDED(bench.facade->create_factory(L"Plant.Sim", L"_SpanCOM", &factory)));
+        Session s;
+        // Client handles 700.. in this order.
+        CHECK(open_session(factory.Get(),
+                           {L"_SpanCOM.LinkUp", L"_SpanCOM.LinkState", L"_SpanCOM.ReconnectCount",
+                            L"_SpanCOM.RoundTripMs", L"Ramp.Int4"},
+                           83, 100, &s));
+        ComPtr<IConnectionPointContainer> cpc;
+        if (s.items) s.items.As(&cpc);
+        ComPtr<IConnectionPoint> cp;
+        CHECK(cpc && SUCCEEDED(cpc->FindConnectionPoint(opc::IID_IOPCDataCallback, &cp)));
+        ComPtr<ValueSink> sink(new ValueSink);
+        DWORD cookie = 0;
+        CHECK(cp && SUCCEEDED(cp->Advise(sink.Get(), &cookie)));
+        CHECK(wait_until([&] { return sink->value(701) == L"up" && !sink->value(702).empty(); }, 5000));
+        const long before = std::wcstol(sink->value(702).c_str(), nullptr, 10);
+        std::printf("    before: LinkUp %ls, LinkState %ls, ReconnectCount %ld, RoundTripMs %ls\n",
+                    sink->value(700).c_str(), sink->value(701).c_str(), before, sink->value(703).c_str());
+        CHECK(std::wcstol(sink->value(703).c_str(), nullptr, 10) >= 0);
+        const ULONGLONG t0 = GetTickCount64();
+        if (bench.relay) bench.relay->cut();
+        CHECK(wait_until([&] { return sink->value(701) != L"up" && !sink->value(701).empty(); }, 10000));
+        CHECK(wait_until([&] { return sink->value(700) == L"False" || sink->value(700) == L"0"; }, 2000));
+        CHECK(wait_until([&] { return sink->value(703) == L"-1"; }, 2000));
+        std::printf("    cut: after %llu ms LinkUp %ls, LinkState %ls, RoundTripMs %ls\n", GetTickCount64() - t0,
+                    sink->value(700).c_str(), sink->value(701).c_str(), sink->value(703).c_str());
+        if (bench.relay) bench.relay->restore();
+        CHECK(wait_until([&] { return sink->value(701) == L"up"; }, 20000));
+        CHECK(wait_until([&] { return std::wcstol(sink->value(702).c_str(), nullptr, 10) == before + 1; }, 5000));
+        CHECK(wait_until([&] { return std::wcstol(sink->value(703).c_str(), nullptr, 10) >= 0; }, 5000));
+        std::printf("    restored: LinkUp %ls, LinkState %ls, ReconnectCount %ls, RoundTripMs %ls\n",
+                    sink->value(700).c_str(), sink->value(701).c_str(), sink->value(702).c_str(),
+                    sink->value(703).c_str());
+        CHECK(sink->value(700) == L"True" || sink->value(700) == L"-1");
+        cp->Unadvise(cookie);
+        cp.Reset();
+        cpc.Reset();
+        s = Session();
+        bench.stop();
     }
     run_sim(L"-unregserver");
 }

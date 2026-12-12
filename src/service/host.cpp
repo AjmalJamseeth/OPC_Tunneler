@@ -395,6 +395,17 @@ Error Host::start() {
         if (lp.facade) lp.facade->attach(lp.mux);
         lp.link = link::Link::create(*p->io, *p->timers, p->identity, ls,
                                      lp.mux->link_handlers());
+        if (lp.facade) {
+            // What the status items show: this link and its channel layer (WP-4.5).
+            std::weak_ptr<link::Link> wl = lp.link;
+            std::weak_ptr<link::Mux> wm = lp.mux;
+            lp.facade->set_status_source([wl, wm] {
+                std::shared_ptr<link::Link> l = wl.lock();
+                if (!l) return facade::StatusSnapshot();
+                std::shared_ptr<link::Mux> m = wm.lock();
+                return facade::status_of(l->status(), m ? m->queued_total() : 0, link::TimerService::now_ms());
+            });
+        }
         lp.mux->attach(lp.link, cl.mode == config::LinkMode::dial);
         const Error le = lp.link->start();
         if (!le.ok()) {
@@ -490,7 +501,8 @@ Error Host::start_facades(Parts& p) {
         if (e.ok()) {
             p.registered.push_back(Parts::Registered{clsid, prog});
             Microsoft::WRL::ComPtr<IClassFactory> factory;
-            HRESULT hr = lp->facade->create_factory(from_utf8(r.server), &factory);
+            // The status items under the remote's branch (DGN-001, WP-4.5).
+            HRESULT hr = lp->facade->create_factory(from_utf8(r.server), from_utf8(r.status_branch), &factory);
             DWORD cookie = 0;
             if (SUCCEEDED(hr)) {
                 hr = CoRegisterClassObject(clsid, factory.Get(), CLSCTX_LOCAL_SERVER,
