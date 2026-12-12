@@ -73,6 +73,29 @@ Error make_folder(const std::wstring& path, const std::wstring& sddl) {
 
 json::Value str(const std::string& s) { return json::Value::make_string(s); }
 
+// The node's authority, which also drops an imported pairing token once the
+// exporter has accepted it (WP-4.1, ADR-0033 point 6).
+class HostAuthority : public security::NodeAuthority {
+public:
+    HostAuthority(security::PeerStore& peers, security::EnrolmentStore& enrolments,
+                  RefusedHandler on_refused, security::PendingStore& pending)
+        : NodeAuthority(peers, enrolments, std::move(on_refused)), pending_(pending) {}
+
+    Error enrolled_with(const std::string& link, const std::string& fingerprint,
+                        const std::string& peer_name) override {
+        const Error e = NodeAuthority::enrolled_with(link, fingerprint, peer_name);
+        if (e.ok()) {
+            // A failure here leaves a token that the exporter would refuse as
+            // used; it is not sent again, because the peer is now known.
+            pending_.remove(link);
+        }
+        return e;
+    }
+
+private:
+    security::PendingStore& pending_;
+};
+
 }  // namespace
 
 // Everything the host owns, created in start() and destroyed in stop().
@@ -83,6 +106,7 @@ struct Host::Parts {
     std::shared_ptr<security::NodeIdentity> identity;
     std::unique_ptr<security::PeerStore> peers;
     std::unique_ptr<security::EnrolmentStore> enrolments;
+    std::unique_ptr<security::PendingStore> pending;  // imported tokens (WP-4.1)
     std::shared_ptr<security::NodeAuthority> authority;
     std::shared_ptr<security::AuditLog> audit;  // SEC-008, WP-3.2
     std::unique_ptr<transport::IoService> io;
@@ -207,12 +231,20 @@ Error Host::start() {
     // The audit log (SEC-008, WP-3.2): data\audit.log, append-only.
     p->audit = std::make_shared<security::AuditLog>(root_ + L"\\data\\audit.log");
     std::shared_ptr<security::AuditLog> audit = p->audit;
-    p->authority = std::make_shared<security::NodeAuthority>(
+    // Tokens from imported pairing files (WP-4.1): sent once by their link.
+    p->pending.reset(
+        new security::PendingStore(identity_folder() + L"\\pending.dat", sid.value()));
+    if (exists(identity_folder() + L"\\pending.dat")) {
+        e = p->pending->load();
+        if (!e.ok()) p->notes.push_back("waiting pairing tokens: " + e.to_string());
+    }
+    p->authority = std::make_shared<HostAuthority>(
         *p->peers, *p->enrolments,
         [audit](const std::string& link, const std::string& fingerprint, const std::string& reason) {
             append_soon(audit, security::AuditLog::line(
                                    "refused", {{"link", link}, {"fingerprint", fingerprint}, {"reason", reason}}));
-        });
+        },
+        *p->pending);
 
     // 5. Threads.
     p->winsock.reset(new transport::WinsockScope);
@@ -235,6 +267,13 @@ Error Host::start() {
         link::LinkSettings ls = link::settings_from_config(cl, p->config.node_name,
                                                            version::full());
         ls.authority = p->authority;
+        // An imported pairing token waits for this link's first connection;
+        // once the exporter is a known peer it is never sent (WP-4.1).
+        security::PendingEnrolment pe;
+        if (cl.mode == config::LinkMode::dial && p->pending->find(cl.name, current_time_utc(), &pe) &&
+            !p->peers->contains(cl.name, pe.fingerprint)) {
+            ls.enrol_token = pe.token;
+        }
         link::Mux::Settings ms;
         ms.call_timeout_ms = cl.call_timeout_ms;  // from the configuration (review R-16)
         const bool dialing = cl.mode == config::LinkMode::dial;

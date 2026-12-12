@@ -532,6 +532,127 @@ std::vector<AuthorisedPeer> PeerStore::list() const {
     return peers_;
 }
 
+// ------------------------------------------------------------ PendingStore
+
+PendingStore::PendingStore(std::wstring path, std::string reader_sid)
+    : path_(std::move(path)), reader_sid_(std::move(reader_sid)) {}
+
+Error PendingStore::load() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    entries_.clear();
+    if (path_.empty()) {
+        return Error::success();
+    }
+    json::Value doc;
+    bool absent = false;
+    const Error e = read_store(path_, &doc, &absent);
+    if (!e.ok() || absent) {
+        return e;
+    }
+    std::string bytes;
+    for (const json::Value& v : doc.elements()) {
+        const json::Value* link = field(v, "link", json::Type::string);
+        const json::Value* fpr = field(v, "fingerprint", json::Type::string);
+        const json::Value* token = field(v, "token", json::Type::string);
+        const json::Value* expires = v.find("expires");
+        if (link == nullptr || fpr == nullptr || token == nullptr || expires == nullptr ||
+            !expires->is_integer() || normalise_fingerprint(fpr->as_string()).empty() ||
+            !token_bytes(token->as_string(), &bytes) || entries_.size() >= kMaxPendingEnrolments) {
+            entries_.clear();
+            return Error(ErrorCode::validation_error, "the list of waiting pairing tokens is damaged");
+        }
+        PendingEnrolment p;
+        p.link = link->as_string();
+        p.fingerprint = normalise_fingerprint(fpr->as_string());
+        p.token = token->as_string();
+        p.expires_utc = static_cast<std::uint64_t>(expires->as_integer());
+        entries_.push_back(p);
+    }
+    return Error::success();
+}
+
+Error PendingStore::save_locked() {
+    if (path_.empty()) {
+        return Error::success();
+    }
+    json::Value a = json::Value::make_array();
+    for (const PendingEnrolment& p : entries_) {
+        json::Value o = json::Value::make_object();
+        o.set("link", json::Value::make_string(p.link));
+        o.set("fingerprint", json::Value::make_string(p.fingerprint));
+        o.set("token", json::Value::make_string(p.token));
+        o.set("expires", json::Value::make_integer(static_cast<std::int64_t>(p.expires_utc)));
+        a.push_back(std::move(o));
+    }
+    return write_secret_file(path_, json::write(a), reader_sid_);
+}
+
+Error PendingStore::put(const PendingEnrolment& entry) {
+    PendingEnrolment p = entry;
+    p.fingerprint = normalise_fingerprint(entry.fingerprint);
+    std::string bytes;
+    if (p.fingerprint.empty() || !token_bytes(p.token, &bytes) || p.link.empty()) {
+        return Error(ErrorCode::invalid_argument, "not a usable pairing token");
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::vector<PendingEnrolment> before = entries_;
+    bool replaced = false;
+    for (PendingEnrolment& q : entries_) {
+        if (q.link == p.link) {
+            q = p;
+            replaced = true;
+        }
+    }
+    if (!replaced) {
+        if (entries_.size() >= kMaxPendingEnrolments) {
+            return Error(ErrorCode::too_large, "too many waiting pairing tokens");
+        }
+        entries_.push_back(p);
+    }
+    const Error e = save_locked();
+    if (!e.ok()) {
+        entries_ = before;
+    }
+    return e;
+}
+
+Error PendingStore::remove(const std::string& link) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::vector<PendingEnrolment> before = entries_;
+    bool found = false;
+    for (std::size_t i = 0; i < entries_.size(); ++i) {
+        if (entries_[i].link == link) {
+            entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        return Error::success();
+    }
+    const Error e = save_locked();
+    if (!e.ok()) {
+        entries_ = before;
+    }
+    return e;
+}
+
+bool PendingStore::find(const std::string& link, std::uint64_t now_utc, PendingEnrolment* out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const PendingEnrolment& p : entries_) {
+        if (p.link == link && now_utc < p.expires_utc) {
+            *out = p;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<PendingEnrolment> PendingStore::list() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return entries_;
+}
+
 // ------------------------------------------------------------- authority
 
 NodeAuthority::NodeAuthority(PeerStore& peers, EnrolmentStore& enrolments,

@@ -33,6 +33,9 @@ Changes applied while the service runs are WP-4.4 (CFG-007).
 6. **Pairing on the importing node.** `pair import` adds or updates a dial link with the exporter's address, port and fingerprint. It also keeps the one-time token in a protected secret file, `identity\pending.dat` (SEC-010, the same protection as the other identity files). The host gives the token to that link, which sends it once (WP-1.6). The entry is removed when the exporter has accepted it or when it has expired.
 7. **Export and import** (CFG-009) cover `config.json`, which is the whole configuration. The node identity, peers, enrolments and pending tokens are secrets bound to one computer (SEC-010). They are never exported: a node is paired again instead.
 8. **Item rule patterns** are edited one at a time (`expose rule … --kind read --add <pattern>`, `--remove <pattern>`, `--clear`), because item identifiers may contain any separator character.
+   - When an exposure gets its first rule, the other two lists start as `*` (everything). Without that, a single write rule would stop browsing and reading, because an empty list allows nothing (ADR-0028). The command says so when it happens.
+   - When a list is emptied, the command warns that nothing is allowed for that operation.
+9. **Revoking** (`pair revoke`) removes the peer from the authorised-peer list. It also removes any pin of the same fingerprint from the configuration's links and any waiting token for it. Otherwise the pin alone would still admit the peer. A running service applies this at its next start, until WP-4.4.
 
 ## Evidence
 
