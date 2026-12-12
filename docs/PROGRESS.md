@@ -4,8 +4,13 @@
 
 **12 December 2026: Phase 4 under way (owner: "Continue phase 4", ADR-0032). WP-4.1 command line finished and merged.**
 
-- **Now:** WP-4.2 (configuration tool, plain Win32, CFG-002) on branch `wp/4.2-config-tool`.
-- **Next action:** write the WP-4.2 brief (sub-task 1).
+- **Now:** WP-4.2 (configuration tool, plain Win32, CFG-002) on branch `wp/4.2-config-tool`. Sub-tasks (brief `docs/wp/WP-4.2.md`):
+  - [x] 1. Brief, progress.
+  - [ ] 2. Tests, with an empty action layer and program.
+  - [ ] 3. Action layer and overview rows.
+  - [ ] 4. The windows and the self-test.
+  - [ ] 5. Full run, results, merge; lab item for the owner.
+- **Next action:** sub-task 2.
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; the allow-list fix.
 - **Last full run (WP-4.1 merge):** `100% tests passed, 0 tests failed out of 312` in the legacy, modern and AddressSanitizer builds (first try, no re-run), 7/7 in modern-com32; all three static-analysis builds clean; `ALL STEPS PASSED (full)`.
