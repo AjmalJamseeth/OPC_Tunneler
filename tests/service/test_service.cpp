@@ -882,3 +882,59 @@ TEST_CASE("service.live_restart_needed") {
     closesocket(s);
     h.stop();
 }
+
+TEST_CASE("service.status_items_through_host") {
+    // WP-4.5 (DGN-001): the host gives each remote its status branch (the
+    // default "_SpanCOM") and the link as the status items' source.
+    if (GetConsoleWindow() == nullptr) AllocConsole();
+    CHECK(run_opcsim(L"-regserver") == 0);
+    SecondProgId second;
+    spancom::transport::WinsockScope winsock;
+    {
+        LiveNodes nodes(false);
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        LiveClient c;
+        CHECK(SUCCEEDED(c.open(L"SpanCOM.LiveA.Remote")));
+        Microsoft::WRL::ComPtr<spancom::opc::IOPCItemMgt> items;
+        spancom::opc::OPCHANDLE group = 0;
+        DWORD revised = 0;
+        CHECK(c.server && SUCCEEDED(c.server->AddGroup(L"st", TRUE, 500, 1, nullptr, nullptr, 0, &group, &revised,
+                                                       spancom::opc::IID_IOPCItemMgt,
+                                                       reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf()))));
+        std::wstring ids[2] = {L"_SpanCOM.PeerName", L"_SpanCOM.LinkState"};
+        spancom::opc::OPCITEMDEF defs[2] = {};
+        defs[0].szItemID = &ids[0][0];
+        defs[1].szItemID = &ids[1][0];
+        defs[0].bActive = TRUE;
+        defs[1].bActive = TRUE;
+        spancom::opc::OPCITEMRESULT* res = nullptr;
+        HRESULT* err = nullptr;
+        if (items) CHECK(items->AddItems(2, defs, &res, &err) == S_OK);
+        spancom::opc::OPCHANDLE h[2] = {res ? res[0].hServer : 0, res ? res[1].hServer : 0};
+        CoTaskMemFree(res);
+        CoTaskMemFree(err);
+        Microsoft::WRL::ComPtr<spancom::opc::IOPCSyncIO> sync;
+        if (items) items.As(&sync);
+        if (sync) {
+            spancom::opc::OPCITEMSTATE* st = nullptr;
+            HRESULT* re = nullptr;
+            CHECK(sync->Read(spancom::opc::OPC_DS_DEVICE, 2, h, &st, &re) == S_OK);
+            if (st != nullptr) {
+                const std::wstring peer = st[0].vDataValue.vt == VT_BSTR ? st[0].vDataValue.bstrVal : L"?";
+                const std::wstring state = st[1].vDataValue.vt == VT_BSTR ? st[1].vDataValue.bstrVal : L"?";
+                std::printf("    through node B: PeerName %ls, LinkState %ls\n", peer.c_str(), state.c_str());
+                CHECK(peer == L"node-a");
+                CHECK(state == L"up");
+                VariantClear(&st[0].vDataValue);
+                VariantClear(&st[1].vDataValue);
+            }
+            CoTaskMemFree(st);
+            CoTaskMemFree(re);
+        }
+        sync.Reset();
+        items.Reset();
+        c.close();
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    run_opcsim(L"-unregserver");
+}

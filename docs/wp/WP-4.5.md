@@ -35,6 +35,7 @@ Decisions: ADR-0037 (*provisional*): the item list and types above; "update rate
 - `facade.status_items_browse`: the branch appears at the root of the browse tree next to the real server's branches; inside it, the 13 items; `GetItemID` gives the full ID; with the branch switched off, no branch.
 - `facade.status_items_read_and_add`: added to a group together with real items, the status items get their own handles, the real items still work; synchronous read from cache and device; asynchronous read and refresh; writes refused with `OPC_E_BADRIGHTS`; item properties (type, value, quality, timestamp, rights read-only); the item enumerator lists them.
 - `facade.status_items_validate_and_remove`: validate, set active, set client handles, set data types (converted as for real items), remove.
+- `service.status_items_through_host`: two nodes; through the client-side node's local server, `_SpanCOM.PeerName` reads the server-side node's name and `_SpanCOM.LinkState` reads `up` (the default branch from the configuration).
 - `facade.tc504_status_items_follow_link` (acceptance): a subscription to LinkState, LinkUp, ReconnectCount and RoundTripMs; the link is cut (the relay used by the link tests): LinkState and LinkUp change to down and RoundTripMs to -1 within the detection time; the link comes back: LinkUp true, ReconnectCount one higher, RoundTripMs 0 or more again.
 
 ## Sub-tasks
@@ -60,3 +61,4 @@ Decisions: ADR-0037 (*provisional*): the item list and types above; "update rate
   restored: LinkUp -1, LinkState up, ReconnectCount 1, RoundTripMs 0
   ```
   (-1 and 0 are how a Boolean prints as a number: true and false.)
+- **Sub-task 7, host wiring:** each remote's factory gets its `status_branch`, and the facade reads the link and its channel layer. Test first: `service.status_items_through_host` failed (AddItems refused, no branch); with the wiring: `through node B: PeerName node-a, LinkState up`, and service and command-line tests `100% tests passed, 0 tests failed out of 25`.
