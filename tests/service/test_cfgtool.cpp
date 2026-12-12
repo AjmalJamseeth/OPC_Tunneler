@@ -269,3 +269,47 @@ TEST_CASE("cfgtool.self_test_program") {
     CHECK_EQ(run_cfg(L"--self-test --data \"" + root.path() + L"\""), 0);
     CHECK_EQ(run_cfg(L"--bogus"), 2);
 }
+
+TEST_CASE("cfgtool.monitor_rows") {
+    // WP-4.10 (DGN-007, ADR-0042): the Monitor tab from the status file.
+    DataRoot root;
+    cfg::Config c = spancom::test::listen_config("node-a", 4855, std::string());
+    cfg::Exposure x;
+    x.link = "to-client";
+    x.server = "Sim.A.1";
+    x.trace = true;
+    c.exposures.push_back(x);
+    CHECK(spancom::test::write_config(root, c));
+    // No status yet.
+    std::vector<tool::Row> rows = tool::monitor(root.path());
+    print_rows(rows);
+    CHECK(has_row(rows, "Service", "not running"));
+    CreateDirectoryW((root.path() + L"\\data").c_str(), nullptr);
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    const unsigned long long now = (static_cast<unsigned long long>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    auto status = [&](unsigned long long at) {
+        return "{ \"state\": \"running\", \"written_utc\": " + std::to_string(at) +
+               ", \"links\": [ { \"name\": \"to-client\", \"state\": \"up\", \"peer_node\": \"node-b\", "
+               "\"rtt_ms\": 3, \"reconnects\": 2, \"queue_bytes\": 0, \"up_time_s\": 120, "
+               "\"sessions\": 1, \"groups\": 2, \"items\": 5, \"update_rate\": 12, "
+               "\"peer_sessions\": 1, \"parked\": 0, \"buffered\": 7 } ] }";
+    };
+    CHECK(spancom::test::write_all(root.path() + L"\\data\\status.json", status(now)));
+    rows = tool::monitor(root.path());
+    print_rows(rows);
+    CHECK(has_row(rows, "Service", "running"));
+    CHECK(has_row(rows, "Link", "to-client: up, peer node-b"));
+    CHECK(has_row(rows, "Link", "round trip 3 ms"));
+    CHECK(has_row(rows, "Link", "reconnects 2"));
+    CHECK(has_row(rows, "Link", "waiting 0 bytes"));
+    CHECK(has_row(rows, "Local clients", "to-client: 1 session(s), 2 group(s), 5 item(s), 12 change(s)/s"));
+    CHECK(has_row(rows, "Peer sessions", "to-client: 1 session(s), 0 parked, 7 buffered value(s)"));
+    CHECK(has_row(rows, "Trace", "Sim.A.1 on to-client: on"));
+    // A stale file (a minute old): not running, no numbers.
+    CHECK(spancom::test::write_all(root.path() + L"\\data\\status.json", status(now - 600000000ull)));
+    rows = tool::monitor(root.path());
+    print_rows(rows);
+    CHECK(has_row(rows, "Service", "not running"));
+    CHECK(!has_row(rows, "Link", "round trip"));
+}
