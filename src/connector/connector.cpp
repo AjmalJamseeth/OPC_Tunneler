@@ -827,6 +827,10 @@ public:
         parked_ = true;
     }
     bool parked() const { return parked_; }
+    std::wstring named_exposure() const {
+        std::lock_guard<std::mutex> lock(named_mutex_);
+        return named_exposure_;
+    }
     Outbox::BufferStats buffer_stats() { return outbox_->buffer_stats(); }
     // A parked session whose buffer has been dropping for 10 minutes: its
     // client is probably gone (ADR-0031).
@@ -1223,6 +1227,11 @@ private:
     std::uint64_t parked_since_ = 0;  // supervisor thread
     std::uint64_t drop_since_ = 0;    // supervisor thread
     std::wstring exposure_name_;      // COM thread
+    // The exposure named by the session's OPEN, published before the lookup
+    // so that a configuration change ends a session opened while it is
+    // applied (WP-4.4, ADR-0036).
+    mutable std::mutex named_mutex_;
+    std::wstring named_exposure_;
     std::atomic<std::uint64_t> job_started_{0};  // 0: idle
     std::atomic<bool> suspect_{false};
     std::atomic<std::uint32_t> suspect_epoch_{0};  // +1 each time a call becomes suspect
@@ -1559,6 +1568,10 @@ void Connector::Session::do_open(std::uint32_t id, const codec::Open& m) {
     codec::OpenAck ack;
     Exposure exposure;
     bool resuming = false;
+    {
+        std::lock_guard<std::mutex> lock(named_mutex_);
+        named_exposure_ = m.exposure;
+    }
     if (FAILED(com_init_)) {
         ack.result = static_cast<std::uint32_t>(com_init_);
     } else if (server_ && parked_ && m.exposure == exposure_name_) {
@@ -2528,9 +2541,39 @@ void Connector::on_request(std::uint32_t channel, std::uint16_t type, std::uint3
 }
 
 std::size_t Connector::end_sessions_of(const std::wstring& exposure, const std::wstring& reason) {
-    (void)exposure;
-    (void)reason;
-    return 0;  // WP-4.4 sub-task 4
+    std::vector<std::pair<std::uint32_t, std::shared_ptr<Session>>> live;
+    std::vector<std::shared_ptr<Session>> parked;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = sessions_.begin(); it != sessions_.end();) {
+            if (it->second->named_exposure() == exposure) {
+                live.push_back(*it);
+                it = sessions_.erase(it);  // gone from the table at once
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = parked_.begin(); it != parked_.end();) {
+            if (it->second->named_exposure() == exposure) {
+                parked.push_back(it->second);
+                it = parked_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    // Outside the lock: the notice goes on the link (DA 2.05a, IOPCShutdown
+    // on the client side), then the session stops off this thread, as its
+    // COM thread may be inside a slow call to the real server.
+    codec::ShutdownNotice n;
+    n.reason = reason;
+    const std::string body = codec::encode(n);
+    for (const auto& kv : live) {
+        transport_->send(kv.first, msg::kShutdownNotice, body);
+        stop_in_background(kv.second);
+    }
+    for (const auto& s : parked) stop_in_background(s);  // the link is down: no notice
+    return live.size() + parked.size();
 }
 
 void Connector::end_session(std::uint32_t channel) {

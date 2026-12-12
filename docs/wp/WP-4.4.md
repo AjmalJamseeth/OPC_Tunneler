@@ -40,3 +40,11 @@ Decisions: ADR-0036 (*provisional*): ending sessions of a changed exposure rathe
 ## Record
 
 - **Sub-task 2, tests before the code** (modern build, empty functions): `8% tests passed, 11 tests failed out of 12`. The one passing is `config.change_none` (no change found between equal configurations, which the empty function also returns).
+- **Sub-tasks 3 to 6, the code** (written together and committed as one step): change comparison (`src/core/config_diff.*`), `Connector::end_sessions_of`, the host's reload in the supervisor with the status fields `log_level`, `config_error` and `restart_needed`, an audit record `config` for each applied change, the tool's "Restart needed" and "Running configuration" rows, and two lines in `spancom check link`. The new tests in the modern build: `100% tests passed, 0 tests failed out of 12`. Acceptance output:
+
+  ```
+  before the change: open of the second exposure 0xA0A50004
+  after the change: open 0x00000000 after 797 ms
+  first session: status ok, no shutdown request
+  ```
+  and for the removal: `shutdown request: "The tunnel's configuration for this server changed"`.

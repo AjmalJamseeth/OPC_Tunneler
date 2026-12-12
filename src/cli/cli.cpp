@@ -813,6 +813,21 @@ int cmd_check_link(const Command& c) {
     if (shown == 0) {
         return fail(c, want.empty() ? "no links are configured" : "there is no link named \"" + want + "\"");
     }
+    // WP-4.4 (ADR-0036): changes the running service has not taken over.
+    const json::Value* waiting = doc.find("restart_needed");
+    if (waiting != nullptr && waiting->is_array() && !waiting->elements().empty()) {
+        std::string names;
+        for (const json::Value& w : waiting->elements()) {
+            if (!w.is_string()) continue;
+            if (!names.empty()) names += ", ";
+            names += w.as_string();
+        }
+        c.say("restart needed: " + names + " (saved, not yet in force)");
+    }
+    const json::Value* refused = doc.find("config_error");
+    if (refused != nullptr && refused->is_string() && !refused->as_string().empty()) {
+        c.say("configuration file refused by the running service: " + refused->as_string());
+    }
     return all_up ? kExitOk : kExitFailed;
 }
 

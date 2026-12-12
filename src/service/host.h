@@ -8,6 +8,10 @@
 //   stores -> I/O pool and timer thread -> one link with its channel layer
 //   per configured link -> supervisor (status file, watchdog).
 //
+// While running, the supervisor reloads config.json when it changes and
+// applies exposures and the logging level at once; other changes wait for a
+// restart and are named in the status (CFG-007, WP-4.4, ADR-0036).
+//
 // The program must hold a security::CryptoScope for as long as a host runs.
 #pragma once
 
@@ -75,6 +79,7 @@ public:
 private:
     struct Parts;
     void supervise();
+    void check_config();  // WP-4.4: reloads config.json when it changed
     void write_status();
     void check_watchdog();
     Error start_facades(Parts& p);
