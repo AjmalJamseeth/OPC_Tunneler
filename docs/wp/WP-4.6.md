@@ -43,3 +43,8 @@ Decisions: ADR-0038 (*provisional*): file names, sizes and number of old files; 
 - **Sub-task 4, configuration field:** `exposures[].trace` read, written and checked; a change of only `trace` is its own kind (`traces_changed`). Two test changes, disclosed:
   - `core.config_writes_every_field` (WP-1.1) compares the exact text of a written file. The format gains a field (ADR-0038), so its expected text gains `"trace": false` for the exposure; nothing else in it changes.
   - `config.trace_field` (new, never passed) parsed a configuration built only for comparisons, which the validation refuses as a whole file. It now round-trips a complete one; its expected results are unchanged.
+- **Sub-task 5, trace in the connector:** connector tests `100% tests passed, 0 tests failed out of 20`. Lines:
+  ```
+  exposure=Sim ch=1 OPEN id=1 bytes=29 -> OPEN_ACK bytes=84 result=0x00000000 ms=203
+  exposure=Sim ch=1 READ id=4 bytes=13 -> READ_RESULT bytes=32 result=0x00000000 ms=0
+  ```
