@@ -57,3 +57,15 @@ Decisions: ADR-0038 (*provisional*): file names, sizes and number of old files; 
   ```
   Acceptance: `trace: exposure=SpanCOM.TestSim.1 ch=1 READ id=13 bytes=13 -> READ_RESULT bytes=32 result=0x00000000 ms=0`; `READ_RESULT lines: 1 while on, 1 after one more read with the trace off`.
 - **Sub-task 7, commands:** `spancom log tail [--lines N]` and `spancom log trace <progid> on|off [--link <link>]`; `expose list` and the tool's overview show "trace on". `cli.later_packages_answer_code_3` no longer lists the two `log` commands (they are real now). Command-line and tool tests `100% tests passed, 0 tests failed out of 20`.
+- **Sub-task 8, full run** (`build.cmd full`):
+  ```
+  modern-com32:  100% tests passed, 0 tests failed out of 7
+  legacy:        100% tests passed, 0 tests failed out of 349
+  modern:        100% tests passed, 0 tests failed out of 349
+  modern-asan:   100% tests passed, 0 tests failed out of 349
+  ALL STEPS PASSED (full)
+  ```
+
+## Result
+
+Done. DGN-002 and DGN-003 hold; the size limit holds (`core.log_file_rotation`) and the trace toggles while running (`service.trace_toggles_while_running`). Decision ADR-0038 (*provisional*). The logging level of WP-4.4 now reaches the running log.
