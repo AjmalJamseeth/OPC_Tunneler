@@ -311,6 +311,24 @@ std::vector<Row> overview(const std::wstring& root_in, const std::wstring& servi
     for (const config::Remote& r : cfg.remotes) {
         rows.push_back({"Remote", r.server + " on " + r.link + ", shown here as " + r.local_progid});
     }
+    // WP-4.4 (ADR-0036): what the running service could not take over.
+    if (live) {
+        const json::Value* waiting = status.find("restart_needed");
+        if (waiting != nullptr && waiting->is_array() && !waiting->elements().empty()) {
+            std::string names;
+            for (const json::Value& w : waiting->elements()) {
+                if (!w.is_string()) continue;
+                if (!names.empty()) names += ", ";
+                names += w.as_string();
+            }
+            rows.push_back({"Restart needed", names + ": saved, not yet in force; restart the service to apply"});
+        }
+        const std::string refused = field(status, "config_error");
+        if (!refused.empty()) {
+            rows.push_back({"Running configuration",
+                            "the saved file was refused; the service runs on with the previous one: " + refused});
+        }
+    }
     return rows;
 }
 

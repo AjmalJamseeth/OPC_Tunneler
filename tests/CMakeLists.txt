@@ -15,6 +15,7 @@ add_executable(spancom_unit_tests
   unit/test_json.cpp
   unit/test_config.cpp
   unit/test_config_store.cpp
+  unit/test_config_diff.cpp
   unit/test_text.cpp
   unit/test_net_address.cpp
   unit/test_config_net.cpp

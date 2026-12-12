@@ -4,6 +4,8 @@ add_library(spancom_core STATIC
   config.h
   config_store.cpp
   config_store.h
+  config_diff.cpp
+  config_diff.h
   error.cpp
   error.h
   json.cpp

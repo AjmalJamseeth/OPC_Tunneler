@@ -1197,3 +1197,44 @@ TEST_CASE("connector.tc212_audit_failure_refuses_writes") {
     CHECK(read_writable(c, group, h[0], &v) && v == 4);
     connector->close_all();
 }
+
+TEST_CASE("connector.end_sessions_of_exposure") {
+    // WP-4.4 (CFG-007, ADR-0036): the configuration of exposure "SimRules"
+    // changed. Its session receives the shutdown notice with the reason and
+    // ends; the session on "Sim" is not touched and reads on.
+    SimRegistration reg;
+    auto rec = std::make_shared<Recorder>();
+    auto connector = conn::Connector::create(rec, lookup);
+    Client a{connector, rec, 1};
+    Client b{connector, rec, 3};
+    std::uint32_t ga = 0;
+    std::uint32_t gb = 0;
+    std::vector<std::uint32_t> ha;
+    std::vector<std::uint32_t> hb;
+    CHECK(open_with_items(a, L"Sim", {L"Writable.Int4"}, &ga, &ha));
+    CHECK(open_with_items(b, L"SimRules", {L"Writable.Int4"}, &gb, &hb));
+    if (ha.size() != 1 || hb.size() != 1) return;
+    std::int32_t v = 0;
+    CHECK(read_writable(a, ga, ha[0], &v));
+    CHECK(read_writable(b, gb, hb[0], &v));
+    CHECK(connector->session_count() == 2);
+
+    const std::wstring reason = L"The tunnel's configuration for this server changed";
+    const std::size_t ended = connector->end_sessions_of(L"SimRules", reason);
+    std::printf("    sessions ended: %zu\n", ended);
+    CHECK(ended == 1);
+    codec::ShutdownNotice n;
+    CHECK(rec->message<codec::ShutdownNotice>(3, msg::kShutdownNotice, &n,
+                                              [](const codec::ShutdownNotice&) { return true; }, 5000));
+    CHECK(n.reason == reason);
+    CHECK(connector->session_count() == 1);
+    CHECK(!read_writable(b, gb, hb[0], &v));  // no session on that channel any more
+    // The other session: no notice, and it reads on.
+    codec::ShutdownNotice none;
+    CHECK(!rec->message<codec::ShutdownNotice>(1, msg::kShutdownNotice, &none,
+                                               [](const codec::ShutdownNotice&) { return true; }, 500));
+    CHECK(read_writable(a, ga, ha[0], &v));
+    // An exposure without sessions: nothing to end.
+    CHECK(connector->end_sessions_of(L"SimReadOnly", reason) == 0);
+    connector->close_all();
+}

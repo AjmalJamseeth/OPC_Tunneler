@@ -2,14 +2,15 @@
 
 ## Current position
 
-**12 December 2026: the test-server start fix (your option (b)) is merged. Working on WP-4.4 (changes applied while running) on branch `wp/4.4-live-changes`.**
+**12 December 2026: WP-4.4 (changes applied while running) finished and merged. Next: WP-4.5 (status items) on branch `wp/4.5-status-items`.**
 
-- **Now:** WP-4.4, sub-task 2 (tests written first; they must fail before the code is added). Brief: `docs/wp/WP-4.4.md`; decision ADR-0036 (*provisional*, for information).
-- **Next action:** sub-tasks 3 to 7 of WP-4.4 (see the brief), then WP-4.5.
+- **Now:** WP-4.5, sub-task 1 (brief).
+- **Next action:** WP-4.5 brief, tests first, then the status items (DGN-001, TC-504).
+- **WP-4.4 in plain words:** an exposure added to the configuration can be opened by clients about one second after the file is saved, without a restart; clients on other exposures are not touched. A removed exposure, or one whose read-only flag or item rules change, ends its open sessions with an OPC shutdown request ("The tunnel's configuration for this server changed"); clients reconnect under the new rules. A broken file is refused and the service runs on. Links, remotes, node name, role and service account wait for a restart, and the tool shows "Restart needed". Decision ADR-0036 (*provisional*; see "Owner actions open"). Full run: 337/337 in legacy, modern and AddressSanitizer, com32 7/7, analysis clean after one fix in a test helper.
 - **Done today:** the tests now allow the test server's first start 30 seconds (ADR-0035, your option (b)). Full run on the fix branch: modern-com32 7/7, legacy 325/325, modern 325/325, all three analysis builds clean. AddressSanitizer 322/325: `codec.r07_value_memory_budget` (time-out at 120 s), `peer.fuzz_frames_over_tls` (34 connections, at least 50 required) and `facade.tc307_50000_items_two_sessions` (the 25 000-item read slower than the 30 s call limit). These are speed limits under AddressSanitizer, which makes the program several times slower; none of them touches the changed test code. Run again on their own straight after: `100% tests passed, 0 tests failed out of 3`. The previously failing first opens (TC-209, TC-212, TC-407, the queued-write test) passed in every build.
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; WP-4.3; the allow-list fix; the test-server start fix.
-- **Last full run (test-server start fix):** see "Done today" above.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; WP-4.3; the allow-list fix; the test-server start fix; WP-4.4.
+- **Last full run (WP-4.4 merge):** modern-com32 7/7; legacy, modern and AddressSanitizer 337/337; analysis clean. Details in `docs/wp/WP-4.4.md`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -30,6 +31,7 @@
 
 ## Owner actions open
 
+- **Live configuration changes, ADR-0036 (not urgent; 5 minutes).** When an exposure's read-only flag or item rules change while clients are connected, their sessions on it are ended with an OPC shutdown request and they reconnect under the new rules. Reply "accept ADR-0036", or say if running sessions should keep the old rules until the client disconnects.
 - **Pairing wizard on two machines, TC-501 (with the lab runs; about 15 minutes; time yourself).** On two machines with the WP-4.2 copies of `spancom.exe` and `spancom-cfg.exe`, follow Part 2, 7.3 using only the tool's Pairing tab:
   - on the server machine: Pre-flight check, export, Show and Apply firewall rule;
   - on the client machine: Read the file, compare the fingerprint, Import, start the service, Test link.
@@ -115,6 +117,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| 4.4 | Done | 12 Dec 2026 | Changes applied while running (CFG-007): the host reloads config.json when it changes; exposures and logging level apply at once; sessions of a removed or changed exposure end with a shutdown request (ADR-0036); other settings wait for a restart, shown as `restart_needed`. Full run 337/337 in all three builds |
 | fix | Done | 12 Dec 2026 | Test-server start wait raised to 30 s for the first open (ADR-0035, owner option (b)); no expected result changed. Full run: legacy and modern 325/325, com32 7/7, analysis clean; AddressSanitizer 322/325 on speed limits, the three passing when run again alone |
 | 3.3 | Done (5-minute run open) | 11 Dec 2026 | Store-and-forward (REL-006): a buffered exposure keeps its plant-side session through a link break (parked), its data changes in a memory-and-file buffer (drop oldest, counted and audited), delivered in order with original timestamps when the facade rebuilds the session, then live data. TC-409 (30 s cut, one gap: the detection window, ADR-0031) and TC-410 pass. Full run 299/299 in all three builds |
 | 3.2 | Done (two-account lab run open) | 11 Dec 2026 | Audit log on the server-side node (SEC-008): one record per written item with peer, calling Windows account, server, item, value and result; a write is refused when the log cannot be written (TC-212); link and pairing events. The account travels in WRITE and ASYNC_WRITE (ADR-0030). TC-211, TC-212 pass. Full run 293/293 in all three builds |

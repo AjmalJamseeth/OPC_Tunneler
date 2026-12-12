@@ -8,6 +8,7 @@
 #include <chrono>
 
 #include "connector/connector.h"
+#include "core/config_diff.h"
 #include "core/config_store.h"
 #include "core/json.h"
 #include "core/text.h"
@@ -40,6 +41,63 @@ void append_soon(const std::shared_ptr<security::AuditLog>& audit, std::string l
 namespace {
 
 std::uint64_t now_ms() { return link::TimerService::now_ms(); }
+
+// What tells a changed config.json apart (WP-4.4): its size and last write.
+std::uint64_t file_stamp(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA a = {};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) return 0;
+    const std::uint64_t t =
+        (static_cast<std::uint64_t>(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime;
+    const std::uint64_t size = (static_cast<std::uint64_t>(a.nFileSizeHigh) << 32) | a.nFileSizeLow;
+    return t ^ (size * 0x9E3779B97F4A7C15ull) ^ 1u;  // never 0 for an existing file
+}
+
+// The shutdown reason a client sees when its exposure changed (ADR-0036).
+const wchar_t* const kConfigChangedReason = L"The tunnel's configuration for this server changed";
+
+// The exposures of one link, replaced as a whole when the configuration
+// changes while running (WP-4.4). The lookup reads it for every OPEN.
+struct ExposureTable {
+    struct Entry {
+        config::Exposure exposure;
+        std::shared_ptr<const security::ItemRules> rules;  // made once (SEC-007, WP-3.1)
+    };
+    std::mutex mutex;
+    std::vector<Entry> entries;
+
+    void set(const std::vector<config::Exposure>& all, const std::string& link) {
+        std::vector<Entry> next;
+        for (const config::Exposure& x : all) {
+            if (x.link != link) continue;
+            Entry e;
+            e.exposure = x;
+            if (x.has_rules) {
+                e.rules = std::make_shared<const security::ItemRules>(
+                    security::ItemRules::from_lists(x.rules.browse, x.rules.read, x.rules.write));
+            }
+            next.push_back(e);
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        entries.swap(next);
+    }
+    bool find(const std::wstring& name, connector::Exposure* out) {
+        std::lock_guard<std::mutex> lock(mutex);
+        // Only what is listed for this link is exposed (SEC-005).
+        for (const Entry& en : entries) {
+            const config::Exposure& e = en.exposure;
+            if (from_utf8(e.server) == name) {
+                out->prog_id = name;
+                out->read_only = e.read_only;
+                out->rules = en.rules;
+                // Store-and-forward (REL-006, WP-3.3): off by default.
+                out->buffer_bytes =
+                    e.buffer.enabled ? static_cast<std::uint64_t>(e.buffer.max_mb) * 1024u * 1024u : 0;
+                return true;
+            }
+        }
+        return false;
+    }
+};
 
 bool exists(const std::wstring& path) {
     return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -118,6 +176,7 @@ struct Host::Parts {
         std::shared_ptr<link::Link> link;
         std::shared_ptr<connector::Connector> connector;  // server-side role
         std::shared_ptr<facade::Facade> facade;           // client-side role
+        std::shared_ptr<ExposureTable> exposures;         // server-side role (WP-4.4)
         std::string start_error;
     };
     HRESULT com_init = E_FAIL;
@@ -130,6 +189,11 @@ struct Host::Parts {
     std::vector<LinkPart> links;
     std::vector<std::string> notes;  // start-up problems that did not stop the host
     std::uint64_t started_utc = 0;
+    // WP-4.4: the configuration file as last read, why a changed file was
+    // refused (empty: it was not), and what waits for a restart.
+    std::uint64_t config_stamp = 0;
+    std::string config_error;
+    std::vector<std::string> restart_needed;
 };
 
 Host::Host(HostOptions options)
@@ -190,6 +254,7 @@ Error Host::start() {
                            report.error.to_string());
     }
     p->config = p->store->active();
+    p->config_stamp = file_stamp(config_path());
 
     // 3. Identity: loaded, or created at the first start. (The program holds
     // the crypto library's scope for its whole life; it is not nestable.)
@@ -312,43 +377,18 @@ Error Host::start() {
         };
         lp.mux = link::Mux::create(*p->timers, ms, h);
         if (role != config::Role::client_side) {
-            std::vector<config::Exposure> exposures;
-            for (const config::Exposure& x : p->config.exposures) {
-                if (x.link == cl.name) exposures.push_back(x);
-            }
+            lp.exposures = std::make_shared<ExposureTable>();
+            lp.exposures->set(p->config.exposures, cl.name);
             connector::ConnectorSettings cs;
             cs.call_timeout_ms = cl.call_timeout_ms;  // the hang guard (REL-005)
             cs.write_wait_ms = cl.call_timeout_ms / 3;  // review C-01, ADR-0025
             cs.audit = p->audit;                        // SEC-008, WP-3.2
             cs.peer = from_utf8(cl.name);
             cs.buffer_dir = root_ + L"\\data\\buffer";  // WP-3.3
-            // The item rules of each exposure, made once (SEC-007, WP-3.1).
-            std::vector<std::shared_ptr<const security::ItemRules>> rules;
-            for (const config::Exposure& x : exposures) {
-                rules.push_back(x.has_rules ? std::make_shared<const security::ItemRules>(
-                                                  security::ItemRules::from_lists(x.rules.browse, x.rules.read,
-                                                                                  x.rules.write))
-                                            : std::shared_ptr<const security::ItemRules>());
-            }
+            std::shared_ptr<ExposureTable> table = lp.exposures;
             lp.connector = connector::Connector::create(
                 std::make_shared<connector::MuxTransport>(lp.mux),
-                [exposures, rules](const std::wstring& name, connector::Exposure* out) {
-                    // Only what is listed for this link is exposed (SEC-005).
-                    for (std::size_t i = 0; i < exposures.size(); ++i) {
-                        const config::Exposure& e = exposures[i];
-                        if (from_utf8(e.server) == name) {
-                            out->prog_id = name;
-                            out->read_only = e.read_only;
-                            out->rules = rules[i];
-                            // Store-and-forward (REL-006, WP-3.3): off by default.
-                            out->buffer_bytes = e.buffer.enabled
-                                                    ? static_cast<std::uint64_t>(e.buffer.max_mb) * 1024u * 1024u
-                                                    : 0;
-                            return true;
-                        }
-                    }
-                    return false;
-                },
+                [table](const std::wstring& name, connector::Exposure* out) { return table->find(name, out); },
                 cs);
             *conn_holder = lp.connector;
         }
@@ -532,6 +572,7 @@ void Host::supervise() {
         // Heartbeats through both kinds of worker (REL-009).
         parts_->io->post([this] { io_beat_ms_ = now_ms(); });
         parts_->timers->schedule(0, [this] { timer_beat_ms_ = now_ms(); });
+        check_config();
         write_status();
         check_watchdog();
         std::unique_lock<std::mutex> lock(mutex_);
@@ -539,6 +580,54 @@ void Host::supervise() {
                          [this] { return stopping_; })) {
             return;
         }
+    }
+}
+
+// WP-4.4 (CFG-007, ADR-0036). Runs on the supervisor thread, which alone
+// changes parts_->config after the start. No lock is held while sessions are
+// ended (they send on the link).
+void Host::check_config() {
+    Parts& p = *parts_;
+    const std::uint64_t stamp = file_stamp(config_path());
+    if (stamp == p.config_stamp) return;
+    p.config_stamp = stamp;
+    const config::LoadReport report = p.store->load();
+    if (!report.error.ok()) {
+        // Refused (CFG-003): the running configuration stays.
+        p.config_error = stamp == 0 ? to_utf8(config_path()) + " is missing" : report.error.to_string();
+        return;
+    }
+    p.config_error.clear();
+    const config::Config next = p.store->active();
+    const config::ConfigChanges ch = config::compare(p.config, next);
+    p.restart_needed = ch.restart_needed;
+    if (!ch.any()) return;
+    // Applied at once: exposures (new opens see the new table first, then
+    // sessions of removed or changed exposures end) and the logging level.
+    for (Parts::LinkPart& lp : p.links) {
+        if (!lp.exposures) continue;
+        lp.exposures->set(next.exposures, lp.name);
+    }
+    std::size_t ended = 0;
+    for (Parts::LinkPart& lp : p.links) {
+        if (!lp.connector) continue;
+        for (const std::vector<config::ExposureKey>* list : {&ch.exposures_removed, &ch.exposures_changed}) {
+            for (const config::ExposureKey& k : *list) {
+                if (k.link == lp.name) ended += lp.connector->end_sessions_of(from_utf8(k.server), kConfigChangedReason);
+            }
+        }
+    }
+    p.config.exposures = next.exposures;
+    p.config.log_level = next.log_level;
+    if (p.audit) {
+        append_soon(p.audit,
+                    security::AuditLog::line(
+                        "config", {{"exposures_added", std::to_string(ch.exposures_added.size())},
+                                   {"exposures_removed", std::to_string(ch.exposures_removed.size())},
+                                   {"exposures_changed", std::to_string(ch.exposures_changed.size())},
+                                   {"sessions_ended", std::to_string(ended)},
+                                   {"log_level", log_level_name(next.log_level)},
+                                   {"restart_needed", std::to_string(ch.restart_needed.size())}}));
     }
 }
 
@@ -615,6 +704,13 @@ void Host::write_status() {
         notes.push_back(str(n));
     }
     doc.set("notes", std::move(notes));
+    // WP-4.4: the logging level in force, a refused configuration file, and
+    // the changed settings that wait for a restart.
+    doc.set("log_level", str(log_level_name(parts_->config.log_level)));
+    doc.set("config_error", str(parts_->config_error));
+    json::Value restart = json::Value::make_array();
+    for (const std::string& r : parts_->restart_needed) restart.push_back(str(r));
+    doc.set("restart_needed", std::move(restart));
     // Facade (M-06) and connector (M-07) follow in WP-2.1 and WP-2.2.
     config::write_file_atomic(status_path(), json::write(doc), std::wstring());
 }

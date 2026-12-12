@@ -1,13 +1,17 @@
 // WP-2.11: service host (M-01; TUN-001, TUN-002, REL-009).
 #include <winsock2.h>
 #include <windows.h>
+#include <ocidl.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 
 #include <wrl/client.h>
 
+#include "../opcsim/opcsim_ids.h"
 #include "opc/opc_da.h"
 #include "service/host.h"
 #include "service/crash.h"
@@ -571,4 +575,310 @@ TEST_CASE("manual.facade_tc301_tc302") {
     server_node.ctrl_break();
     server_node.wait(10000);
     run_opcsim(L"-unregserver");
+}
+
+// ---------------------------------------------------------------- WP-4.4
+// Changes applied while running (CFG-007, ADR-0036).
+
+namespace {
+
+const wchar_t* const kLiveReason = L"The tunnel's configuration for this server changed";
+
+// A second ProgID for the test server, for the current user, so that two
+// exposures can name it. Removed by the destructor.
+struct SecondProgId {
+    const wchar_t* name = L"SpanCOM.TestSimB.1";
+    bool ok = false;
+    SecondProgId() {
+        wchar_t clsid[64] = {};
+        if (StringFromGUID2(spancom::opcsim::CLSID_TestSim, clsid, 64) == 0) return;
+        const std::wstring key = std::wstring(L"Software\\Classes\\") + name;
+        HKEY k = nullptr;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, (key + L"\\CLSID").c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k,
+                            nullptr) == ERROR_SUCCESS) {
+            ok = RegSetValueExW(k, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(clsid),
+                                static_cast<DWORD>((wcslen(clsid) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+            RegCloseKey(k);
+        }
+    }
+    ~SecondProgId() {
+        RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(L"Software\\Classes\\") + name).c_str());
+    }
+};
+
+class LiveShutdownSink : public spancom::opc::IOPCShutdown {
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == spancom::opc::IID_IOPCShutdown) {
+            *ppv = static_cast<spancom::opc::IOPCShutdown*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG r = --refs_;
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP ShutdownRequest(LPWSTR reason) override {
+        std::lock_guard<std::mutex> lock(m_);
+        reason_ = reason != nullptr ? reason : L"(none)";
+        return S_OK;
+    }
+    std::wstring reason() {
+        std::lock_guard<std::mutex> lock(m_);
+        return reason_;
+    }
+
+private:
+    std::atomic<ULONG> refs_{0};
+    std::mutex m_;
+    std::wstring reason_;
+};
+
+// A client connection to a local alias, with a shutdown sink advised.
+struct LiveClient {
+    Microsoft::WRL::ComPtr<spancom::opc::IOPCServer> server;
+    Microsoft::WRL::ComPtr<IConnectionPoint> cp;
+    Microsoft::WRL::ComPtr<LiveShutdownSink> sink;
+    DWORD cookie = 0;
+    HRESULT open(const wchar_t* prog_id) {
+        CLSID clsid;
+        HRESULT hr = CLSIDFromProgID(prog_id, &clsid);
+        if (FAILED(hr)) return hr;
+        hr = CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER, spancom::opc::IID_IOPCServer,
+                              reinterpret_cast<void**>(server.GetAddressOf()));
+        if (FAILED(hr)) return hr;
+        Microsoft::WRL::ComPtr<IConnectionPointContainer> cpc;
+        hr = server.As(&cpc);
+        if (SUCCEEDED(hr)) hr = cpc->FindConnectionPoint(spancom::opc::IID_IOPCShutdown, &cp);
+        sink = new LiveShutdownSink;
+        if (SUCCEEDED(hr)) hr = cp->Advise(sink.Get(), &cookie);
+        return hr;
+    }
+    HRESULT status() {
+        spancom::opc::OPCSERVERSTATUS* st = nullptr;
+        const HRESULT hr = server ? server->GetStatus(&st) : E_POINTER;
+        if (st != nullptr) {
+            CoTaskMemFree(st->szVendorInfo);
+            CoTaskMemFree(st);
+        }
+        return hr;
+    }
+    void close() {
+        if (cp && cookie != 0) cp->Unadvise(cookie);
+        cookie = 0;
+        cp.Reset();
+        server.Reset();
+    }
+};
+
+// Node A (server side) exposes the test server as SpanCOM.TestSim.1, and as
+// SpanCOM.TestSimB.1 when with_b; node B (client side) offers both locally.
+struct LiveNodes {
+    DataRoot a;
+    DataRoot b;
+    spancom::config::Config ca;
+    Child pa;
+    Child pb;
+    bool up = false;
+
+    explicit LiveNodes(bool with_b) {
+        const std::string fa = spancom::test::make_identity(a, "node-a");
+        const std::string fb = spancom::test::make_identity(b, "node-b");
+        const std::uint16_t port = spancom::test::free_port();
+        ca = spancom::test::listen_config("node-a", port, fb);
+        ca.exposures.push_back(exposure("SpanCOM.TestSim.1"));
+        if (with_b) ca.exposures.push_back(exposure("SpanCOM.TestSimB.1"));
+        spancom::config::Config cb = spancom::test::dial_config("node-b", port, fa);
+        cb.remotes.push_back(remote("SpanCOM.TestSim.1", "SpanCOM.LiveA.Remote"));
+        cb.remotes.push_back(remote("SpanCOM.TestSimB.1", "SpanCOM.LiveB.Remote"));
+        CHECK(spancom::test::write_config(a, ca));
+        CHECK(spancom::test::write_config(b, cb));
+        CHECK(pa.start(L"console --data \"" + a.path() + L"\""));
+        CHECK(pb.start(L"console --data \"" + b.path() + L"\""));
+        up = wait_for([&] {
+            return status_field(a, "links.0.state") == "up" && status_field(b, "links.0.state") == "up";
+        }, 15000);
+        CHECK(up);
+    }
+    ~LiveNodes() {
+        pb.ctrl_break();
+        pb.wait(15000);
+        pa.ctrl_break();
+        pa.wait(15000);
+    }
+    static spancom::config::Exposure exposure(const char* server) {
+        spancom::config::Exposure x;
+        x.link = "to-client";
+        x.server = server;
+        x.read_only = false;
+        return x;
+    }
+    static spancom::config::Remote remote(const char* server, const char* local) {
+        spancom::config::Remote r;
+        r.link = "to-server";
+        r.server = server;
+        r.local_progid = local;
+        return r;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("service.live_exposure_added") {
+    // WP-4.4 acceptance (Part 3, 3.5): an exposure added while a client is
+    // connected appears without a restart; other sessions are not disturbed.
+    if (GetConsoleWindow() == nullptr) AllocConsole();
+    CHECK(run_opcsim(L"-regserver") == 0);
+    SecondProgId second;
+    CHECK(second.ok);
+    spancom::transport::WinsockScope winsock;
+    {
+        LiveNodes nodes(false);
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        LiveClient first;
+        CHECK(SUCCEEDED(first.open(L"SpanCOM.LiveA.Remote")));
+        CHECK(first.status() == S_OK);
+        const DWORD pid_a = GetProcessId(nodes.pa.pi.hProcess);
+        // Not exposed yet: refused.
+        LiveClient second_client;
+        const HRESULT before = second_client.open(L"SpanCOM.LiveB.Remote");
+        std::printf("    before the change: open of the second exposure 0x%08lX\n",
+                    static_cast<unsigned long>(before));
+        CHECK(FAILED(before));
+        second_client.close();
+        // The second exposure is added to node A's configuration file.
+        nodes.ca.exposures.push_back(LiveNodes::exposure("SpanCOM.TestSimB.1"));
+        const ULONGLONG t0 = GetTickCount64();
+        CHECK(spancom::test::write_config(nodes.a, nodes.ca));
+        HRESULT after = E_FAIL;
+        const bool opened = wait_for([&] {
+            LiveClient c;
+            after = c.open(L"SpanCOM.LiveB.Remote");
+            if (SUCCEEDED(after)) {
+                second_client = c;
+                return true;
+            }
+            c.close();
+            return false;
+        }, 10000);
+        std::printf("    after the change: open 0x%08lX after %llu ms\n", static_cast<unsigned long>(after),
+                    GetTickCount64() - t0);
+        CHECK(opened);
+        CHECK(second_client.status() == S_OK);
+        // Node A was not restarted, and the first session was not touched.
+        CHECK(nodes.pa.wait(0) == STILL_ACTIVE);
+        CHECK(GetProcessId(nodes.pa.pi.hProcess) == pid_a);
+        CHECK(first.status() == S_OK);
+        CHECK(first.sink->reason().empty());
+        CHECK(status_field(nodes.a, "restart_needed.0").empty());
+        CHECK(status_field(nodes.a, "config_error").empty());
+        std::printf("    first session: status ok, no shutdown request\n");
+        second_client.close();
+        first.close();
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    run_opcsim(L"-unregserver");
+}
+
+TEST_CASE("service.live_exposure_removed") {
+    // WP-4.4 (ADR-0036): removing an exposure ends its open session with the
+    // shutdown request and refuses new opens; the other session goes on.
+    if (GetConsoleWindow() == nullptr) AllocConsole();
+    CHECK(run_opcsim(L"-regserver") == 0);
+    SecondProgId second;
+    CHECK(second.ok);
+    spancom::transport::WinsockScope winsock;
+    {
+        LiveNodes nodes(true);
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        LiveClient first;
+        LiveClient removed;
+        CHECK(SUCCEEDED(first.open(L"SpanCOM.LiveA.Remote")));
+        CHECK(SUCCEEDED(removed.open(L"SpanCOM.LiveB.Remote")));
+        CHECK(removed.status() == S_OK);
+        nodes.ca.exposures.pop_back();
+        CHECK(spancom::test::write_config(nodes.a, nodes.ca));
+        CHECK(wait_for([&] { return !removed.sink->reason().empty(); }, 10000));
+        std::printf("    shutdown request: \"%ls\"\n", removed.sink->reason().c_str());
+        CHECK(removed.sink->reason() == kLiveReason);
+        CHECK(FAILED(removed.status()));
+        LiveClient again;
+        CHECK(FAILED(again.open(L"SpanCOM.LiveB.Remote")));
+        again.close();
+        CHECK(first.status() == S_OK);
+        CHECK(first.sink->reason().empty());
+        removed.close();
+        first.close();
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    run_opcsim(L"-unregserver");
+}
+
+TEST_CASE("service.live_config_error_kept") {
+    // WP-4.4 (CFG-003): a broken config.json written while the node runs is
+    // refused; the node runs on with the previous configuration and the
+    // status shows the error. Once the file is good again the error clears.
+    spancom::transport::WinsockScope winsock;
+    DataRoot a;
+    CHECK(!spancom::test::make_identity(a, "node-a").empty());
+    spancom::config::Config c = spancom::test::listen_config("node-a", spancom::test::free_port(), std::string(64, 'b'));
+    CHECK(spancom::test::write_config(a, c));
+    svc::Host h(options(a));
+    CHECK(h.start().ok());
+    CHECK(wait_for([&] { return status_field(a, "state") == "running"; }, 5000));
+    CHECK(status_field(a, "config_error").empty());
+    {
+        HANDLE f = CreateFileW(h.config_path().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(f != INVALID_HANDLE_VALUE);
+        const char text[] = "{ \"schema\": 1, \"node\": ";
+        DWORD n = 0;
+        WriteFile(f, text, sizeof text - 1, &n, nullptr);
+        CloseHandle(f);
+    }
+    CHECK(wait_for([&] { return !status_field(a, "config_error").empty(); }, 5000));
+    std::printf("    config_error: %s\n", status_field(a, "config_error").c_str());
+    CHECK_STR_EQ(status_field(a, "state"), "running");
+    CHECK_STR_EQ(status_field(a, "node"), "node-a");
+    c.log_level = spancom::LogLevel::debug;
+    CHECK(spancom::test::write_config(a, c));
+    CHECK(wait_for([&] { return status_field(a, "config_error").empty(); }, 5000));
+    CHECK(wait_for([&] { return status_field(a, "log_level") == "debug"; }, 5000));
+    h.stop();
+}
+
+TEST_CASE("service.live_restart_needed") {
+    // WP-4.4 (ADR-0036): a link's port changed while running is stored, the
+    // node keeps listening on the old port, and the status names the link
+    // under restart_needed.
+    spancom::transport::WinsockScope winsock;
+    DataRoot a;
+    CHECK(!spancom::test::make_identity(a, "node-a").empty());
+    const std::uint16_t port = spancom::test::free_port();
+    spancom::config::Config c = spancom::test::listen_config("node-a", port, std::string(64, 'b'));
+    CHECK(spancom::test::write_config(a, c));
+    svc::Host h(options(a));
+    CHECK(h.start().ok());
+    CHECK(wait_for([&] { return status_field(a, "state") == "running"; }, 5000));
+    CHECK(status_field(a, "restart_needed.0").empty());
+    c.links[0].port = spancom::test::free_port();
+    CHECK(spancom::test::write_config(a, c));
+    CHECK(wait_for([&] { return status_field(a, "restart_needed.0") == "links.to-client"; }, 5000));
+    std::printf("    restart_needed: %s\n", status_field(a, "restart_needed").c_str());
+    CHECK(status_field(a, "config_error").empty());
+    // Still listening on the old port.
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(port);
+    CHECK(connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0);
+    closesocket(s);
+    h.stop();
 }

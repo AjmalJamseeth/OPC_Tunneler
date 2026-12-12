@@ -223,6 +223,37 @@ TEST_CASE("cfgtool.overview_rows") {
     CHECK(has_row(rows, "Configuration", "line "));
 }
 
+TEST_CASE("cfgtool.overview_live_changes") {
+    // WP-4.4 (ADR-0036): the running service's view of the configuration.
+    // Settings waiting for a restart are named with the hint; a file the
+    // service refused while running is shown with its reason.
+    DataRoot root;
+    cfg::Config c = spancom::test::listen_config("node-a", 4855, std::string());
+    CHECK(spancom::test::write_config(root, c));
+    CreateDirectoryW((root.path() + L"\\data").c_str(), nullptr);
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    const unsigned long long now = (static_cast<unsigned long long>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    const std::string status =
+        "{ \"state\": \"running\", \"written_utc\": " + std::to_string(now) +
+        ", \"links\": [], \"restart_needed\": [\"links.to-client\", \"remotes\"], "
+        "\"config_error\": \"line 3, column 9: links[0].port: must be a number\" }";
+    CHECK(spancom::test::write_all(root.path() + L"\\data\\status.json", status));
+    std::vector<tool::Row> rows = tool::overview(root.path(), L"SpanComNoSuchService-WP42");
+    print_rows(rows);
+    CHECK(has_row(rows, "Restart needed", "links.to-client, remotes"));
+    CHECK(has_row(rows, "Restart needed", "restart the service"));
+    CHECK(has_row(rows, "Running configuration", "refused"));
+    CHECK(has_row(rows, "Running configuration", "links[0].port"));
+    // Nothing waiting, nothing refused: no such rows.
+    const std::string calm = "{ \"state\": \"running\", \"written_utc\": " + std::to_string(now) +
+                             ", \"links\": [], \"restart_needed\": [], \"config_error\": \"\" }";
+    CHECK(spancom::test::write_all(root.path() + L"\\data\\status.json", calm));
+    rows = tool::overview(root.path(), L"SpanComNoSuchService-WP42");
+    CHECK(!has_row(rows, "Restart needed", ""));
+    CHECK(!has_row(rows, "Running configuration", ""));
+}
+
 TEST_CASE("cfgtool.self_test_program") {
     // The real program builds every tab without showing the window and ends
     // with 0; with a configuration and without one (first start).
