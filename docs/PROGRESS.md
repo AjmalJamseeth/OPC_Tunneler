@@ -2,19 +2,14 @@
 
 ## Current position
 
-**12 December 2026: WP-4.1, WP-4.2 and WP-4.3 finished and merged. Stopped: the full test run on the build laptop needs your decision first (see below).**
+**12 December 2026: the test-server start fix (your option (b)) is merged. Working on WP-4.4 (changes applied while running) on branch `wp/4.4-live-changes`.**
 
-- **Now:** stopped, waiting for the owner. When Windows starts the test OPC server for a test, it now sometimes takes 10 to 23 seconds (up to 11 seconds in the measurement). Whichever test happens to start it then fails on its first open; in the WP-4.3 runs that was TC-212, TC-407, TC-209 and the queued-write test. No product code is involved, and every test passes when run again on its own. While this lasts, no full run is clean, and every further package needs one.
-- **OWNER REPLY 12 Dec 2026 08:34: option (b).** A Kaspersky exclusion for the whole `D:\Dev\` folder already exists (added the week before), so (a) is in place and did not cure the delay. Raise the tests' wait for the first start of the test server to 30 seconds (the product's own value) with a decision record, run the full run, then continue with WP-4.4.
-- **Your decision (2 minutes):** "Slow start of the test OPC server" in "Owner actions open": (a) a Kaspersky exclusion for the build folder (recommended), or (b) raise the tests' wait for the first start of the test server to 30 seconds.
-- **Next action:** after your reply:
-  - (a): repeat the start-time measurement;
-  - (b): raise the start wait (with a decision record).
-
-  Then run the full run, and continue with WP-4.4 (changes applied while running) on branch `wp/4.4-live-changes`.
+- **Now:** WP-4.4, sub-task 2 (tests written first; they must fail before the code is added). Brief: `docs/wp/WP-4.4.md`; decision ADR-0036 (*provisional*, for information).
+- **Next action:** sub-tasks 3 to 7 of WP-4.4 (see the brief), then WP-4.5.
+- **Done today:** the tests now allow the test server's first start 30 seconds (ADR-0035, your option (b)). Full run on the fix branch: modern-com32 7/7, legacy 325/325, modern 325/325, all three analysis builds clean. AddressSanitizer 322/325: `codec.r07_value_memory_budget` (time-out at 120 s), `peer.fuzz_frames_over_tls` (34 connections, at least 50 required) and `facade.tc307_50000_items_two_sessions` (the 25 000-item read slower than the 30 s call limit). These are speed limits under AddressSanitizer, which makes the program several times slower; none of them touches the changed test code. Run again on their own straight after: `100% tests passed, 0 tests failed out of 3`. The previously failing first opens (TC-209, TC-212, TC-407, the queued-write test) passed in every build.
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; WP-4.3; the allow-list fix.
-- **Last full run (WP-4.3 merge):** modern-com32 7/7; legacy 323/325, modern 324/325, AddressSanitizer 324/325, every failure the first open of the test server timing out (see the decision below); all analysis builds clean; WP-4.3 tests 23/23 in both builds. Details are in `docs/wp/WP-4.3.md`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; WP-4.3; the allow-list fix; the test-server start fix.
+- **Last full run (test-server start fix):** see "Done today" above.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -96,18 +91,7 @@
 - **Store-and-forward: changes in the detection window (for information; a later decision).** When the cable is cut, the plant side notices only after the keep-alive detection time (about 1.6 s in the test). Data changes it sent in that time are lost; the buffer keeps everything after it. The test showed exactly one gap of 100 values. Closing this needs the client side to acknowledge received data: a protocol addition, which a later work package can take up (ADR-0031). Say if it is needed for R1.
 - **Store-and-forward, 5-minute run (TC-409, any time; about 6 minutes).** In a command prompt in `D:\Dev\OPC_Tunneler`, after `build.cmd`, run `tests\facade\run-buffer-5min.cmd`, and paste the line starting "TC-409".
 - **Audit with two Windows accounts, TC-211 (weekend; about 10 minutes; administrator).** The automated test proves the records carry the account each write brings, and that the facade reads the real caller's account. A run with two real Windows users needs a second local user. When convenient: create a local user, run your OPC test client once as yourself and once as that user (Run as different user), write a value each time through the tunnel, and look at `data\audit.log` on the server-side node: each write must show the right account. A later session will prepare a script for this.
-- **Slow start of the test OPC server, TC-212 and TC-407 (decision; 2 minutes; read `docs/reviews/FIX-test-server-start-delay.md`).** Measured on 12 December 2026:
-  - when Windows starts the test server for a client, it sometimes takes up to 11 seconds before the program's first line even runs; started directly, the same program needs 20 milliseconds;
-  - once running, it is ready in 10 milliseconds;
-  - Kaspersky is running on the laptop and is the likely cause;
-  - the tests that wait 10 seconds for the first open then fail: TC-212 failed in three re-runs of WP-4.2, and TC-407 straight after fresh builds;
-  - the product is not affected (it allows 30 seconds), and no test was changed.
-
-  Choose:
-  - **(a), recommended:** in Kaspersky, add an exclusion (scanning and process monitoring) for `D:\Dev\OPC_Tunneler\build`. Reply "exclusion added", and the next session repeats the measurement.
-  - **(b):** reply "raise the start wait", and the tests' wait for the test server's first start is raised from 10 to 30 seconds, recorded in a decision record. Expected results stay unchanged.
-
-  Until then, sessions re-run the tests and report every run.
+- **Slow start of the test OPC server: done** (owner reply 12 December 2026, option (b); ADR-0035). The Kaspersky exclusion for `D:\Dev\` was already in place and did not cure the delay.
 - **TC-110 "exactly once" (decision needed; not blocking Phase 1; about 10 minutes; read `docs/adr/ADR-0014-tc110-interrupted-writes.md`).**
   - The problem: TC-110 asks that the real server's count of executed writes equal the count reported as done, even with 50 link cuts. No design can promise that. When the link breaks after the plant-side node has executed a write but before the answer is back, the operator's side cannot know whether the write happened.
   - What the tunnel guarantees instead (NFR-003):
@@ -131,6 +115,7 @@
 
 | WP | State | Date | Note |
 |---|---|---|---|
+| fix | Done | 12 Dec 2026 | Test-server start wait raised to 30 s for the first open (ADR-0035, owner option (b)); no expected result changed. Full run: legacy and modern 325/325, com32 7/7, analysis clean; AddressSanitizer 322/325 on speed limits, the three passing when run again alone |
 | 3.3 | Done (5-minute run open) | 11 Dec 2026 | Store-and-forward (REL-006): a buffered exposure keeps its plant-side session through a link break (parked), its data changes in a memory-and-file buffer (drop oldest, counted and audited), delivered in order with original timestamps when the facade rebuilds the session, then live data. TC-409 (30 s cut, one gap: the detection window, ADR-0031) and TC-410 pass. Full run 299/299 in all three builds |
 | 3.2 | Done (two-account lab run open) | 11 Dec 2026 | Audit log on the server-side node (SEC-008): one record per written item with peer, calling Windows account, server, item, value and result; a write is refused when the log cannot be written (TC-212); link and pairing events. The account travels in WRITE and ASYNC_WRITE (ADR-0030). TC-211, TC-212 pass. Full run 293/293 in all three builds |
 | 3.1 | Done | 11 Dec 2026 | Exposure list, read-only exposures and item rules on the server-side node (SEC-005 to SEC-007): TC-208 to TC-210 pass; browse filtering; order of checks. ADR-0028 (pattern syntax) and ADR-0029 (refusals of asynchronous writes in the completion), provisional. Full run 287/287 in all three builds |
