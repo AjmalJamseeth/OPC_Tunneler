@@ -5,6 +5,7 @@
 **12 December 2026: WP-4.1, WP-4.2 and WP-4.3 finished and merged. Stopped: the full test run on the build laptop needs your decision first (see below).**
 
 - **Now:** stopped, waiting for the owner. When Windows starts the test OPC server for a test, it now sometimes takes 10 to 23 seconds (up to 11 seconds in the measurement). Whichever test happens to start it then fails on its first open; in the WP-4.3 runs that was TC-212, TC-407, TC-209 and the queued-write test. No product code is involved, and every test passes when run again on its own. While this lasts, no full run is clean, and every further package needs one.
+- **OWNER REPLY 12 Dec 2026 08:34: option (b).** A Kaspersky exclusion for the whole `D:\Dev\` folder already exists (added the week before), so (a) is in place and did not cure the delay. Raise the tests' wait for the first start of the test server to 30 seconds (the product's own value) with a decision record, run the full run, then continue with WP-4.4.
 - **Your decision (2 minutes):** "Slow start of the test OPC server" in "Owner actions open": (a) a Kaspersky exclusion for the build folder (recommended), or (b) raise the tests' wait for the first start of the test server to 30 seconds.
 - **Next action:** after your reply:
   - (a): repeat the start-time measurement;
