@@ -4,7 +4,7 @@
 
 **12 December 2026: WP-4.7 (DCOM-hardening checker) finished and merged. Next: WP-4.8 (support bundle) on branch `wp/4.8-support-bundle`.**
 
-- **Now:** WP-4.8, sub-task 1 (brief).
+- **Now:** WP-4.8, sub-task 2 (tests first). Brief `docs/wp/WP-4.8.md`, decision ADR-0040 (*provisional*).
 - **Next action:** WP-4.8 brief (DGN-005), tests first (the bundle contains no key, token or licence secret, scanned by a test), then the bundle.
 - **WP-4.7 in plain words:** `spancom check dcom` (and the tool's "DCOM check" button) reads the System log of the last 7 days and one registry setting, and explains Windows DCOM-hardening refusals (Microsoft KB5004442): how many, when, which users and addresses, and the three ways out (update the client computer, have the client use "packet integrity", or keep DCOM on one computer through the tunnel). It only reads. Full run clean: 355/355 in all three builds. TC-505 "machine with events" waits for your lab run (see "Owner actions open").
 - **WP-4.6 in plain words:** the service writes `data\logs\spancom.log` (start, stop, configuration changes, link up and down, problems), rotated at 10 MiB with 5 old files, through one background writer so nothing waits for the disk; the level follows `service.log_level` while running. Running as a Windows service, warnings, errors, start and stop also go to the Application event log. Each exposure can be traced while running (`spancom log trace <server> on|off`): one line per request in `data\logs\trace.log` with the result and the milliseconds the real OPC server took. `spancom log tail` shows the last lines. Full run clean: 349/349 in legacy, modern and AddressSanitizer, analysis clean. Decision ADR-0038 (*provisional*; see "Owner actions open").
@@ -34,6 +34,7 @@
 
 ## Owner actions open
 
+- **Support bundle contents, ADR-0040 (not urgent; 5 minutes).** The bundle includes the audit log, which names the Windows accounts and values of writes. Say if your site's rules forbid sending it, and it will be left out or made optional. Keys, tokens and crash dumps are never included.
 - **DCOM checker, TC-505 (lab; about 10 minutes; once WP-4.7 is merged).** On a machine where an older OPC client was refused by Windows (DCOM hardening, KB5004442; "access denied" across computers), run `spancom check dcom` and check that it explains the refusal; on a machine without such trouble it must report nothing wrong. Tell the next session what it printed, and whether the System log shows the events 10036 / 10037 / 10038 with the source "DistributedCOM" (the source name is still to be confirmed).
 - **Logs and event log, ADR-0038 (not urgent; 5 minutes).** Service log 10 MiB with 5 old files; trace 10 MiB with 2 old files; the event log gets warnings, errors, start and stop (not link up and down). Say if your site wants other limits or link events in the event log.
 - **Test weakness noted (for information).** The link conformance tests carry on after a failed connection and then crash instead of failing cleanly. Seen once in the WP-4.5 run when the laptop had run out of local ports. A later session will make them stop at the failed connection; no expected result changes.
