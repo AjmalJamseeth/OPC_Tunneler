@@ -93,7 +93,7 @@
   - the product is not affected (it allows 30 seconds), and no test was changed.
 
   Choose:
-  - **(a), recommended:** in Kaspersky, add an exclusion (scanning and process monitoring) for `D:\Dev\OPC_Tunneleruild`. Reply "exclusion added", and the next session repeats the measurement.
+  - **(a), recommended:** in Kaspersky, add an exclusion (scanning and process monitoring) for `D:\Dev\OPC_Tunneler\build`. Reply "exclusion added", and the next session repeats the measurement.
   - **(b):** reply "raise the start wait", and the tests' wait for the test server's first start is raised from 10 to 30 seconds, recorded in a decision record. Expected results stay unchanged.
 
   Until then, sessions re-run the tests and report every run.
