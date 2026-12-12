@@ -136,7 +136,11 @@ struct Client {
         const std::uint32_t id = next_id++;
         connector->on_request(channel, type, id, codec::encode(req));
         std::string body;
-        if (!rec->response(channel, id, &body)) return false;
+        // ADR-0035: an OPEN may have to wait for Windows to start the test
+        // server; that start is allowed the product's call time-out (30 s)
+        // plus a margin. Every other request keeps the 10 s wait.
+        const unsigned wait_ms = type == msg::kOpen ? 35000u : 10000u;
+        if (!rec->response(channel, id, &body, wait_ms)) return false;
         codec::CodecError e;
         return codec::decode(body, resp, &e);
     }

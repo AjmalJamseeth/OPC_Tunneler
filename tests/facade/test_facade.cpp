@@ -1279,6 +1279,22 @@ bool contains(const std::vector<WORD>& v, WORD q) {
     return false;
 }
 
+// ADR-0035: starts the test server and keeps it running, allowing its
+// first start by Windows the product's call time-out (30 s). For tests whose
+// own time-outs are deliberately short, so that the timed part does not
+// include the start of the test server process.
+ComPtr<IUnknown> start_test_server() {
+    const ULONGLONG t0 = GetTickCount64();
+    ComPtr<IUnknown> held;
+    const HRESULT hr = CoCreateInstance(spancom::opcsim::CLSID_TestSim, nullptr, CLSCTX_LOCAL_SERVER, IID_IUnknown,
+                                        reinterpret_cast<void**>(held.GetAddressOf()));
+    const ULONGLONG took = GetTickCount64() - t0;
+    std::printf("    test server started: 0x%08lX after %llu ms\n", static_cast<unsigned long>(hr), took);
+    CHECK(SUCCEEDED(hr));
+    CHECK(took < 30000);
+    return held;
+}
+
 }  // namespace
 
 TEST_CASE("facade.tc407_hung_server") {
@@ -1289,6 +1305,7 @@ TEST_CASE("facade.tc407_hung_server") {
     CHECK(run_sim(L"-regserver") == 0);
     Com com;
     {
+        const ComPtr<IUnknown> running = start_test_server();  // ADR-0035
         Bench bench;
         bench.connector_settings.call_timeout_ms = 1500;
         bench.facade_timeout_ms = 2000;

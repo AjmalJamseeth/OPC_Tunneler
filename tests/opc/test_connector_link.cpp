@@ -117,10 +117,13 @@ bool call(link::Mux& mux, std::uint32_t ch, std::uint16_t type, const Req& req, 
     std::promise<std::pair<std::uint32_t, std::string>> p;
     std::future<std::pair<std::uint32_t, std::string>> f = p.get_future();
     auto shared = std::make_shared<std::promise<std::pair<std::uint32_t, std::string>>>(std::move(p));
+    // ADR-0035: an OPEN may have to wait for Windows to start the test
+    // server, allowed the product's call time-out (30 s); other requests 10 s.
+    const unsigned wait_ms = type == msg::kOpen ? 30000u : 10000u;
     mux.request(ch, type, codec::encode(req), [shared](std::uint32_t result, const std::string& body) {
         shared->set_value(std::make_pair(result, body));
-    }, 10000);
-    if (f.wait_for(std::chrono::seconds(12)) != std::future_status::ready) return false;
+    }, wait_ms);
+    if (f.wait_for(std::chrono::milliseconds(wait_ms + 2000u)) != std::future_status::ready) return false;
     const auto r = f.get();
     if (r.first != 0) {
         std::printf("    request 0x%04X failed with tunnel code 0x%08X\n", type, r.first);
