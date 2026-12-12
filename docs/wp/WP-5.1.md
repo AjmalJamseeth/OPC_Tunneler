@@ -78,3 +78,15 @@ Decision: ADR-0044 (*provisional*).
     gap 5: 2180 ms (nominal 1600 ms, band 1280..2020)  OUTSIDE
   ```
   The link code is not changed by this package. Run again on its own straight after, three times: `100% tests passed, 0 tests failed out of 2` (with `link.tc108_policy_bands`), all three repeats passed. The run stops at the first failure, so it was started again in full.
+- **Sub-task 6, full run** (`build.cmd full`, second attempt):
+  ```
+  modern-com32:  100% tests passed, 0 tests failed out of 7
+  legacy:        100% tests passed, 0 tests failed out of 389
+  modern:        100% tests passed, 0 tests failed out of 389
+  modern-asan:   100% tests passed, 0 tests failed out of 389
+  ALL STEPS PASSED (full)
+  ```
+
+## Result
+
+Done. LIC-001 to LIC-003 hold; TC-601 and TC-602 pass. Decisions ADR-0043 (owner) and ADR-0044 (*provisional*). Until the owner gives his public key, builds trust the test key and say so.
