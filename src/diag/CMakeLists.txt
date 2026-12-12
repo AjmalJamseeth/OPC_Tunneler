@@ -5,5 +5,5 @@ add_library(spancom_diag STATIC
 )
 target_include_directories(spancom_diag PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(spancom_diag
-  PUBLIC spancom_core spancom_service
+  PUBLIC spancom_core spancom_service spancom_opc
   PRIVATE spancom_build_flags advapi32 ole32 oleaut32 ws2_32 iphlpapi authz)

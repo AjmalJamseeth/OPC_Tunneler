@@ -217,6 +217,7 @@ TEST_CASE("preflight.clock_and_system") {
 }
 
 TEST_CASE("cli.preflight_and_firewall") {
+    spancom::transport::WinsockScope winsock;  // free_port needs it
     DataRoot root;
     std::string out;
     const std::uint16_t port = spancom::test::free_port();

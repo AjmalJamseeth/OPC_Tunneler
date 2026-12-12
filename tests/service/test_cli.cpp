@@ -159,7 +159,7 @@ TEST_CASE("cli.later_packages_answer_code_3") {
     };
     DataRoot root;
     const Later later[] = {
-        {{L"check", L"preflight"}, "WP-4.3"}, {{L"check", L"dcom"}, "WP-4.7"},
+        {{L"check", L"dcom"}, "WP-4.7"},  // check preflight: WP-4.3 (ADR-0033 point 3)
         {{L"test", L"browse"}, "WP-4.9"},     {{L"test", L"read"}, "WP-4.9"},
         {{L"test", L"subscribe"}, "WP-4.9"},  {{L"test", L"write"}, "WP-4.9"},
         {{L"log", L"tail"}, "WP-4.6"},        {{L"log", L"trace"}, "WP-4.6"},

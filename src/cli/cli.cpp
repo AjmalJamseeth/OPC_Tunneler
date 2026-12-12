@@ -17,6 +17,7 @@
 #include "core/log.h"
 #include "core/text.h"
 #include "core/version.h"
+#include "diag/preflight.h"
 #include "discovery/discovery.h"
 #include "security/secret_store.h"
 #include "service/host.h"
@@ -176,7 +177,7 @@ const Group kGroups[] = {
      "  spancom remote remove --link <link> --server <progid>\n"},
     {"check",
      "  spancom check link [--link <link>]\n"
-     "  spancom check preflight            (WP-4.3)\n"
+     "  spancom check preflight\n"
      "  spancom check dcom                 (WP-4.7)\n"},
     {"test",
      "  spancom test servers\n"
@@ -256,7 +257,7 @@ const std::vector<Spec>& specs() {
         {L"remote", L"add", {L"--link", L"--server"}, {L"--progid"}, {}, 0, nullptr},
         {L"remote", L"remove", {L"--link", L"--server"}, {}, {}, 0, nullptr},
         {L"check", L"link", {}, {L"--link"}, {}, 0, nullptr},
-        {L"check", L"preflight", {}, {}, {}, 0, "WP-4.3 (pre-flight check)"},
+        {L"check", L"preflight", {}, {}, {}, 0, nullptr},
         {L"check", L"dcom", {}, {}, {}, 0, "WP-4.7 (DCOM-hardening checker)"},
         {L"test", L"servers", {}, {}, {}, 0, nullptr},
         {L"test", L"browse", {}, {}, {}, 0, "WP-4.9 (test client)"},
@@ -849,13 +850,29 @@ int cmd_test_servers(const Command& c) {
     return code;
 }
 
+// CFG-006: the pre-flight check (ADR-0034); 1 when a problem was found.
+int cmd_check_preflight(const Command& c) {
+    config::Config cfg;
+    const Error e = load_config(c, &cfg);
+    if (!e.ok()) {
+        return fail(c, e);
+    }
+    Result<std::string> sid = diag::service_account_sid(cfg);
+    if (!sid.ok()) {
+        return fail(c, sid.error());
+    }
+    const std::vector<diag::Finding> findings = diag::preflight(cfg, sid.value());
+    c.out->append(diag::format(findings));
+    return diag::has_problem(findings) ? kExitFailed : kExitOk;
+}
+
 int dispatch(const Command& c) {
     if (c.group == L"service") return cmd_service(c);
     if (c.group == L"config") return cmd_config(c);
     if (c.group == L"pair") return pair_command(c);
     if (c.group == L"expose") return cmd_expose(c);
     if (c.group == L"remote") return cmd_remote(c);
-    if (c.group == L"check") return cmd_check_link(c);
+    if (c.group == L"check") return c.sub == L"preflight" ? cmd_check_preflight(c) : cmd_check_link(c);
     return cmd_test_servers(c);  // test servers: the only remaining present command
 }
 
