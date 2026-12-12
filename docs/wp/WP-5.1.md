@@ -71,3 +71,10 @@ Decision: ADR-0044 (*provisional*).
   spancom licence load …\order.lic -> 0
     | licence installed: …\licence.lic
   ```
+- **Sub-task 6, full run, first attempt:** modern-com32 `100% tests passed, 0 tests failed out of 7`; legacy `99% tests passed, 1 tests failed out of 389`:
+  ```
+  link.tc108_reconnect_timing
+    gap 4: 1381 ms (nominal 1600 ms, band 1280..2020)
+    gap 5: 2180 ms (nominal 1600 ms, band 1280..2020)  OUTSIDE
+  ```
+  The link code is not changed by this package. Run again on its own straight after, three times: `100% tests passed, 0 tests failed out of 2` (with `link.tc108_policy_bands`), all three repeats passed. The run stops at the first failure, so it was started again in full.
