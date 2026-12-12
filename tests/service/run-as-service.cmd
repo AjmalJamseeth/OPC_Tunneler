@@ -7,7 +7,8 @@ rem     tests\service\run-as-service.cmd
 rem It installs spancom.exe as a test service named SpanComTest, starts it,
 rem links a console host to it, checks the Windows recovery actions, and
 rem removes the service again; then the same through "spancom service install,
-rem start, status, stop, remove" (WP-4.1). About two minutes. Both builds are run.
+rem start, status, stop, remove" (WP-4.1); then the firewall rule is applied,
+rem read back and removed (TC-502, WP-4.3). About two minutes. Both builds are run.
 
 setlocal EnableExtensions
 cd /d "%~dp0..\.."
@@ -26,6 +27,8 @@ for %%v in (legacy modern) do (
     "build\%%v\tests\service\Release\spancom_service_tests.exe" manual.as_windows_service
     if errorlevel 1 set "RC=1"
     "build\%%v\tests\service\Release\spancom_service_tests.exe" manual.cli_service_commands
+    if errorlevel 1 set "RC=1"
+    "build\%%v\tests\service\Release\spancom_service_tests.exe" manual.tc502_firewall_apply
     if errorlevel 1 set "RC=1"
   ) else (
     echo ===== %%v build: not built, skipped
