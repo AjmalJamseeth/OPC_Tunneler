@@ -2,18 +2,13 @@
 
 ## Current position
 
-**12 December 2026: Phase 4 under way (owner: "Continue phase 4", ADR-0032). WP-4.1 command line finished and merged.**
+**12 December 2026: Phase 4 under way (owner: "Continue phase 4", ADR-0032). WP-4.1 (command line) and WP-4.2 (configuration tool) finished and merged.**
 
-- **Now:** WP-4.2 (configuration tool, plain Win32, CFG-002) on branch `wp/4.2-config-tool`. Sub-tasks (brief `docs/wp/WP-4.2.md`):
-  - [x] 1. Brief, progress.
-  - [x] 2. Tests, with an empty action layer and program (4 tests `cfgtool.*`: `0% tests passed, 4 tests failed out of 4`).
-  - [x] 3. Action layer and overview rows (3 of 4 `cfgtool.*` pass; the self-test waits for sub-task 4).
-  - [x] 4. The windows and the self-test (4 of 4 `cfgtool.*` pass).
-  - [ ] 5. Full run, results, merge; lab item for the owner.
-- **Next action:** sub-task 5 (full run in all builds).
+- **Now:** fix package `fix/test-server-start-delay`. The test server sometimes takes several seconds to start when a test starts it straight after the previous one ended. TC-212 failed on this in three re-runs of the WP-4.2 modern tests, and it is likely the same cause as the TC-407 failures. Details are in `docs/wp/WP-4.2.md`, "Result".
+- **Next action:** find where the start-up time goes, then WP-4.3 (pairing wizard, firewall rule, pre-flight check).
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; the allow-list fix.
-- **Last full run (WP-4.1 merge):** `100% tests passed, 0 tests failed out of 312` in the legacy, modern and AddressSanitizer builds (first try, no re-run), 7/7 in modern-com32; all three static-analysis builds clean; `ALL STEPS PASSED (full)`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; the allow-list fix.
+- **Last full run (WP-4.2 merge):** legacy 318/318, AddressSanitizer 318/318, modern-com32 7/7, all analysis builds clean. Modern: 317/318. TC-212 fails in the full modern run because of the test-server start delay now being investigated; it passes on its own. Details in `docs/wp/WP-4.2.md`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -34,6 +29,10 @@
 
 ## Owner actions open
 
+- **Configuration tool on the oldest and newest systems, WP-4.2 (with the lab runs; about 5 minutes per machine).** Copy `build\legacy\src\cfgtool\Release\spancom-cfg.exe` and `build\legacy\src\service\Release\spancom.exe` to the Server 2008 SP2 machine, and the `build\modern` pair to a modern machine. On each:
+  1. In a command prompt, run `spancom-cfg --self-test --data C:\SpanComTest`, then `echo %errorlevel%`. It must show `0`.
+  2. Run `spancom-cfg --data C:\SpanComTest` and look at each tab. Press "status" on "Role and service" and check that the "Equivalent command" box shows the command.
+  3. Tell the next session what you saw, or send a screenshot of any tab that looks wrong.
 - **Phase 0 lab run on the legacy systems — WP-0.2 and WP-0.5 together (needed to pass gate G-0; about 30 minutes in total).**
   1. On the build laptop, in `D:\Dev\OPC_Tunneler`: run `build.cmd`, then `tests\lab\wp-0.2\make-kit.cmd`. The kit appears in `dist\wp02-lab-kit`.
   2. Copy that folder to each test machine (Server 2008 SP2, 2008 R2, 2012, 2012 R2; XP SP3 / 2003 SP2 too if you have them — they are expected to fail) and to one modern machine.

@@ -58,4 +58,46 @@ A windowed program, `spancom-cfg.exe` (ADR-0003), for engineers who prefer not t
 
 ## Result
 
-(filled in at the end)
+**12 December 2026: acceptance met on the build laptop.**
+- Every action of the tool shows its equivalent command and runs it through the command line (`cfgtool.*`, 4 tests).
+- The tool's windows are built and checked by the self-test.
+- The check on the oldest target joins the open lab runs (see "Owner actions open").
+
+Before the implementation the new tests failed: `0% tests passed, 4 tests failed out of 4`.
+
+**Full run, reported as it happened.**
+1. `build.cmd full`:
+   ```
+   ===== modern-com32: configure, build, test
+   100% tests passed, 0 tests failed out of 7
+   ===== legacy: configure, build, test
+   100% tests passed, 0 tests failed out of 318
+   ===== modern: configure, build, test
+   302/318 Test #302: facade.tc407_hung_server ...***Exception: SegFault  4.17 sec
+     FAILED ...test_facade.cpp(1300): open_session(...Hang.Read...)
+   99% tests passed, 1 tests failed out of 318
+   BUILD OR TEST FAILED - see the output above.
+   ```
+   This is the recorded TC-407 pattern straight after a fresh build: the first session is not opened. This time the test then also crashes, because it goes on to use the session that was never opened. The test was not changed.
+2. The modern tests were then re-run three times without rebuilding:
+   - TC-407 passed each time;
+   - `connector.tc212_audit_failure_refuses_writes` failed each time: `99% tests passed, 1 tests failed out of 318`.
+3. **Investigation of TC-212:**
+   - it passes alone (5 of 5) and in a run of tests 270 to 287;
+   - its failure is the first OPEN to the test server, which takes longer than the 10 s the test waits;
+   - started back to back, the test takes 0.3 to 4.4 s; started 3 s after the previous test, it takes 0.3 s every time (6 of 6);
+   - the same slow start appears in other tests (TC-211 once took 7.3 s);
+   - it was already there before this package: in the WP-4.1 run TC-212 passed in 9.37 s in the legacy build.
+
+   The WP-4.2 changes touch neither the connector nor the test server. The cause is being looked for in the fix package that follows this one (`fix/test-server-start-delay`). The test was not changed.
+4. The remaining steps of `build.cmd full`, run by hand with the same commands:
+   ```
+   ===== modern-asan: configure, build, test
+   100% tests passed, 0 tests failed out of 318
+   ===== legacy-analyze / modern-com32-analyze / modern-analyze: static analysis build
+   ```
+   The first legacy analysis build found two warnings in the new tool, and both are fixed:
+   - C6287: two equal notification codes were compared;
+   - C28251: missing annotations on `wWinMain`.
+
+   After the fix, all three analysis builds are clean, and `cfgtool.*` and `cli.*` pass in the legacy and modern builds: `100% tests passed, 0 tests failed out of 16` in each.

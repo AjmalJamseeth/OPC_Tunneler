@@ -669,7 +669,8 @@ void Tool::on_command(int id, int code) {
         if (it != clicks_.end()) it->second();
         return;
     }
-    if (code == CBN_SELCHANGE || code == LBN_SELCHANGE) {
+    // CBN_SELCHANGE and LBN_SELCHANGE have the same value (1).
+    if (code == CBN_SELCHANGE) {
         const auto it = changes_.find(id);
         if (it != changes_.end()) it->second();
     }
