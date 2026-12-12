@@ -52,3 +52,11 @@ Decisions: ADR-0037 (*provisional*): the item list and types above; "update rate
 
 - **Sub-task 2, tests before the code** (modern build; status source, `create_factory` with a branch, and the item list as empty functions): `0% tests passed, 4 tests failed out of 4`.
 - **Sub-task 3, status source:** `status_of` (link and channel layer), the item list, and two facade counters (data changes per second; buffered values since the link came up). Facade tests touched by the change still pass (`server_object_loopback`, TC-303 to TC-306, TC-408: 3/3).
+- **Sub-tasks 4 to 6, the status items in groups, reads, subscriptions, browse and properties** (written together and committed as one step). Each group call splits its handles: status items are answered by the facade, the rest are relayed as before, and the results are merged in the client's order; a group without status items takes exactly the old path. One timer thread for all groups sends changed status items at each group's update rate. A link loss reports bad quality only for real items. In the modern build: `100% tests passed, 0 tests failed out of 4` for the new tests, and all facade tests `100% tests passed, 0 tests failed out of 30`. TC-504 output:
+
+  ```
+  before: LinkUp -1, LinkState up, ReconnectCount 0, RoundTripMs 1
+  cut: after 1484 ms LinkUp 0, LinkState waiting, RoundTripMs -1
+  restored: LinkUp -1, LinkState up, ReconnectCount 1, RoundTripMs 0
+  ```
+  (-1 and 0 are how a Boolean prints as a number: true and false.)

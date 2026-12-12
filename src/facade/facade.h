@@ -33,6 +33,7 @@ namespace facade {
 
 class SessionCore;
 struct DataCounters;
+struct StatusGroup;
 
 // What the status items show about the link (DGN-001, WP-4.5, ADR-0037),
 // read when a status item is read or the subscription timer looks.
@@ -81,6 +82,9 @@ public:
     // last full second, and the values delivered in the last replay.
     std::uint32_t update_rate() const;
     std::uint32_t last_replay_values() const;
+    // A group with status items, for the subscription timer (one thread
+    // for all groups, started with the first).
+    void register_status_group(std::weak_ptr<StatusGroup> group);
 
     // The DA servers installed on the paired node (LIST_SERVERS, TUN-005).
     // Waits for the answer, at most the call time-out.
@@ -127,6 +131,16 @@ private:
     std::uint32_t call_timeout_ms_;
     std::function<StatusSnapshot()> status_source_;  // under mutex_ (WP-4.5)
     std::shared_ptr<DataCounters> counters_;         // WP-4.5
+    struct PumpState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool stop = false;
+        bool started = false;
+        std::vector<std::weak_ptr<StatusGroup>> groups;
+    };
+    std::shared_ptr<PumpState> pump_state_ = std::make_shared<PumpState>();
+    std::thread pump_;
+    static void status_pump(std::shared_ptr<PumpState> state, std::weak_ptr<Facade> facade);
 
 public:
     std::shared_ptr<DataCounters> counters() const { return counters_; }
