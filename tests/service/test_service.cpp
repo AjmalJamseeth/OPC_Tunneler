@@ -1,6 +1,7 @@
 // WP-2.11: service host (M-01; TUN-001, TUN-002, REL-009).
 #include <winsock2.h>
 #include <windows.h>
+#include <sddl.h>
 #include <ocidl.h>
 
 #include <atomic>
@@ -1144,4 +1145,82 @@ TEST_CASE("service.monitor_counts_equal_status_items") {
         if (SUCCEEDED(com)) CoUninitialize();
     }
     run_opcsim(L"-unregserver");
+}
+
+// ---------------------------------------------------------------- review M-09
+// Lab facts for the owner (read only; no administrator rights): which access
+// permission a SpanCOM service process gets from COM. Review M-09 suspects
+// the machine's default applies, because the service neither maps its
+// program name to its AppID nor calls CoInitializeSecurity. Run by
+// tests/service/run-m09-facts.cmd; the output goes to the next session.
+
+namespace {
+
+// The DACL of a self-relative descriptor stored in a registry value, as SDDL,
+// with a plain reading of the COM rights per entry.
+std::string describe_com_permission(HKEY root, const wchar_t* key, const wchar_t* value) {
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(root, key, 0, KEY_READ | KEY_WOW64_64KEY, &k) != ERROR_SUCCESS) return "key absent";
+    DWORD type = 0;
+    DWORD size = 0;
+    std::string out;
+    if (RegQueryValueExW(k, value, nullptr, &type, nullptr, &size) != ERROR_SUCCESS || type != REG_BINARY ||
+        size == 0) {
+        RegCloseKey(k);
+        return "value absent (Windows' built-in default applies)";
+    }
+    std::vector<BYTE> sd(size);
+    RegQueryValueExW(k, value, nullptr, &type, sd.data(), &size);
+    RegCloseKey(k);
+    LPWSTR sddl = nullptr;
+    if (ConvertSecurityDescriptorToStringSecurityDescriptorW(sd.data(), SDDL_REVISION_1, DACL_SECURITY_INFORMATION,
+                                                             &sddl, nullptr) &&
+        sddl != nullptr) {
+        out = spancom::to_utf8(sddl);
+        LocalFree(sddl);
+    }
+    BOOL present = FALSE;
+    BOOL defaulted = FALSE;
+    PACL dacl = nullptr;
+    if (GetSecurityDescriptorDacl(sd.data(), &present, &dacl, &defaulted) && present && dacl != nullptr) {
+        for (DWORD i = 0; i < dacl->AceCount; ++i) {
+            void* ace = nullptr;
+            if (!GetAce(dacl, i, &ace)) continue;
+            const ACE_HEADER* h = static_cast<const ACE_HEADER*>(ace);
+            if (h->AceType != ACCESS_ALLOWED_ACE_TYPE && h->AceType != ACCESS_DENIED_ACE_TYPE) continue;
+            const ACCESS_ALLOWED_ACE* a = static_cast<const ACCESS_ALLOWED_ACE*>(ace);
+            LPWSTR sid = nullptr;
+            ConvertSidToStringSidW(const_cast<DWORD*>(&a->SidStart), &sid);
+            const DWORD m = a->Mask;
+            out += "\n        " + std::string(h->AceType == ACCESS_ALLOWED_ACE_TYPE ? "allow " : "deny  ") +
+                   (sid != nullptr ? spancom::to_utf8(sid) : "?") + ": " + ((m & 2) ? "local " : "") +
+                   ((m & 4) ? "REMOTE " : "") + ((m & 1) && !(m & 6) ? "(old form: local and remote)" : "");
+            if (sid != nullptr) LocalFree(sid);
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("manual.m09_com_security_facts") {
+    std::printf("    Review M-09: where the SpanCOM service's COM access permission comes from.\n");
+    HKEY k = nullptr;
+    const bool mapped = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\AppID\\spancom.exe", 0,
+                                      KEY_READ | KEY_WOW64_64KEY, &k) == ERROR_SUCCESS;
+    if (k != nullptr) RegCloseKey(k);
+    std::printf("    1. program name mapped to an AppID (AppID\\spancom.exe): %s\n", mapped ? "yes" : "no");
+    std::printf("    2. the service calls CoInitializeSecurity itself: no (src/service/host.cpp, by reading)\n");
+    std::printf("    3. so COM applies the computer's default access permission\n");
+    std::printf("       (HKLM\\SOFTWARE\\Microsoft\\Ole, DefaultAccessPermission):\n        %s\n",
+                describe_com_permission(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Ole", L"DefaultAccessPermission")
+                    .c_str());
+    std::printf("    4. the machine-wide limit (MachineAccessRestriction):\n        %s\n",
+                describe_com_permission(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Ole", L"MachineAccessRestriction")
+                    .c_str());
+    std::printf("    5. what SpanCOM registers for its AppID (local only), for comparison: see the AppID key "
+                "{...} under HKLM\\SOFTWARE\\Classes\\AppID when a service is installed.\n");
+    std::printf("    Paste this output to the next session. Any \"REMOTE\" in 3 that 4 also allows means remote\n"
+                "    computers could call the service's OPC objects with a valid account (review M-09).\n");
+    CHECK(true);
 }
