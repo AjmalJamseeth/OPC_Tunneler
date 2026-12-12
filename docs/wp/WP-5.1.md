@@ -38,3 +38,5 @@ Decision: ADR-0044 (*provisional*).
 
 ## Record
 
+- **Sub-task 2, tests before the code** (modern build, empty functions): `28% tests passed, 18 tests failed out of 25`. The seven that passed: `service.tc601_licence_states`, `service.licence_covers_pair` and `service.licence_without_da_refused` took their "this build trusts another key" path because the test key did not exist yet (they run in full from sub-task 3); the other four are older tests in the selection that this package does not change in substance. `licence.format_limits` ended with 0xC0000409 on the empty functions' results.
+- **Test helper fix:** `Child::ctrl_break` in `tests/service/test_service.cpp` sent Ctrl+Break to process 0 when the child had never started, which reaches every process of the console and ended the test run itself. It now sends only to a started child. No test expectation changed.

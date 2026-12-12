@@ -8,11 +8,13 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "core/config.h"
 #include "core/config_store.h"
 #include "core/json.h"
 #include "core/text.h"
+#include "licence/licence.h"
 #include "security/identity.h"
 #include "security/secret_store.h"
 #include "test_files.h"
@@ -122,6 +124,25 @@ inline std::uint16_t free_port() {
     getsockname(s, reinterpret_cast<sockaddr*>(&a), &len);
     closesocket(s);
     return ntohs(a.sin_port);
+}
+
+// A licence for the given nodes, signed with the test key (WP-5.1); empty
+// when the build trusts another key (then a test has nothing to check).
+inline std::string test_licence(const std::vector<std::string>& nodes, const char* features = "DA",
+                                const char* expires = "2099-12-31", const char* issued = "2026-12-01") {
+    namespace lic = spancom::licence;
+    const std::string key = read_all(SPANCOM_TEST_LICENCE_KEY_FILE);
+    const std::size_t p = key.find("private: ");
+    if (p == std::string::npos || !lic::product_key_is_test_key()) return std::string();
+    lic::Licence l;
+    l.id = "L-TEST-1";
+    l.licensee = "Example plant";
+    l.features = lic::parse_features(features, &l.unknown_features);
+    l.nodes = nodes;
+    l.issued = issued;
+    l.expires = expires;
+    spancom::Result<std::string> f = lic::sign(lic::body_text(l), key.substr(p + 9, 64));
+    return f.ok() ? f.value() : std::string();
 }
 
 // A field of the status file: "state" of the document, or "links.0.state".

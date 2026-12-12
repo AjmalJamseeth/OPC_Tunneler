@@ -45,6 +45,9 @@ struct HostOptions {
     // mode: registration for the current user, removed at stop.
     bool service_mode = false;
     std::wstring service_name;
+    // The trial session (LIC-002, WP-5.1, ADR-0044 point 6): how long links
+    // that no licence covers run from the start. Never longer than 2 hours.
+    std::uint64_t trial_ms = 2ull * 3600ull * 1000ull;
     // Tests only: called instead of writing a dump and ending the process
     // when the watchdog fires.
     std::function<void(const std::string& what)> on_watchdog;

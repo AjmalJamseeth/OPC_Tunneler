@@ -14,6 +14,7 @@
 
 #include "../opcsim/opcsim_ids.h"
 #include "cfgtool/actions.h"
+#include "licence/licence.h"
 #include "opc/opc_da.h"
 #include "service/host.h"
 #include "service/crash.h"
@@ -156,7 +157,8 @@ struct Child {
         }
         return started;
     }
-    bool ctrl_break() { return GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pi.dwProcessId) != 0; }
+    // Never with process id 0: that would reach every process of this console.
+    bool ctrl_break() { return started && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pi.dwProcessId) != 0; }
     // The exit code, or STILL_ACTIVE when it has not ended within ms.
     DWORD wait(unsigned ms) {
         if (!started) {
@@ -1223,4 +1225,244 @@ TEST_CASE("manual.m09_com_security_facts") {
     std::printf("    Paste this output to the next session. Any \"REMOTE\" in 3 that 4 also allows means remote\n"
                 "    computers could call the service's OPC objects with a valid account (review M-09).\n");
     CHECK(true);
+}
+
+// ---------------------------------------------------------------- WP-5.1
+// Licence and trial session (LIC-001..003, TC-601, TC-602, ADR-0044).
+
+namespace {
+
+using spancom::test::test_licence;
+
+// One status item read through a client of the tunnel.
+std::wstring read_status_item(LiveClient& c, const wchar_t* name) {
+    std::wstring out = L"?";
+    Microsoft::WRL::ComPtr<spancom::opc::IOPCItemMgt> items;
+    spancom::opc::OPCHANDLE group = 0;
+    DWORD revised = 0;
+    if (!c.server || FAILED(c.server->AddGroup(L"lic", TRUE, 500, 1, nullptr, nullptr, 0, &group, &revised,
+                                                spancom::opc::IID_IOPCItemMgt,
+                                                reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf())))) {
+        return out;
+    }
+    std::wstring id = std::wstring(L"_SpanCOM.") + name;
+    spancom::opc::OPCITEMDEF def = {};
+    def.szItemID = &id[0];
+    def.bActive = TRUE;
+    spancom::opc::OPCITEMRESULT* res = nullptr;
+    HRESULT* err = nullptr;
+    if (items->AddItems(1, &def, &res, &err) == S_OK && res != nullptr) {
+        spancom::opc::OPCHANDLE h = res[0].hServer;
+        Microsoft::WRL::ComPtr<spancom::opc::IOPCSyncIO> sync;
+        items.As(&sync);
+        spancom::opc::OPCITEMSTATE* st = nullptr;
+        HRESULT* re = nullptr;
+        if (sync && sync->Read(spancom::opc::OPC_DS_DEVICE, 1, &h, &st, &re) == S_OK && st != nullptr) {
+            if (st[0].vDataValue.vt == VT_BSTR) out = st[0].vDataValue.bstrVal;
+            VariantClear(&st[0].vDataValue);
+        }
+        CoTaskMemFree(st);
+        CoTaskMemFree(re);
+    }
+    CoTaskMemFree(res);
+    CoTaskMemFree(err);
+    items.Reset();
+    c.server->RemoveGroup(group, TRUE);
+    return out;
+}
+
+// Node A (server side) and node B (client side) as console processes, with
+// licences and trial times of their own.
+struct LicenceNodes {
+    DataRoot a;
+    DataRoot b;
+    std::string fa;
+    std::string fb;
+    spancom::config::Config ca;
+    spancom::config::Config cb;
+    Child pa;
+    Child pb;
+
+    LicenceNodes() {
+        fa = spancom::test::make_identity(a, "node-a");
+        fb = spancom::test::make_identity(b, "node-b");
+        const std::uint16_t port = spancom::test::free_port();
+        ca = spancom::test::listen_config("node-a", port, fb);
+        ca.exposures.push_back(LiveNodes::exposure("SpanCOM.TestSim.1"));
+        cb = spancom::test::dial_config("node-b", port, fa);
+        cb.remotes.push_back(LiveNodes::remote("SpanCOM.TestSim.1", "SpanCOM.LiveA.Remote"));
+        CHECK(spancom::test::write_config(a, ca));
+        CHECK(spancom::test::write_config(b, cb));
+    }
+    bool start(const wchar_t* trial_a, const wchar_t* trial_b) {
+        bool ok = pa.start(L"console --data \"" + a.path() + L"\"" + trial_a);
+        ok = pb.start(L"console --data \"" + b.path() + L"\"" + trial_b) && ok;
+        return ok && wait_for([&] {
+                   return status_field(a, "links.0.state") == "up" && status_field(b, "links.0.state") == "up";
+               }, 15000);
+    }
+    void stop_b() {
+        pb.ctrl_break();
+        pb.wait(15000);
+    }
+    ~LicenceNodes() {
+        stop_b();
+        pa.ctrl_break();
+        pa.wait(15000);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("service.tc601_licence_states") {
+    // TC-601 through the host: a valid licence is in force; an altered file
+    // is refused with the reason and the trial runs; an expired file is
+    // refused with its date. The running host takes each up within seconds.
+    spancom::transport::WinsockScope winsock;
+    DataRoot a;
+    const std::string fa = spancom::test::make_identity(a, "node-a");
+    const std::string good = test_licence({fa, std::string(64, 'b')});
+    if (good.empty()) {
+        std::printf("    this build trusts another licence key: nothing to check\n");
+        return;
+    }
+    CHECK(spancom::test::write_all(a.path() + L"\\licence.lic", good));
+    CHECK(spancom::test::write_config(a, spancom::test::listen_config("node-a", spancom::test::free_port(),
+                                                                      std::string(64, 'b'))));
+    svc::Host h(options(a));
+    CHECK(h.start().ok());
+    CHECK(wait_for([&] { return status_field(a, "licence.state") == "licensed"; }, 5000));
+    std::printf("    valid: state %s, licensee %s, features %s, expires %s, test key %s\n",
+                status_field(a, "licence.state").c_str(), status_field(a, "licence.licensee").c_str(),
+                status_field(a, "licence.features").c_str(), status_field(a, "licence.expires").c_str(),
+                status_field(a, "licence.test_key").c_str());
+    CHECK_STR_EQ(status_field(a, "licence.licensee"), "Example plant");
+    CHECK_STR_EQ(status_field(a, "licence.features"), "DA");
+    CHECK_STR_EQ(status_field(a, "licence.test_key"), "true");
+    // Altered while running.
+    std::string altered = good;
+    altered.replace(altered.find("Example plant"), 13, "Example plbnt");
+    Sleep(1100);  // a new last-write time
+    CHECK(spancom::test::write_all(a.path() + L"\\licence.lic", altered));
+    CHECK(wait_for([&] { return status_field(a, "licence.state") == "trial"; }, 5000));
+    std::printf("    altered: state %s, problem: %s, trial left %s s\n", status_field(a, "licence.state").c_str(),
+                status_field(a, "licence.problem").c_str(), status_field(a, "licence.trial_left_s").c_str());
+    CHECK(status_field(a, "licence.problem").find("the signature does not match") != std::string::npos);
+    // Expired.
+    Sleep(1100);
+    CHECK(spancom::test::write_all(a.path() + L"\\licence.lic",
+                                   test_licence({fa}, "DA", "2020-01-31", "2019-01-01")));
+    CHECK(wait_for([&] { return status_field(a, "licence.problem") == "the licence expired on 2020-01-31"; }, 5000));
+    std::printf("    expired: state %s, problem: %s\n", status_field(a, "licence.state").c_str(),
+                status_field(a, "licence.problem").c_str());
+    CHECK_STR_EQ(status_field(a, "licence.state"), "trial");
+    h.stop();
+    const std::string audit = spancom::test::read_all(a.path() + L"\\data\\audit.log");
+    CHECK(audit.find("licence") != std::string::npos);
+}
+
+TEST_CASE("service.tc602_trial_ends_links") {
+    // TC-602 (LIC-002): without a licence everything works for the trial
+    // time; then the link closes with a clear message, the status item says
+    // so, and a restart gives a new trial session.
+    if (GetConsoleWindow() == nullptr) AllocConsole();
+    CHECK(run_opcsim(L"-regserver") == 0);
+    spancom::transport::WinsockScope winsock;
+    {
+        LicenceNodes nodes;
+        CHECK(nodes.start(L"", L" --trial-seconds 8"));
+        const ULONGLONG t0 = GetTickCount64();
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        LiveClient c;
+        CHECK(SUCCEEDED(c.open(L"SpanCOM.LiveA.Remote")));
+        CHECK(c.status() == S_OK);
+        const std::wstring during = read_status_item(c, L"LicenceState");
+        std::printf("    during the trial: status S_OK, LicenceState \"%ls\", status file \"%s\"\n", during.c_str(),
+                    status_field(nodes.b, "links.0.licence").c_str());
+        CHECK(during.compare(0, 7, L"trial: ") == 0);
+        CHECK_STR_EQ(status_field(nodes.b, "licence.state"), "trial");
+        CHECK(wait_for([&] { return status_field(nodes.b, "links.0.state") == "stopped"; }, 15000));
+        std::printf("    link stopped after %llu ms\n", GetTickCount64() - t0);
+        CHECK(GetTickCount64() - t0 >= 6000);
+        const std::string why = status_field(nodes.b, "links.0.last_error");
+        std::printf("    last_error: %s\n", why.c_str());
+        CHECK(why.find("The trial session ended after 8 s: this link is not covered by a licence.") == 0);
+        CHECK_STR_EQ(status_field(nodes.b, "licence.state"), "trial ended");
+        CHECK_STR_EQ(status_field(nodes.b, "links.0.licence"), "trial ended");
+        const std::wstring after = read_status_item(c, L"LicenceState");
+        std::printf("    LicenceState after: \"%ls\"\n", after.c_str());
+        CHECK(after == L"trial ended");
+        // The server side lost its peer, and nothing restarts the link.
+        CHECK(wait_for([&] { return status_field(nodes.a, "links.0.state") != "up"; }, 10000));
+        Sleep(2000);
+        CHECK_STR_EQ(status_field(nodes.b, "links.0.state"), "stopped");
+        CHECK(spancom::test::read_all(nodes.b.path() + L"\\data\\audit.log").find("trial ended") != std::string::npos);
+        CHECK(spancom::test::read_all(nodes.b.path() + L"\\data\\logs\\spancom.log").find("The trial session ended") !=
+              std::string::npos);
+        c.close();
+        // A restart gives a new trial session.
+        nodes.stop_b();
+        CHECK(nodes.pb.start(L"console --data \"" + nodes.b.path() + L"\" --trial-seconds 8"));
+        CHECK(wait_for([&] { return status_field(nodes.b, "links.0.state") == "up"; }, 15000));
+        std::printf("    after a restart: link %s, licence %s\n", status_field(nodes.b, "links.0.state").c_str(),
+                    status_field(nodes.b, "licence.state").c_str());
+        CHECK_STR_EQ(status_field(nodes.b, "licence.state"), "trial");
+        LiveClient again;
+        CHECK(SUCCEEDED(again.open(L"SpanCOM.LiveA.Remote")));
+        CHECK(again.status() == S_OK);
+        again.close();
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    run_opcsim(L"-unregserver");
+}
+
+TEST_CASE("service.licence_covers_pair") {
+    // ADR-0044 point 2: a licence listing both nodes keeps the link past
+    // the trial time on both sides.
+    spancom::transport::WinsockScope winsock;
+    LicenceNodes nodes;
+    const std::string pair = test_licence({nodes.fa, nodes.fb});
+    if (pair.empty()) {
+        std::printf("    this build trusts another licence key: nothing to check\n");
+        return;
+    }
+    CHECK(spancom::test::write_all(nodes.a.path() + L"\\licence.lic", pair));
+    CHECK(spancom::test::write_all(nodes.b.path() + L"\\licence.lic", pair));
+    CHECK(nodes.start(L" --trial-seconds 3", L" --trial-seconds 3"));
+    Sleep(7000);
+    std::printf("    after 7 s: A %s (%s), B %s (%s)\n", status_field(nodes.a, "links.0.state").c_str(),
+                status_field(nodes.a, "links.0.licence").c_str(), status_field(nodes.b, "links.0.state").c_str(),
+                status_field(nodes.b, "links.0.licence").c_str());
+    CHECK_STR_EQ(status_field(nodes.a, "links.0.state"), "up");
+    CHECK_STR_EQ(status_field(nodes.b, "links.0.state"), "up");
+    CHECK_STR_EQ(status_field(nodes.b, "links.0.licence"), "licensed to Example plant (DA), until 2099-12-31");
+    CHECK_STR_EQ(status_field(nodes.a, "licence.state"), "licensed");
+}
+
+TEST_CASE("service.licence_without_da_refused") {
+    // LIC-003 through the host: the server side's licence lacks DA, so the
+    // connector refuses the session; the link itself stays up.
+    if (GetConsoleWindow() == nullptr) AllocConsole();
+    CHECK(run_opcsim(L"-regserver") == 0);
+    spancom::transport::WinsockScope winsock;
+    {
+        LicenceNodes nodes;
+        const std::string hda = test_licence({nodes.fa, nodes.fb}, "HDA");
+        if (hda.empty()) {
+            std::printf("    this build trusts another licence key: nothing to check\n");
+        } else {
+            CHECK(spancom::test::write_all(nodes.a.path() + L"\\licence.lic", hda));
+            CHECK(nodes.start(L"", L""));
+            const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            LiveClient c;
+            const HRESULT hr = c.open(L"SpanCOM.LiveA.Remote");
+            std::printf("    open with an HDA-only licence on the server side: 0x%08lX\n",
+                        static_cast<unsigned long>(hr));
+            CHECK(FAILED(hr) || FAILED(c.status()));
+            c.close();
+            CHECK_STR_EQ(status_field(nodes.a, "links.0.state"), "up");
+            if (SUCCEEDED(com)) CoUninitialize();
+        }
+    }
+    run_opcsim(L"-unregserver");
 }

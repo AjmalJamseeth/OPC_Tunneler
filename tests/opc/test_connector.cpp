@@ -1294,3 +1294,42 @@ TEST_CASE("connector.trace_per_exposure") {
     CHECK(count(snapshot(), "READ_RESULT") == 2);
     connector->close_all();
 }
+
+TEST_CASE("connector.not_licensed_refused") {
+    // LIC-003 (WP-5.1, ADR-0044 point 5): without the DA flag an OPEN is
+    // answered TUNNEL_E_NOT_LICENSED and the real server is never started;
+    // the exposure check comes first; with the flag the OPEN succeeds.
+    SimRegistration reg;
+    kill_sim_processes();
+    auto rec = std::make_shared<Recorder>();
+    auto da = std::make_shared<std::atomic<bool>>(false);
+    auto asked = std::make_shared<std::string>();
+    conn::ConnectorSettings cs;
+    cs.licensed = [da, asked](const char* feature) {
+        *asked = feature;
+        return da->load();
+    };
+    auto connector = conn::Connector::create(rec, lookup, cs);
+    Client c{connector, rec, 1};
+    codec::Open open;
+    open.exposure = L"Unknown";
+    codec::OpenAck ack;
+    CHECK(c.call(msg::kOpen, open, &ack));
+    CHECK(ack.result == codec::TUNNEL_E_NOT_EXPOSED);  // not exposed comes before the licence
+    Client c3{connector, rec, 3};
+    open.exposure = L"Sim";
+    CHECK(c3.call(msg::kOpen, open, &ack));
+    Sleep(500);
+    const int running = count_sim_processes();
+    std::printf("    OPEN without DA: 0x%08X, flag asked: \"%s\", test server processes: %d\n", ack.result,
+                asked->c_str(), running);
+    CHECK(ack.result == codec::TUNNEL_E_NOT_LICENSED);
+    CHECK_STR_EQ(*asked, "DA");
+    CHECK(running == 0);
+    da->store(true);
+    Client c5{connector, rec, 5};
+    CHECK(c5.call(msg::kOpen, open, &ack));
+    std::printf("    OPEN with DA: 0x%08X\n", ack.result);
+    CHECK(ack.result == 0);
+    connector->close_all();
+}

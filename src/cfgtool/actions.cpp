@@ -195,6 +195,7 @@ Words with_link(Words words, const std::string& link) {
 Words check_firewall(const std::string& link) { return with_link({L"check", L"firewall"}, link); }
 Words service_firewall(const std::string& link) { return with_link({L"service", L"firewall"}, link); }
 Words check_link(const std::string& link) { return with_link({L"check", L"link"}, link); }
+Words licence_load(const std::wstring&) { return Words(); }
 
 bool pairing_summary(const std::wstring& file, std::vector<Row>* rows, std::string* reason) {
     rows->clear();
@@ -335,6 +336,8 @@ std::vector<Row> overview(const std::wstring& root_in, const std::wstring& servi
     }
     return rows;
 }
+
+std::vector<Row> licence_rows(const std::wstring&) { return std::vector<Row>(); }
 
 std::vector<Row> monitor(const std::wstring& root_in) {
     const std::wstring root = root_in.empty() ? service::Host::default_data_root() : root_in;

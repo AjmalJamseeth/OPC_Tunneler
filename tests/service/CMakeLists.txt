@@ -7,6 +7,7 @@ target_link_libraries(spancom_service_tests PRIVATE
   spancom_service spancom_cli spancom_cfgtool spancom_opc spancom_build_flags dbghelp shell32 ole32 oleaut32)
 target_compile_definitions(spancom_service_tests PRIVATE
   SPANCOM_EXE_PATH=L"$<TARGET_FILE:spancom>"
+  SPANCOM_TEST_LICENCE_KEY_FILE=L"${PROJECT_SOURCE_DIR}/tests/licence/test-signing-key.txt"
   SPANCOM_CFG_PATH=L"$<TARGET_FILE:spancom-cfg>"
   SPANCOM_OPCSIM_PATH=L"$<TARGET_FILE:spancom_opcsim>"
   SPANCOM_OPCSIM32_PATH=L"${SPANCOM_COM32_DIR}/tests/com32/Release/spancom_opcsim32.dll"

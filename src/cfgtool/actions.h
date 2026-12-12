@@ -52,6 +52,7 @@ Words log_trace(const std::string& server, bool on);  // WP-4.6, the Monitor tab
 Words check_firewall(const std::string& link);    // link may be empty: all
 Words service_firewall(const std::string& link);  // link may be empty: all
 Words check_link(const std::string& link);
+Words licence_load(const std::wstring& file);  // WP-5.1
 
 // The Link settings tab: one "config set" per field that differs between
 // before and after (name and mode are not changed here).
@@ -78,6 +79,11 @@ std::vector<Row> overview(const std::wstring& root, const std::wstring& service_
 // numbers from data\status.json, the local clients' and the peer's sessions,
 // and each exposure's trace switch. "not running" when the file is stale.
 std::vector<Row> monitor(const std::wstring& root);
+
+// The Licence tab (WP-5.1, ADR-0044): the installed licence as this node
+// checks it (Licence, Licensee, Id, Features, Nodes, Expires, This node,
+// Warning), and the running service's trial state (Service).
+std::vector<Row> licence_rows(const std::wstring& root);
 
 // What a pairing file says, for confirmation before import: Peer, Address,
 // Port, Fingerprint, Valid until. False with the reason (damaged, expired).

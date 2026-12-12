@@ -106,6 +106,11 @@ struct ConnectorSettings {
     // applies at once), and where the lines go. Either null: no trace.
     std::function<bool(const std::wstring& exposure)> trace_enabled;
     std::function<void(const std::string& line)> trace;
+    // The licence (LIC-003, WP-5.1, ADR-0044 point 5): whether a feature
+    // group ("DA") is licensed now; asked for every OPEN, last of the checks
+    // (Part 2: link, exposure, read-only, item rule, licence flag). Null:
+    // everything is licensed.
+    std::function<bool(const char* feature)> licensed;
     // Set by the connector: records that could not be written after the
     // write was carried out.
     std::shared_ptr<std::atomic<std::uint64_t>> audit_failures;
