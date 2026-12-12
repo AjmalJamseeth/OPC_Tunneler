@@ -591,7 +591,7 @@ struct SecondProgId {
     bool ok = false;
     SecondProgId() {
         wchar_t clsid[64] = {};
-        StringFromGUID2(spancom::opcsim::CLSID_TestSim, clsid, 64);
+        if (StringFromGUID2(spancom::opcsim::CLSID_TestSim, clsid, 64) == 0) return;
         const std::wstring key = std::wstring(L"Software\\Classes\\") + name;
         HKEY k = nullptr;
         if (RegCreateKeyExW(HKEY_CURRENT_USER, (key + L"\\CLSID").c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k,

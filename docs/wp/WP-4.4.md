@@ -48,3 +48,16 @@ Decisions: ADR-0036 (*provisional*): ending sessions of a changed exposure rathe
   first session: status ok, no shutdown request
   ```
   and for the removal: `shutdown request: "The tunnel's configuration for this server changed"`.
+- **Sub-task 7, full run** (`build.cmd full`):
+  ```
+  modern-com32:  100% tests passed, 0 tests failed out of 7
+  legacy:        100% tests passed, 0 tests failed out of 337
+  modern:        100% tests passed, 0 tests failed out of 337
+  modern-asan:   100% tests passed, 0 tests failed out of 337
+  legacy-analyze: test_service.cpp(594): warning C6031: Return value ignored: 'StringFromGUID2'
+  ```
+  The analysis finding was in the new test helper; its return value is now checked. Afterwards: all three analysis builds clean; `service.live_*` 4/4 in the legacy and modern builds.
+
+## Result
+
+Done. CFG-007 holds for exposures, rules and the logging level as shown in the status; the logging level reaches a running log once WP-4.6 adds one. Decision ADR-0036 (*provisional*).
