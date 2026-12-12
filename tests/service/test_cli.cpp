@@ -182,7 +182,7 @@ TEST_CASE("cli.config_show_and_validate") {
     CHECK(spancom::test::write_config(root, sample("node-a")));
     CHECK_EQ(cli(root, &out, {L"config", L"show"}), kOk);
     // Every field is shown, defaults included (CFG-001).
-    CHECK(contains(out, "\"node_name\": \"node-a\""));
+    CHECK(contains(out, "\"name\": \"node-a\""));
     CHECK(contains(out, "\"keepalive_ms\""));
     CHECK(contains(out, "\"compression\""));
     CHECK_EQ(cli(root, &out, {L"config", L"validate"}), kOk);
@@ -190,7 +190,7 @@ TEST_CASE("cli.config_show_and_validate") {
     std::string bad = cfg::to_json(sample("node-a"));
     const std::size_t k = bad.find("\"keepalive_ms\": 500");
     CHECK(k != std::string::npos);
-    bad.replace(k, 20, "\"keepalive_ms\": 100");
+    bad.replace(k, 19, "\"keepalive_ms\": 100");
     const std::wstring file = root.path() + L"\\bad.json";
     CHECK(spancom::test::write_all(file, bad));
     CHECK_EQ(cli(root, &out, {L"config", L"validate", L"--file", file}), kFailed);
@@ -234,11 +234,11 @@ TEST_CASE("cli.config_set") {
     DataRoot root;
     std::string out;
     CHECK(spancom::test::write_config(root, sample("node-a")));
-    CHECK_EQ(cli(root, &out, {L"config", L"set", L"node_name", L"plant-7"}), kOk);
+    CHECK_EQ(cli(root, &out, {L"config", L"set", L"node.name", L"plant-7"}), kOk);
     CHECK_STR_EQ(load(root).node_name, "plant-7");
-    CHECK_EQ(cli(root, &out, {L"config", L"set", L"role", L"both"}), kOk);
+    CHECK_EQ(cli(root, &out, {L"config", L"set", L"node.role", L"both"}), kOk);
     CHECK(load(root).role == cfg::Role::both);
-    CHECK_EQ(cli(root, &out, {L"config", L"set", L"log_level", L"debug"}), kOk);
+    CHECK_EQ(cli(root, &out, {L"config", L"set", L"service.log_level", L"debug"}), kOk);
     CHECK_EQ(cli(root, &out, {L"config", L"set", L"links.to-client.keepalive_ms", L"1500"}), kOk);
     CHECK_EQ(load(root).links[0].keepalive_ms, 1500u);
     CHECK_EQ(cli(root, &out, {L"config", L"set", L"links.to-client.reconnect.first_ms", L"2000"}),
@@ -255,9 +255,9 @@ TEST_CASE("cli.config_set") {
     CHECK_EQ(cli(root, &out, {L"config", L"set", L"links.to-client.keepalive_ms", L"abc"}), kFailed);
     CHECK_EQ(cli(root, &out, {L"config", L"set", L"links.nosuch.port", L"1"}), kFailed);
     CHECK_EQ(cli(root, &out, {L"config", L"set", L"nosuch", L"1"}), kFailed);
-    CHECK_EQ(cli(root, &out, {L"config", L"set", L"role", L"sideways"}), kFailed);
+    CHECK_EQ(cli(root, &out, {L"config", L"set", L"node.role", L"sideways"}), kFailed);
     CHECK_STR_EQ(spancom::test::read_all(root.path() + L"\\config.json"), before);
-    CHECK_EQ(cli(root, &out, {L"config", L"set", L"node_name"}), kUsage);
+    CHECK_EQ(cli(root, &out, {L"config", L"set", L"node.name"}), kUsage);
 }
 
 TEST_CASE("cli.expose_commands") {

@@ -7,10 +7,10 @@
 - **Now:** WP-4.1 (command line, CFG-003, CFG-009) on branch `wp/4.1-command-line`. Sub-tasks (brief `docs/wp/WP-4.1.md`):
   - [x] 1. Brief, ADR-0032, ADR-0033, progress.
   - [x] 2. Tests, with a command-line library that does nothing yet (12 tests `cli.*`, all failing as expected: `0% tests passed, 12 tests failed out of 12`).
-  - [ ] 3. Dispatcher, config, expose, remote, service, check, test, later-package commands.
+  - [x] 3. Dispatcher, config, expose, remote, service, check, test, later-package commands (10 of 12 `cli.*` pass; the two pairing tests wait for sub-task 4).
   - [ ] 4. Pairing commands and the pending-token file in the host.
   - [ ] 5. Full run in all builds, results, merge.
-- **Next action:** sub-task 3.
+- **Next action:** sub-task 4.
 - **Finished:**
   - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; the allow-list fix.
 - **Last full run (WP-3.3 merge):** `100% tests passed, 0 tests failed out of 299` in the legacy, modern (on a re-run without rebuilding, see the TC-407 note) and AddressSanitizer builds, 7/7 in modern-com32; all three static-analysis builds clean.

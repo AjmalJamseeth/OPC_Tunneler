@@ -2,6 +2,8 @@
 add_library(spancom_cli STATIC
   cli.cpp
   cli.h
+  cli_internal.h
+  cli_pair.cpp
 )
 target_include_directories(spancom_cli PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(spancom_cli

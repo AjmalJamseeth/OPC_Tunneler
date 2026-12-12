@@ -33,7 +33,7 @@ All commands accept `--data <folder>` (default: the service's data root, `%Progr
 | `config validate [--file <f>]` | Checks `config.json` or the file; the line and reason on failure |
 | `config export --file <f>` | Writes the configuration to the file |
 | `config import --file <f>` | Checks the file and makes it the configuration (atomic; the old one is kept as `.bak`) |
-| `config set <field> <value>` | `node_name`, `role`, `service_account`, `log_level`, or `links.<name>.<field>` (also `reconnect.first_ms`, `reconnect.max_ms`; `allow` as a comma list) |
+| `config set <field> <value>` | `node.name`, `node.role`, `service.account`, `service.log_level` (the names in the file, Part 2, Appendix C), or `links.<name>.<field>` (also `reconnect.first_ms`, `reconnect.max_ms`; `allow` as a comma list) |
 | `pair export --link <l> --address <a> --file <f> [--hours <n>]` | Pairing file for a listening link, with a new one-time token |
 | `pair import --file <f> [--link <l>]` | Adds or updates the dial link and keeps the token for the first connection |
 | `pair list` | Authorised peers, and tokens waiting to be used |

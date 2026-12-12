@@ -30,6 +30,19 @@ Error install_service(const std::wstring& name, const std::wstring& data,
 // Stops the service if it runs, then removes it. Needs administrator rights.
 Error uninstall_service(const std::wstring& name);
 
+// The state of an installed service (WP-4.1, `spancom service status`).
+enum class ServiceState { not_installed, stopped, starting, running, stopping, other };
+const char* service_state_name(ServiceState state);  // "not installed", "stopped", ...
+
+// The state; not_installed when there is no such service. An error only when
+// the service manager cannot be asked.
+Result<ServiceState> query_service(const std::wstring& name);
+
+// Starts or stops the service and waits up to wait_ms for it to be running
+// or stopped. Usually needs administrator rights.
+Error start_service(const std::wstring& name, unsigned wait_ms);
+Error stop_service(const std::wstring& name, unsigned wait_ms);
+
 // What the service body sees while Windows runs it.
 class ServiceSession {
 public:

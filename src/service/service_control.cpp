@@ -172,6 +172,121 @@ Error uninstall_service(const std::wstring& name) {
     return Error::success();
 }
 
+const char* service_state_name(ServiceState state) {
+    switch (state) {
+    case ServiceState::not_installed: return "not installed";
+    case ServiceState::stopped: return "stopped";
+    case ServiceState::starting: return "starting";
+    case ServiceState::running: return "running";
+    case ServiceState::stopping: return "stopping";
+    case ServiceState::other: return "paused or changing";
+    }
+    return "unknown";
+}
+
+namespace {
+
+ServiceState state_of(DWORD s) {
+    switch (s) {
+    case SERVICE_STOPPED: return ServiceState::stopped;
+    case SERVICE_START_PENDING: return ServiceState::starting;
+    case SERVICE_RUNNING: return ServiceState::running;
+    case SERVICE_STOP_PENDING: return ServiceState::stopping;
+    default: return ServiceState::other;
+    }
+}
+
+// Opens the service; a missing service is reported as not_found.
+Error open_service(const std::wstring& name, DWORD access, ScHandle* scm, ScHandle* out) {
+    scm->reset(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+    if (!*scm) {
+        return os_error("cannot open the service manager");
+    }
+    out->reset(OpenServiceW(scm->get(), name.c_str(), access));
+    if (!*out) {
+        if (GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST) {
+            return Error(ErrorCode::not_found, "the service " + to_utf8(name) + " is not installed");
+        }
+        return os_error("cannot open the service " + to_utf8(name));
+    }
+    return Error::success();
+}
+
+// Waits until the service reaches want or wait_ms has passed.
+Error wait_state(SC_HANDLE s, DWORD want, unsigned wait_ms, const std::string& what) {
+    const ULONGLONG end = GetTickCount64() + wait_ms;
+    for (;;) {
+        SERVICE_STATUS st = {};
+        if (!QueryServiceStatus(s, &st)) {
+            return os_error("cannot query the service");
+        }
+        if (st.dwCurrentState == want) {
+            return Error::success();
+        }
+        if (want == SERVICE_RUNNING && st.dwCurrentState == SERVICE_STOPPED) {
+            return Error(ErrorCode::io_error,
+                         what + ": the service stopped again (exit code " +
+                             std::to_string(st.dwWin32ExitCode == ERROR_SERVICE_SPECIFIC_ERROR
+                                                ? st.dwServiceSpecificExitCode
+                                                : st.dwWin32ExitCode) +
+                             "; see data\\status.json and the event log)");
+        }
+        if (GetTickCount64() >= end) {
+            return Error(ErrorCode::io_error, what + ": still " +
+                                                  service_state_name(state_of(st.dwCurrentState)) +
+                                                  " after " + std::to_string(wait_ms / 1000) + " s");
+        }
+        Sleep(200);
+    }
+}
+
+}  // namespace
+
+Result<ServiceState> query_service(const std::wstring& name) {
+    ScHandle scm;
+    ScHandle s;
+    const Error e = open_service(name, SERVICE_QUERY_STATUS, &scm, &s);
+    if (e.code() == ErrorCode::not_found) {
+        return ServiceState::not_installed;
+    }
+    if (!e.ok()) {
+        return e;
+    }
+    SERVICE_STATUS st = {};
+    if (!QueryServiceStatus(s.get(), &st)) {
+        return os_error("cannot query the service " + to_utf8(name));
+    }
+    return state_of(st.dwCurrentState);
+}
+
+Error start_service(const std::wstring& name, unsigned wait_ms) {
+    ScHandle scm;
+    ScHandle s;
+    Error e = open_service(name, SERVICE_START | SERVICE_QUERY_STATUS, &scm, &s);
+    if (!e.ok()) {
+        return e;
+    }
+    if (!StartServiceW(s.get(), 0, nullptr) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) {
+        return os_error("cannot start the service " + to_utf8(name));
+    }
+    return wait_state(s.get(), SERVICE_RUNNING, wait_ms, "start");
+}
+
+Error stop_service(const std::wstring& name, unsigned wait_ms) {
+    ScHandle scm;
+    ScHandle s;
+    Error e = open_service(name, SERVICE_STOP | SERVICE_QUERY_STATUS, &scm, &s);
+    if (!e.ok()) {
+        return e;
+    }
+    SERVICE_STATUS st = {};
+    if (!ControlService(s.get(), SERVICE_CONTROL_STOP, &st) &&
+        GetLastError() != ERROR_SERVICE_NOT_ACTIVE) {
+        return os_error("cannot stop the service " + to_utf8(name));
+    }
+    return wait_state(s.get(), SERVICE_STOPPED, wait_ms, "stop");
+}
+
 // ------------------------------------------------------------ service entry
 
 namespace {
