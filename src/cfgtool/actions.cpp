@@ -11,6 +11,7 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "core/text.h"
+#include "security/pairing.h"
 #include "service/host.h"
 #include "service/service_control.h"
 
@@ -176,11 +177,41 @@ std::vector<Words> link_changes(const config::Link& b, const config::Link& a) {
     return out;
 }
 
-Words check_preflight() { return Words(); }
-Words check_firewall(const std::string&) { return Words(); }
-Words service_firewall(const std::string&) { return Words(); }
-Words check_link(const std::string&) { return Words(); }
-bool pairing_summary(const std::wstring&, std::vector<Row>*, std::string*) { return false; }
+Words check_preflight() { return {L"check", L"preflight"}; }
+
+namespace {
+Words with_link(Words words, const std::string& link) {
+    if (!link.empty()) {
+        words.push_back(L"--link");
+        words.push_back(from_utf8(link));
+    }
+    return words;
+}
+}  // namespace
+
+Words check_firewall(const std::string& link) { return with_link({L"check", L"firewall"}, link); }
+Words service_firewall(const std::string& link) { return with_link({L"service", L"firewall"}, link); }
+Words check_link(const std::string& link) { return with_link({L"check", L"link"}, link); }
+
+bool pairing_summary(const std::wstring& file, std::vector<Row>* rows, std::string* reason) {
+    rows->clear();
+    Result<std::string> text = config::read_file(file, security::kMaxPairingFileBytes);
+    if (!text.ok()) {
+        *reason = text.error().to_string();
+        return false;
+    }
+    security::PairingFile pf;
+    if (!security::read_pairing_file(text.value(), current_time_utc(), &pf, reason)) {
+        return false;
+    }
+    rows->push_back({"Peer", pf.node_name});
+    rows->push_back({"Address", pf.address});
+    rows->push_back({"Port", std::to_string(pf.port)});
+    rows->push_back({"Fingerprint", pf.fingerprint});
+    rows->push_back({"Valid until", security::format_utc(pf.expires_utc)});
+    rows->push_back({"Suggested link", pf.link});
+    return true;
+}
 
 Outcome run(const Words& words, const std::wstring& root) {
     Outcome o;

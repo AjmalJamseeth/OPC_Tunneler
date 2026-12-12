@@ -33,6 +33,7 @@ const int kWidth = 920;
 const int kHeight = 720;
 const int kPageTop = 40;   // below the tab headers
 const int kBottom = 470;   // where the command and answer boxes start
+const UINT_PTR kLinkTestTimer = 1;
 
 std::wstring crlf(const std::string& utf8) {
     std::wstring t;
@@ -105,6 +106,9 @@ private:
     void build_links();
     void build_security();
     void build_later(const wchar_t* title, const wchar_t* text);
+    void build_diagnostics();
+    void start_link_test();
+    void on_link_test_tick();
 
     // ---- running
     int act(const Words& words);
@@ -145,6 +149,8 @@ private:
          ln_fp_ = nullptr, ln_keepalive_ = nullptr, ln_missed_ = nullptr, ln_timeout_ = nullptr,
          ln_first_ = nullptr, ln_max_ = nullptr, ln_compress_ = nullptr;
     HWND sec_list_ = nullptr, sec_fp_ = nullptr;
+    std::string link_test_link_;
+    int link_test_ticks_ = 0;
 };
 
 // ------------------------------------------------------------- building
@@ -268,7 +274,10 @@ void Tool::build_role() {
         button(p, v, x, 148, 100, [this, verb] { act(service_action(verb, options_.service_name)); });
         x += 110;
     }
-    label(p, L"The service account test and the firewall rule come with WP-4.3.", 0, 190, 700);
+    button(p, L"Show firewall rule", 0, 190, 150, [this] { act(check_firewall(std::string())); });
+    button(p, L"Apply firewall rule", 160, 190, 150, [this] { act(service_firewall(std::string())); });
+    button(p, L"Pre-flight check", 320, 190, 150, [this] { act(check_preflight()); });
+    label(p, L"The pre-flight check tests the service account's rights on each exposed OPC server.", 0, 224, 700);
     p.refresh = [this] {
         if (!have_cfg_) return;
         set_text(node_name_, cfg_.node_name);
@@ -279,29 +288,50 @@ void Tool::build_role() {
 }
 
 void Tool::build_pairing() {
+    // The pairing wizard (CFG-004, WP-4.3): numbered steps, each a command.
     Page p;
     p.title = L"Pairing";
-    label(p, L"Export a pairing file (on the listening node)", 0, 0, 500);
-    label(p, L"Link", 0, 30, 140);
-    ex_link_ = edit(p, 150, 30, 250);
-    label(p, L"Address of this node", 0, 62, 140);
-    ex_address_ = edit(p, 150, 62, 250);
-    label(p, L"Valid for (hours)", 0, 94, 140);
-    ex_hours_ = edit(p, 150, 94, 80, L"24");
-    label(p, L"File", 0, 126, 140);
-    ex_file_ = edit(p, 150, 126, 500);
-    button(p, L"Export", 660, 126, 100, [this] {
+    label(p, L"On the listening node (usually the server side): export", 0, 0, 500);
+    button(p, L"1. Pre-flight check", 0, 26, 150, [this] { act(check_preflight()); });
+    label(p, L"2. Link", 170, 30, 50);
+    ex_link_ = edit(p, 220, 28, 150);
+    label(p, L"Address", 385, 30, 60);
+    ex_address_ = edit(p, 445, 28, 160);
+    label(p, L"Hours", 620, 30, 45);
+    ex_hours_ = edit(p, 665, 28, 50, L"24");
+    button(p, L"3. Show firewall rule", 0, 60, 150, [this] { act(check_firewall(text_of(ex_link_))); });
+    button(p, L"Apply firewall rule", 160, 60, 150, [this] { act(service_firewall(text_of(ex_link_))); });
+    label(p, L"4. File", 330, 64, 50);
+    ex_file_ = edit(p, 385, 62, 330);
+    button(p, L"Export", 725, 60, 120, [this] {
         act(pair_export(text_of(ex_link_), text_of(ex_address_), number_of(ex_hours_),
                         from_utf8(text_of(ex_file_))));
     });
-    label(p, L"Import a pairing file (on the other node)", 0, 180, 500);
-    label(p, L"File", 0, 210, 140);
-    im_file_ = edit(p, 150, 210, 500);
-    label(p, L"Link name (optional)", 0, 242, 140);
-    im_link_ = edit(p, 150, 242, 250);
-    button(p, L"Import", 660, 210, 100,
+    label(p, L"5. Read this node's fingerprint (in the answer below) to the person on the other node.", 0, 96, 800);
+
+    label(p, L"On the other node: import", 0, 140, 500);
+    label(p, L"1. File", 0, 170, 60);
+    im_file_ = edit(p, 70, 168, 520);
+    button(p, L"Read the file", 600, 166, 120, [this] {
+        std::vector<Row> rows;
+        std::string reason;
+        std::string text;
+        if (pairing_summary(from_utf8(text_of(im_file_)), &rows, &reason)) {
+            text = "2. Compare the fingerprint with the one read out from the other node:\n";
+            for (const Row& r : rows) text += "  " + r.label + ": " + r.value + "\n";
+            text += "If they are the same, import.\n";
+        } else {
+            text = "This file cannot be used: " + reason + "\n";
+        }
+        show(L"(reading the file; no command)", text);
+    });
+    label(p, L"3. Link name (optional)", 0, 204, 150);
+    im_link_ = edit(p, 160, 202, 200);
+    button(p, L"Import", 370, 200, 120,
            [this] { act(pair_import(from_utf8(text_of(im_file_)), text_of(im_link_))); });
-    label(p, L"The guided wizard with a link test comes with WP-4.3.", 0, 290, 700);
+    button(p, L"4. Test link", 500, 200, 120, [this] { start_link_test(); });
+    label(p, L"The service must run for the test (Role and service: start). The test waits up to 30 s.", 0, 236,
+          800);
     p.refresh = [this] {
         if (!have_cfg_ || GetWindowTextLengthW(ex_link_) > 0) return;
         for (const config::Link& l : cfg_.links) {
@@ -312,6 +342,25 @@ void Tool::build_pairing() {
         }
     };
     pages_.push_back(p);
+}
+
+void Tool::start_link_test() {
+    link_test_link_ = text_of(im_link_);
+    link_test_ticks_ = 0;
+    show(command_text(with_data(check_link(link_test_link_), options_.root)), "waiting for the link...\n");
+    SetTimer(main_, kLinkTestTimer, 1000, nullptr);
+}
+
+void Tool::on_link_test_tick() {
+    const Outcome o = cfgtool::run(check_link(link_test_link_), options_.root);
+    ++link_test_ticks_;
+    if (o.code == cli::kExitOk || link_test_ticks_ >= 30) {
+        KillTimer(main_, kLinkTestTimer);
+        show(o.command, o.output + (o.code == cli::kExitOk ? "The link is up.\n"
+                                                           : "The link did not come up in 30 s; see the state "
+                                                             "and last error above, and the pre-flight check.\n"));
+        refresh_all();
+    }
 }
 
 void Tool::build_exposures() {
@@ -351,7 +400,8 @@ void Tool::build_exposures() {
         act(expose_rule(text_of(xp_link_), text_of(xp_server_), selected(xp_kind_), "clear", std::string()));
     });
     label(p, L"* any characters, ? one character, ! in front denies; an empty list allows nothing.", 0, 296, 700);
-    label(p, L"Discovered servers with their pre-flight result come with WP-4.3.", 0, 320, 700);
+    button(p, L"Pre-flight check", 0, 320, 150, [this] { act(check_preflight()); });
+    label(p, L"(rights of the service account on each exposed server)", 160, 324, 500);
     p.refresh = [this] {
         std::vector<std::wstring> lines;
         if (have_cfg_) {
@@ -533,6 +583,18 @@ void Tool::build_security() {
     pages_.push_back(p);
 }
 
+void Tool::build_diagnostics() {
+    Page p;
+    p.title = L"Diagnostics";
+    button(p, L"Pre-flight check", 0, 0, 150, [this] { act(check_preflight()); });
+    button(p, L"Firewall rule", 160, 0, 150, [this] { act(check_firewall(std::string())); });
+    button(p, L"Link state", 320, 0, 150, [this] { act(check_link(std::string())); });
+    label(p, L"The DCOM checker (WP-4.7), logs (WP-4.6) and the support bundle (WP-4.8) come with their work "
+             L"packages.",
+          0, 40, 860);
+    pages_.push_back(p);
+}
+
 void Tool::build_later(const wchar_t* title, const wchar_t* text) {
     Page p;
     p.title = title;
@@ -585,9 +647,7 @@ bool Tool::create_window() {
     build_links();
     build_security();
     build_later(L"Monitor", L"The live monitor (sessions, groups, items, rates, queues) comes with WP-4.10.");
-    build_later(L"Diagnostics",
-                L"The DCOM checker (WP-4.7), pre-flight (WP-4.3), logs (WP-4.6) and the support bundle (WP-4.8) "
-                L"come with their work packages.");
+    build_diagnostics();
     build_later(L"Licence", L"The licence state and loading a licence file come with WP-5.1.");
     for (std::size_t i = 0; i < pages_.size(); ++i) {
         TCITEMW item = {};
@@ -695,6 +755,9 @@ LRESULT CALLBACK Tool::proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_TIMER:
+            if (self != nullptr && wp == kLinkTestTimer) self->on_link_test_tick();
+            return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
             return 0;
