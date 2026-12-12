@@ -14,6 +14,7 @@
 
 #include "../opcsim/opcsim_ids.h"
 #include "cfgtool/actions.h"
+#include "facade/registration.h"
 #include "licence/licence.h"
 #include "opc/opc_da.h"
 #include "service/host.h"
@@ -1478,4 +1479,37 @@ TEST_CASE("service.licence_without_da_refused") {
         }
     }
     run_opcsim(L"-unregserver");
+}
+
+TEST_CASE("service.remove_recorded_registrations") {
+    // WP-5.2: "service remove" also removes the OPC server registrations the
+    // host recorded, so an uninstall leaves none behind (current-user scope
+    // here; the machine scope in manual.setup_as_administrator).
+    DataRoot a;
+    CreateDirectoryW((a.path() + L"\\data").c_str(), nullptr);
+    const GUID clsid = spancom::facade::class_id_for("node-remove-test", L"SpanCOM.RemoveTest.1");
+    spancom::facade::ClassRegistration reg;
+    reg.prog_id = L"SpanCOM.RemoveTest.1";
+    reg.description = L"removal test";
+    reg.local_server = L"\"C:\\nowhere\\spancom.exe\" console";
+    CHECK(spancom::facade::register_class(spancom::facade::Scope::current_user, clsid, reg).ok());
+    const std::wstring key = L"Software\\Classes\\CLSID\\" + spancom::facade::guid_text(clsid);
+    HKEY k = nullptr;
+    CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_READ, &k) == ERROR_SUCCESS);
+    if (k != nullptr) RegCloseKey(k);
+    CHECK(spancom::test::write_all(a.path() + L"\\data\\registered.txt",
+                                   spancom::to_utf8(spancom::facade::guid_text(clsid)) + " SpanCOM.RemoveTest.1\n"));
+    const spancom::Error e = svc::remove_recorded_registrations(a.path(), false);
+    std::printf("    removal: %s\n", e.to_string().c_str());
+    CHECK(e.ok());
+    k = nullptr;
+    CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS);
+    if (k != nullptr) RegCloseKey(k);
+    CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\SpanCOM.RemoveTest.1", 0, KEY_READ, &k) !=
+          ERROR_SUCCESS);
+    CHECK(spancom::test::read_all(a.path() + L"\\data\\registered.txt").empty());
+    // No file: nothing to do, no error.
+    DataRoot b;
+    CHECK(svc::remove_recorded_registrations(b.path(), false).ok());
+    spancom::facade::unregister_class(spancom::facade::Scope::current_user, clsid, reg.prog_id);  // in any case
 }

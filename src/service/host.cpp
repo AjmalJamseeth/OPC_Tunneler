@@ -685,6 +685,10 @@ void Host::remove_stale_registrations(Parts& p, int scope_value) {
     }
 }
 
+Error remove_recorded_registrations(const std::wstring&, bool) {
+    return Error(ErrorCode::internal, "not written yet");  // WP-5.2 sub-task 2
+}
+
 void Host::post_for_tests(std::function<void()> fn) {
     if (parts_) {
         parts_->io->post(std::move(fn));

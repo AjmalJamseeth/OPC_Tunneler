@@ -57,6 +57,12 @@ struct HostOptions {
     std::function<void(const std::string& what)> on_watchdog;
 };
 
+// Removes the OPC server registrations a host recorded in
+// root\data\registered.txt (WP-5.2): with machine true those for the whole
+// computer (service mode; administrator), otherwise the current user's.
+// The file is emptied. Used by "spancom service remove".
+Error remove_recorded_registrations(const std::wstring& root, bool machine);
+
 class Host {
 public:
     explicit Host(HostOptions options);

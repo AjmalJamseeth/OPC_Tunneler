@@ -40,3 +40,4 @@ Decision: ADR-0045 (*provisional*): the setup program is written in the project'
 
 ## Record
 
+- **Sub-task 2, tests before the code** (modern build, empty functions; the setup program already carries its 3.9 MB payload): `17% tests passed, 10 tests failed out of 12`. The two that passed are the PE checks of the new test program; every `setup.*` test and `service.remove_recorded_registrations` failed.
