@@ -1,0 +1,40 @@
+# WP-5.1 — Licence file, feature flags, trial session
+
+- **Phase:** 5, under the owner exception ADR-0043. **Module:** M-14 (licence), used by M-01 (service host), M-07 (connector), M-06 (status item), M-12 (command line), M-13 (tool), M-11 (support bundle). **Requirements:** LIC-001, LIC-002, LIC-003; DGN-001 (the `LicenceState` item).
+- **Branch:** `wp/5.1-licence`. **Depends on:** WP-2.11.
+- **Acceptance (Part 3, 3.6):** TC-601 (valid, altered and expired files: accepted; refused; refused with the reason) and TC-602 (no licence: full function for the session time, then links close with a clear message).
+
+## What changes, in plain words
+
+1. **A licence is a small text file** the owner signs on his own computer. It names the customer, the features (DA for now), the two nodes of the tunnel pair (by the fingerprint pairing already shows) and the expiry date. The product only checks the signature with the public key built into it; nothing goes over the internet.
+2. **`spancom licence load <file>`** checks the file against this node and refuses a bad one with the reason ("the signature does not match: the file was changed after signing", "expired on 2026-11-30", "this licence is for other nodes"). A good one is installed and the running service takes it up within a second.
+3. **Without a licence** the tunnel works fully for 2 hours from the service start. Then each link no licence covers stops, and the status, the `_SpanCOM.LicenceState` item, the log and the audit log say why and what to do. Restarting the service starts a new trial session.
+4. **Feature flags:** a licence without DA does not carry DA sessions (the connector answers "not licensed"; the client side does not offer the remote servers).
+5. **`spancom licence show`**, the tool's Licence tab and the overview show the state; the support bundle includes it.
+6. **Keys:** a test key until the owner gives his public key. A build that trusts the test key says so everywhere, and a release build refuses it. The signing tool `spancom-licence-tool` is built with the tests and never installed.
+
+Decision: ADR-0044 (*provisional*).
+
+## Tests (written first)
+
+- `licence.valid_accepted`, `licence.altered_refused`, `licence.expired_refused_with_reason` (TC-601), `licence.other_node_refused`, `licence.other_key_refused`, `licence.format_limits` (missing and repeated fields, bad header, size, bad signature text), `licence.windows_line_ends`, `licence.feature_flags` (LIC-003; unknown names ignored), `licence.trial_state` (state and text over time; covered links), `licence.expiry_warning`.
+- `connector.not_licensed_refused`: an OPEN on an exposure is answered `TUNNEL_E_NOT_LICENSED` when DA is not licensed, and opens when it is.
+- `service.tc601_licence_states`: a host with a valid licence shows "licensed"; an altered file shows "invalid" with the reason and the trial; an expired one the expiry date.
+- `service.tc602_trial_ends_links` (acceptance): two nodes, no licence, trial of 6 s on the client side: a client reads through the tunnel during the trial; after it the link is stopped, the status names the trial and the next step, `_SpanCOM.LicenceState` says "trial ended", the audit log has the record; a restarted node works again.
+- `service.licence_covers_pair`: both nodes with a pair licence and a trial of 3 s: the link is still up after 6 s.
+- `cli.licence_show_and_load`: show without a licence; load of an altered file refused with the reason (code 1) and nothing installed; load of a valid file installed (code 0); show prints licensee, features, nodes, expiry and the test-key warning.
+- `cfgtool.licence_rows`: overview and Licence tab rows from the licence and the status file.
+- `support.bundle_has_no_secrets` (extended): the bundle has `licence.txt`, and the test key's private half appears nowhere.
+- `cli.later_packages_answer_code_3` changes: `licence show` and `licence load` are no longer "later" (spec-driven change, recorded).
+
+## Sub-tasks
+
+1. Brief, ADR-0043, ADR-0044, progress.
+2. Signing tool and test key; licence module with empty functions; tests (they fail).
+3. Licence module: format, signature, expiry, nodes, flags, trial.
+4. Host, connector, facade item: trial timer, links stopped, flags, status.
+5. Command line, tool, support bundle.
+6. Full run, analysis, result, merge, progress.
+
+## Record
+
