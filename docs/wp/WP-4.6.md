@@ -56,3 +56,4 @@ Decisions: ADR-0038 (*provisional*): file names, sizes and number of old files; 
   INFO    service: stopped
   ```
   Acceptance: `trace: exposure=SpanCOM.TestSim.1 ch=1 READ id=13 bytes=13 -> READ_RESULT bytes=32 result=0x00000000 ms=0`; `READ_RESULT lines: 1 while on, 1 after one more read with the trace off`.
+- **Sub-task 7, commands:** `spancom log tail [--lines N]` and `spancom log trace <progid> on|off [--link <link>]`; `expose list` and the tool's overview show "trace on". `cli.later_packages_answer_code_3` no longer lists the two `log` commands (they are real now). Command-line and tool tests `100% tests passed, 0 tests failed out of 20`.

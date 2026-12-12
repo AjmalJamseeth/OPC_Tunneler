@@ -306,6 +306,7 @@ std::vector<Row> overview(const std::wstring& root_in, const std::wstring& servi
         std::string value = x.server + " on " + x.link + ", " + (x.read_only ? "read-only" : "read-write");
         if (x.buffer.enabled) value += ", buffer " + std::to_string(x.buffer.max_mb) + " MiB";
         if (x.has_rules) value += ", item rules";
+        if (x.trace) value += ", trace on";  // WP-4.6
         rows.push_back({"Exposure", value});
     }
     for (const config::Remote& r : cfg.remotes) {

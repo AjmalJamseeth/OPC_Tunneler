@@ -184,7 +184,10 @@ const Group kGroups[] = {
     {"test",
      "  spancom test servers\n"
      "  spancom test browse|read|subscribe|write   (WP-4.9)\n"},
-    {"log", "  spancom log tail|trace             (WP-4.6)\n"},
+    {"log",
+     "  spancom log tail [--lines <n>]     (the last lines of the service log; 50 by default)\n"
+     "  spancom log trace <progid> on|off [--link <link>]\n"
+     "                                     (the protocol trace of an exposure; applies while running)\n"},
     {"support", "  spancom support bundle             (WP-4.8)\n"},
     {"licence", "  spancom licence show|load          (WP-5.1)\n"},
 };
@@ -268,8 +271,8 @@ const std::vector<Spec>& specs() {
         {L"test", L"read", {}, {}, {}, 0, "WP-4.9 (test client)"},
         {L"test", L"subscribe", {}, {}, {}, 0, "WP-4.9 (test client)"},
         {L"test", L"write", {}, {}, {}, 0, "WP-4.9 (test client)"},
-        {L"log", L"tail", {}, {}, {}, 0, "WP-4.6 (logs with rotation)"},
-        {L"log", L"trace", {}, {}, {}, 0, "WP-4.6 (trace per exposure)"},
+        {L"log", L"tail", {}, {L"--lines"}, {}, 0, nullptr},
+        {L"log", L"trace", {}, {L"--link"}, {}, 2, nullptr},
         {L"support", L"bundle", {}, {}, {}, 0, "WP-4.8 (support bundle)"},
         {L"licence", L"show", {}, {}, {}, 0, "WP-5.1 (licence)"},
         {L"licence", L"load", {}, {}, {}, 0, "WP-5.1 (licence)"},
@@ -593,6 +596,7 @@ int cmd_expose(const Command& c) {
         for (const config::Exposure& x : cfg.exposures) {
             std::string line = x.link + "  " + x.server + "  " + (x.read_only ? "read-only" : "read-write");
             line += x.buffer.enabled ? "  buffer " + std::to_string(x.buffer.max_mb) + " MiB" : "  no buffer";
+            if (x.trace) line += "  trace on";  // WP-4.6
             c.say(line);
             if (x.has_rules) {
                 c.say("    browse: " + join(x.rules.browse));
@@ -945,12 +949,75 @@ int cmd_firewall(const Command& c, bool apply) {
     return code;
 }
 
+// ---------------------------------------------------------------- log (WP-4.6)
+
+int cmd_log_tail(const Command& c) {
+    std::uint64_t n = 50;
+    if (c.has(L"--lines") && (!parse_number(c.opt(L"--lines"), 100000, &n) || n == 0)) {
+        return usage(c.out, c.group, "--lines must be a whole number from 1 to 100000");
+    }
+    const std::wstring path = c.root + L"\\data\\logs\\spancom.log";
+    // The file is at most 10 MiB (ADR-0038); a little more is allowed.
+    Result<std::string> text = config::read_file(path, 12u * 1024u * 1024u);
+    if (!text.ok()) {
+        return fail(c, "no service log yet: " + to_utf8(path) + " (" + text.error().to_string() + ")");
+    }
+    std::vector<std::string> lines;
+    std::string line;
+    for (char ch : text.value()) {
+        if (ch == '\n') {
+            lines.push_back(line);
+            line.clear();
+        } else if (ch != '\r') {
+            line += ch;
+        }
+    }
+    if (!line.empty()) lines.push_back(line);
+    const std::size_t from = lines.size() > n ? lines.size() - static_cast<std::size_t>(n) : 0;
+    for (std::size_t i = from; i < lines.size(); ++i) c.say(lines[i]);
+    return kExitOk;
+}
+
+int cmd_log_trace(const Command& c) {
+    const std::string server = to_utf8(c.positional[0]);
+    const std::wstring state = c.positional[1];
+    if (state != L"on" && state != L"off") {
+        return usage(c.out, c.group, "the trace is switched \"on\" or \"off\"");
+    }
+    config::Config cfg;
+    Error e = load_config(c, &cfg);
+    if (!e.ok()) {
+        return fail(c, e);
+    }
+    const std::string link = c.opt_utf8(L"--link");
+    std::vector<std::string> links;
+    for (config::Exposure& x : cfg.exposures) {
+        if (x.server == server && (link.empty() || x.link == link)) {
+            x.trace = state == L"on";
+            links.push_back(x.link);
+        }
+    }
+    if (links.empty()) {
+        return fail(c, "\"" + server + "\" is not exposed" + (link.empty() ? "" : " on link \"" + link + "\""));
+    }
+    e = save_config(c, cfg);
+    if (!e.ok()) {
+        return fail(c, e);
+    }
+    for (const std::string& l : links) {
+        c.say("trace " + to_utf8(state) + " for " + server + " on link " + l +
+              " (a running service applies it within a second; the trace is data\\logs\\trace.log)");
+    }
+    return kExitOk;
+}
+
 int dispatch(const Command& c) {
     if (c.group == L"service") return c.sub == L"firewall" ? cmd_firewall(c, true) : cmd_service(c);
     if (c.group == L"config") return cmd_config(c);
     if (c.group == L"pair") return pair_command(c);
     if (c.group == L"expose") return cmd_expose(c);
     if (c.group == L"remote") return cmd_remote(c);
+    if (c.group == L"log") return c.sub == L"tail" ? cmd_log_tail(c) : cmd_log_trace(c);
     if (c.group == L"check") {
         if (c.sub == L"preflight") return cmd_check_preflight(c);
         if (c.sub == L"firewall") return cmd_firewall(c, false);
