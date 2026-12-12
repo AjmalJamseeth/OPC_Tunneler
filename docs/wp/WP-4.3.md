@@ -63,4 +63,46 @@ Decisions: ADR-0034 (*provisional*).
 
 ## Result
 
-(filled in at the end)
+**12 December 2026: acceptance met on the build laptop for TC-502 (code) and TC-503.** TC-501 (timed pairing on two machines) and the administrator run of TC-502 are owner items.
+
+Before the implementation the new tests failed: `0% tests passed, 7 tests failed out of 7`.
+
+**What the pre-flight check found on the build laptop:**
+- every OPC proxy/stub is registered in both views;
+- an exposed server that is not installed is a problem, with its remedy;
+- the first run showed a defect of the check itself, now fixed: `IConnectionPointContainer` is registered by Windows as a bare file name (`combase.dll`), and the check looked for it in the current folder instead of the system folder.
+
+**Test changes (disclosed):**
+- `cli.later_packages_answer_code_3` no longer lists `check preflight`, as ADR-0033 point 3 provides;
+- `cli.preflight_and_firewall` now starts Windows sockets: without them its free-port helper returned 0, so the check used the default port 4855.
+
+**Full run, reported as it happened:**
+1. `build.cmd full`:
+   ```
+   ===== modern-com32: configure, build, test
+   100% tests passed, 0 tests failed out of 7
+   ===== legacy: configure, build, test
+   99% tests passed, 2 tests failed out of 325
+     294 - connector.tc212_audit_failure_refuses_writes (Failed)   first open of the test server
+     309 - facade.tc407_hung_server (SEGFAULT)                     first open of the test server
+   BUILD OR TEST FAILED
+   ```
+2. Remaining steps by hand, with the same commands:
+   ```
+   ===== legacy: test re-run without rebuilding
+   99% tests passed, 2 tests failed out of 325      (the same two)
+   ===== modern: configure, build, test
+   99% tests passed, 1 tests failed out of 325      (connector.tc212..., first open)
+   ===== modern-asan: configure, build, test
+   99% tests passed, 1 tests failed out of 325      (connector.tc212..., first open)
+   ```
+3. Then `ctest -R "^connector\."` alone: `89% tests passed, 2 tests failed out of 18`.
+   - The failures were now `connector.queued_write_dropped_on_link_loss` (23.5 s) and `connector.tc209_read_only_exposure` (13.2 s), each on its first open of the test server.
+   - TC-212 passed in 0.53 s.
+
+   **Every failure is the first open of the test server timing out.** The delay hits whichever test happens to start the server, and it has grown since the investigation (`docs/reviews/FIX-test-server-start-delay.md`). No WP-4.3 code is in that path, and no test was changed.
+4. The first analysis build found C6031 (an ignored `StringFromGUID2` result) and C28020 (the listener-table size call), both in the new pre-flight code, and both are fixed. After the fix:
+   - all three analysis builds are clean;
+   - the WP-4.3, command-line and tool tests pass in both builds: `100% tests passed, 0 tests failed out of 23`.
+
+**Consequence:** until the owner decides (a) or (b) in "Owner actions open", the full run on this laptop cannot give a clean result. The continuous run stops after this merge.

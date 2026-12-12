@@ -50,7 +50,7 @@ Finding make(const char* area, const std::string& subject, Severity s, const std
 
 std::wstring guid_text(const GUID& g) {
     wchar_t buf[64] = {};
-    StringFromGUID2(g, buf, 64);
+    if (StringFromGUID2(g, buf, 64) == 0) return std::wstring();
     return buf;
 }
 
@@ -438,11 +438,15 @@ Finding check_port(const std::string& link, const std::string& address, std::uin
             // Who holds it (IPv4 listeners).
             std::string holder = "another program";
             std::string exe;
-            ULONG size = 0;
-            GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
-            std::vector<BYTE> buf(size + 1024);
-            size = static_cast<ULONG>(buf.size());
-            if (GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) == NO_ERROR) {
+            // The listener table; grown once when the first size is too small.
+            std::vector<BYTE> buf(64 * 1024);
+            ULONG size = static_cast<ULONG>(buf.size());
+            DWORD got = GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+            if (got == ERROR_INSUFFICIENT_BUFFER && size > buf.size() && size < 16u * 1024u * 1024u) {
+                buf.resize(size);
+                got = GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+            }
+            if (got == NO_ERROR) {
                 const MIB_TCPTABLE_OWNER_PID* t = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buf.data());
                 for (DWORD i = 0; i < t->dwNumEntries; ++i) {
                     if (ntohs(static_cast<u_short>(t->table[i].dwLocalPort)) != port) continue;

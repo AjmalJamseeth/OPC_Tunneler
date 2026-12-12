@@ -2,20 +2,18 @@
 
 ## Current position
 
-**12 December 2026: Phase 4 under way (owner: "Continue phase 4", ADR-0032). WP-4.1 (command line) and WP-4.2 (configuration tool) finished and merged.**
+**12 December 2026: WP-4.1, WP-4.2 and WP-4.3 finished and merged. Stopped: the full test run on the build laptop needs your decision first (see below).**
 
-- **Now:** WP-4.3 (pairing wizard, firewall rule, pre-flight check; CFG-004 to CFG-006) on branch `wp/4.3-pairing-wizard`. Sub-tasks (brief `docs/wp/WP-4.3.md`):
-  - [x] 1. Brief, ADR-0034, progress.
-  - [x] 2. Tests, with empty pre-flight and firewall functions (7 tests: `0% tests passed, 7 tests failed out of 7`; plus the administrator test `manual.tc502_firewall_apply`).
-  - [x] 3. Pre-flight library and `check preflight` (5 `preflight.*` pass; the firewall half of `cli.preflight_and_firewall` waits for sub-task 4).
-  - [x] 4. Firewall rule: `check firewall`, `service firewall` (18 of 18 `preflight.*` and `cli.*` pass; TC-502 is the administrator test in `run-as-service.cmd`).
-  - [x] 5. Wizard in the tool (Pairing tab as numbered steps with file summary and link test; firewall and pre-flight buttons on Role and service, Exposures, Diagnostics; 23 of 23 related tests pass).
-  - [ ] 6. Full run, results, merge; owner items TC-501 and TC-502.
-- **Next action:** sub-task 6 (full run).
-- **Just finished:** investigation `fix/test-server-start-delay`. The test failures come from Windows' slow start of the test server on this laptop, not from our code. Your decision (a) or (b) is in "Owner actions open".
+- **Now:** stopped, waiting for the owner. When Windows starts the test OPC server for a test, it now sometimes takes 10 to 23 seconds (up to 11 seconds in the measurement). Whichever test happens to start it then fails on its first open; in the WP-4.3 runs that was TC-212, TC-407, TC-209 and the queued-write test. No product code is involved, and every test passes when run again on its own. While this lasts, no full run is clean, and every further package needs one.
+- **Your decision (2 minutes):** "Slow start of the test OPC server" in "Owner actions open": (a) a Kaspersky exclusion for the build folder (recommended), or (b) raise the tests' wait for the first start of the test server to 30 seconds.
+- **Next action:** after your reply:
+  - (a): repeat the start-time measurement;
+  - (b): raise the start wait (with a decision record).
+
+  Then run the full run, and continue with WP-4.4 (changes applied while running) on branch `wp/4.4-live-changes`.
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; the allow-list fix.
-- **Last full run (WP-4.2 merge):** legacy 318/318, AddressSanitizer 318/318, modern-com32 7/7, all analysis builds clean. Modern: 317/318. TC-212 fails in the full modern run because of the test-server start delay now being investigated; it passes on its own. Details in `docs/wp/WP-4.2.md`.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; WP-4.2; WP-4.3; the allow-list fix.
+- **Last full run (WP-4.3 merge):** modern-com32 7/7; legacy 323/325, modern 324/325, AddressSanitizer 324/325, every failure the first open of the test server timing out (see the decision below); all analysis builds clean; WP-4.3 tests 23/23 in both builds. Details are in `docs/wp/WP-4.3.md`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -36,6 +34,12 @@
 
 ## Owner actions open
 
+- **Pairing wizard on two machines, TC-501 (with the lab runs; about 15 minutes; time yourself).** On two machines with the WP-4.2 copies of `spancom.exe` and `spancom-cfg.exe`, follow Part 2, 7.3 using only the tool's Pairing tab:
+  - on the server machine: Pre-flight check, export, Show and Apply firewall rule;
+  - on the client machine: Read the file, compare the fingerprint, Import, start the service, Test link.
+
+  Note the minutes from the start to "The link is up". TC-501 passes under 15 minutes. Tell the next session the time and anything that was unclear.
+- **Firewall rule, TC-502 (with the service-mode run).** It is now part of `tests\serviceun-as-service.cmd` (administrator): the rule is applied, read back (port and program) and removed. `RESULT: PASS` covers it.
 - **Configuration tool on the oldest and newest systems, WP-4.2 (with the lab runs; about 5 minutes per machine).** Copy `build\legacy\src\cfgtool\Release\spancom-cfg.exe` and `build\legacy\src\service\Release\spancom.exe` to the Server 2008 SP2 machine, and the `build\modern` pair to a modern machine. On each:
   1. In a command prompt, run `spancom-cfg --self-test --data C:\SpanComTest`, then `echo %errorlevel%`. It must show `0`.
   2. Run `spancom-cfg --data C:\SpanComTest` and look at each tab. Press "status" on "Role and service" and check that the "Equivalent command" box shows the command.
