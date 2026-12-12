@@ -5,7 +5,9 @@
 #include <shlobj.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <chrono>
+#include <map>
 
 #include "connector/connector.h"
 #include "core/config_diff.h"
@@ -16,6 +18,7 @@
 #include "core/version.h"
 #include "facade/facade.h"
 #include "facade/registration.h"
+#include "licence/licence.h"
 #include "link/link.h"
 #include "link/mux.h"
 #include "link/timer.h"
@@ -108,6 +111,33 @@ struct ExposureTable {
     }
 };
 
+// What other threads read of the licence (WP-5.1): the connector for every
+// OPEN (the DA flag), the status items for their link. The supervisor writes.
+struct LicenceView {
+    std::mutex mutex;
+    std::uint32_t features = licence::kAllFeatures;
+    std::map<std::string, std::string> link_text;
+
+    bool allows(const char* feature) {
+        const std::uint32_t flag = licence::parse_features(feature, nullptr);
+        std::lock_guard<std::mutex> lock(mutex);
+        return flag != 0 && (features & flag) == flag;
+    }
+    void set_features(std::uint32_t f) {
+        std::lock_guard<std::mutex> lock(mutex);
+        features = f;
+    }
+    void set_text(const std::string& link, const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex);
+        link_text[link] = text;
+    }
+    std::string text(const std::string& link) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto it = link_text.find(link);
+        return it == link_text.end() ? std::string("not checked") : it->second;
+    }
+};
+
 bool exists(const std::wstring& path) {
     return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
@@ -187,6 +217,11 @@ struct Host::Parts {
         std::shared_ptr<facade::Facade> facade;           // client-side role
         std::shared_ptr<ExposureTable> exposures;         // server-side role (WP-4.4)
         std::string start_error;
+        // WP-5.1: the pinned peer, what the licence says of this link, and
+        // whether the end of the trial stopped it.
+        std::string peer_fingerprint;
+        std::string licence_text;
+        bool trial_stopped = false;
     };
     HRESULT com_init = E_FAIL;
     std::vector<DWORD> class_cookies;  // class objects registered with COM
@@ -203,6 +238,13 @@ struct Host::Parts {
     std::uint64_t config_stamp = 0;
     std::string config_error;
     std::vector<std::string> restart_needed;
+    // WP-5.1 (LIC-001..003, ADR-0044): the licence as checked at the start
+    // and whenever licence.lic changes, the trial clock of this run, and what
+    // other threads read of it.
+    licence::NodeLicence licence;
+    std::uint64_t licence_stamp = 0;
+    std::unique_ptr<licence::Trial> trial;
+    std::shared_ptr<LicenceView> licence_view = std::make_shared<LicenceView>();
     // WP-4.6 (DGN-002, DGN-003, ADR-0038): the service log (file, and the
     // event log in service mode) and the protocol trace, each written by
     // its own writer thread. Declared last: destroyed first, after the
@@ -339,6 +381,13 @@ Error Host::start() {
         },
         *p->pending);
 
+    // 4b. The licence (WP-5.1, ADR-0044). The trial clock starts now.
+    p->trial.reset(new licence::Trial(now_ms(), std::min<std::uint64_t>(options_.trial_ms, licence::kTrialMs)));
+    p->licence_stamp = file_stamp(licence_path());
+    p->licence = licence::check_node(licence_path(), p->identity->fingerprint(), licence::today_utc(),
+                                     licence::product_public_key());
+    p->licence_view->set_features(licence::features_in_force(p->licence, false));
+
     // 5. Threads.
     p->winsock.reset(new transport::WinsockScope);
     if (!p->winsock->ok()) {
@@ -421,6 +470,11 @@ Error Host::start() {
                 cs.trace_enabled = [traced](const std::wstring& x) { return traced->traced(x); };
                 cs.trace = [trace_log](const std::string& line) { trace_log->info("trace", line); };
             }
+            {
+                // The licence flag, last of the checks (LIC-003, WP-5.1).
+                std::shared_ptr<LicenceView> view = p->licence_view;
+                cs.licensed = [view](const char* feature) { return view->allows(feature); };
+            }
             cs.peer = from_utf8(cl.name);
             cs.buffer_dir = root_ + L"\\data\\buffer";  // WP-3.3
             std::shared_ptr<ExposureTable> table = lp.exposures;
@@ -437,13 +491,19 @@ Error Host::start() {
             // What the status items show: this link and its channel layer (WP-4.5).
             std::weak_ptr<link::Link> wl = lp.link;
             std::weak_ptr<link::Mux> wm = lp.mux;
-            lp.facade->set_status_source([wl, wm] {
+            std::shared_ptr<LicenceView> view = p->licence_view;  // LicenceState (WP-5.1)
+            const std::string name = cl.name;
+            lp.facade->set_status_source([wl, wm, view, name] {
                 std::shared_ptr<link::Link> l = wl.lock();
                 if (!l) return facade::StatusSnapshot();
                 std::shared_ptr<link::Mux> m = wm.lock();
-                return facade::status_of(l->status(), m ? m->queued_total() : 0, link::TimerService::now_ms());
+                facade::StatusSnapshot s =
+                    facade::status_of(l->status(), m ? m->queued_total() : 0, link::TimerService::now_ms());
+                s.licence_state = view->text(name);
+                return s;
             });
         }
+        lp.peer_fingerprint = cl.peer_fingerprint;
         lp.mux->attach(lp.link, cl.mode == config::LinkMode::dial);
         const Error le = lp.link->start();
         if (!le.ok()) {
@@ -467,6 +527,7 @@ Error Host::start() {
     }
     p->log->info("service", "started: node " + p->config.node_name + ", " + config::role_name(p->config.role) +
                                 ", build " + version::full() + ", data folder " + to_utf8(root_));
+    log_licence(*p, "at start");
 
     // 8. Supervisor.
     parts_ = std::move(p);
@@ -535,6 +596,11 @@ Error Host::start_facades(Parts& p) {
             if (l.name == r.link) lp = &l;
         }
         if (lp == nullptr || !lp->facade) continue;
+        if ((licence::features_in_force(p.licence, false) & licence::kDA) == 0) {
+            // The licence does not include DA (LIC-003, WP-5.1).
+            p.notes.push_back("the licence does not include DA: the remote server " + r.server + " is not offered");
+            continue;
+        }
         const std::wstring prog = from_utf8(r.local_progid.empty() ? r.server : r.local_progid);
         const GUID clsid = facade::class_id_for(p.config.node_name, prog);
         facade::ClassRegistration reg;
@@ -631,6 +697,7 @@ void Host::supervise() {
         parts_->io->post([this] { io_beat_ms_ = now_ms(); });
         parts_->timers->schedule(0, [this] { timer_beat_ms_ = now_ms(); });
         check_config();
+        check_licence();
         write_status();
         check_watchdog();
         std::unique_lock<std::mutex> lock(mutex_);
@@ -703,6 +770,87 @@ void Host::check_config() {
     }
 }
 
+// WP-5.1 (LIC-001..003, ADR-0044). Runs on the supervisor thread, which alone
+// changes the licence fields after the start; no lock is held while a link
+// is stopped.
+void Host::check_licence() {
+    Parts& p = *parts_;
+    const std::uint64_t stamp = file_stamp(licence_path());
+    if (stamp != p.licence_stamp) {
+        p.licence_stamp = stamp;
+        p.licence = licence::check_node(licence_path(), p.identity->fingerprint(), licence::today_utc(),
+                                        licence::product_public_key());
+        log_licence(p, "changed");
+        if (p.audit) {
+            append_soon(p.audit, security::AuditLog::line(
+                                     "licence", {{"event", "file changed"},
+                                                 {"state", p.licence.valid ? "valid" : "not valid"},
+                                                 {"licensee", p.licence.licence.licensee},
+                                                 {"reason", p.licence.problem}}));
+        }
+    }
+    const std::uint64_t now = now_ms();
+    const bool ended = p.trial->ended(now);
+    p.licence_view->set_features(licence::features_in_force(p.licence, ended));
+    const std::vector<security::AuthorisedPeer> authorised = p.peers->list();
+    for (Parts::LinkPart& lp : p.links) {
+        // The link's peer: the one connected, or those it may connect to.
+        std::vector<std::string> peers;
+        const link::LinkStatus st = lp.link->status();
+        if (!st.peer_fingerprint.empty()) {
+            peers.push_back(st.peer_fingerprint);
+        } else {
+            peers.push_back(lp.peer_fingerprint);
+            for (const security::AuthorisedPeer& a : authorised) {
+                if (a.link == lp.name) peers.push_back(a.fingerprint);
+            }
+        }
+        const bool covered = licence::link_covered(p.licence, peers);
+        lp.licence_text = lp.trial_stopped ? std::string("trial ended")
+                                           : licence::link_state_text(p.licence, covered, *p.trial, now);
+        p.licence_view->set_text(lp.name, lp.licence_text);
+        if (!ended || covered || lp.trial_stopped) continue;
+        // The end of the trial session (LIC-002, TC-602): the link stops with
+        // the reason; the host, the status items and the tools run on.
+        lp.trial_stopped = true;
+        lp.licence_text = "trial ended";
+        p.licence_view->set_text(lp.name, lp.licence_text);
+        const std::string message = licence::trial_ended_message(*p.trial);
+        lp.start_error = message;
+        p.log->error("licence", "link " + lp.name + ": " + message);
+        if (p.audit) {
+            append_soon(p.audit,
+                        security::AuditLog::line("licence", {{"link", lp.name}, {"event", "trial ended"}}));
+        }
+        lp.link->stop();
+        // Link::stop() reports no state change: the channel layer, the
+        // facade and the connector are told here, as for a link going down.
+        const link::Link::Handlers lh = lp.mux->link_handlers();
+        if (lh.on_state) lh.on_state(link::LinkState::closed, message);
+    }
+}
+
+void Host::log_licence(Parts& p, const char* when) {
+    const licence::NodeLicence& n = p.licence;
+    if (n.valid) {
+        std::string text = std::string("licence (") + when + "): licensed to " + n.licence.licensee + " (" +
+                           licence::feature_text(n.licence.features) + "), " +
+                           (n.licence.expires.empty() ? std::string("no expiry") : "until " + n.licence.expires);
+        if (n.days_left >= 0 && n.days_left <= licence::kWarnDays) {
+            p.log->warning("licence", text + ": expires in " + std::to_string(n.days_left) + " days");
+        } else {
+            p.log->info("licence", text);
+        }
+    } else {
+        p.log->warning("licence", std::string("licence (") + when + "): " +
+                                      (n.present ? "the licence file is refused: " + n.problem
+                                                 : std::string("no licence installed")) +
+                                      "; links no licence covers run for the trial session of " +
+                                      licence::duration_text(p.trial->length_ms()) + " from the service start");
+    }
+    if (n.test_key) p.log->warning("licence", licence::kTestKeyWarning);
+}
+
 void Host::check_watchdog() {
     const std::uint64_t now = now_ms();
     std::string what;
@@ -761,7 +909,8 @@ void Host::write_status() {
         json::Value l = json::Value::make_object();
         l.set("name", str(lp.name));
         l.set("mode", str(config::link_mode_name(lp.mode)));
-        l.set("state", str(link::link_state_name(st.state)));
+        l.set("state", str(lp.trial_stopped ? "stopped" : link::link_state_name(st.state)));
+        l.set("licence", str(lp.licence_text));  // WP-5.1
         l.set("port", json::Value::make_integer(lp.link->listen_port()));
         l.set("peer_node", str(st.peer_node_id));
         l.set("peer_fingerprint", str(st.peer_fingerprint));
@@ -807,6 +956,26 @@ void Host::write_status() {
     json::Value restart = json::Value::make_array();
     for (const std::string& r : parts_->restart_needed) restart.push_back(str(r));
     doc.set("restart_needed", std::move(restart));
+    // WP-5.1 (ADR-0044): the licence in force and the trial clock.
+    {
+        const licence::NodeLicence& n = parts_->licence;
+        const std::uint64_t now = now_ms();
+        const bool ended = parts_->trial->ended(now);
+        json::Value lic = json::Value::make_object();
+        lic.set("state", str(n.valid ? "licensed" : ended ? "trial ended" : "trial"));
+        lic.set("problem", str(n.problem));
+        if (!n.licence.id.empty()) {
+            lic.set("id", str(n.licence.id));
+            lic.set("licensee", str(n.licence.licensee));
+            lic.set("features", str(licence::feature_text(n.licence.features)));
+            lic.set("expires", str(n.licence.expires.empty() ? std::string("never") : n.licence.expires));
+        }
+        lic.set("days_left", json::Value::make_integer(n.days_left));
+        lic.set("trial_length_s", json::Value::make_integer(static_cast<std::int64_t>(parts_->trial->length_ms() / 1000)));
+        lic.set("trial_left_s", json::Value::make_integer(static_cast<std::int64_t>(parts_->trial->left_ms(now) / 1000)));
+        lic.set("test_key", json::Value::make_bool(n.test_key));
+        doc.set("licence", std::move(lic));
+    }
     // Facade (M-06) and connector (M-07) follow in WP-2.1 and WP-2.2.
     config::write_file_atomic(status_path(), json::write(doc), std::wstring());
 }

@@ -13,6 +13,7 @@
 #include "core/version.h"
 #include "diag/dcom_check.h"
 #include "diag/preflight.h"
+#include "licence/licence.h"
 #include "security/identity.h"
 #include "service/service_control.h"
 
@@ -328,6 +329,15 @@ Result<BundleReport> write_support_bundle(const std::wstring& root, const std::w
     for (const std::string& l : report.left_out) about += "  " + l + "\r\n";
     e = zip.add("about.txt", redact(about, keep));
     report.entries.push_back("about.txt");
+    // The licence as this node checks it (WP-5.1, ADR-0044 point 9). It holds
+    // no secret: the signature is public and the signing key is never on a
+    // node.
+    if (e.ok()) {
+        std::string lic;
+        for (const std::string& line : licence::report_lines(root)) lic += line + "\r\n";
+        e = zip.add("licence.txt", redact(lic, keep));
+        report.entries.push_back("licence.txt");
+    }
 
     // The files, each redacted (ADR-0040 point 4).
     std::vector<std::pair<std::wstring, std::string>> files = {

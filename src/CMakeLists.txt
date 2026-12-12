@@ -1,6 +1,7 @@
 add_subdirectory(core)
 add_subdirectory(codec)
 add_subdirectory(security)
+add_subdirectory(licence)
 add_subdirectory(transport)
 add_subdirectory(link)
 add_subdirectory(opc)

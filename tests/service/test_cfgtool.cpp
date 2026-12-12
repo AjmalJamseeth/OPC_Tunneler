@@ -313,3 +313,54 @@ TEST_CASE("cfgtool.monitor_rows") {
     CHECK(has_row(rows, "Service", "not running"));
     CHECK(!has_row(rows, "Link", "round trip"));
 }
+
+TEST_CASE("cfgtool.licence_rows") {
+    // WP-5.1 (Part 2, 7.1 "Licence"): the Licence tab and the overview row,
+    // from the licence file, and from the running service's status.
+    DataRoot root;
+    const std::string fp = spancom::test::make_identity(root, "node-a");
+    CHECK(spancom::test::write_config(root, spancom::test::listen_config("node-a", 4855, std::string())));
+    std::vector<tool::Row> rows = tool::licence_rows(root.path());
+    print_rows(rows);
+    CHECK(has_row(rows, "Licence", "no licence"));
+    CHECK(has_row(rows, "This node", fp));
+    rows = tool::overview(root.path(), L"SpanComNoSuchService-WP51");
+    CHECK(has_row(rows, "Licence", "trial"));
+    CHECK(tool::command_text(tool::licence_load(L"C:\\orders\\site a.lic")).find(L"licence load") !=
+          std::wstring::npos);
+    const std::string good = spancom::test::test_licence({fp, std::string(64, 'b')});
+    if (good.empty()) {
+        std::printf("    this build trusts another licence key: nothing more to check\n");
+        return;
+    }
+    CHECK(has_row(tool::licence_rows(root.path()), "Warning", "test licence key: not for release"));
+    CHECK(spancom::test::write_all(root.path() + L"\\licence.lic", good));
+    rows = tool::licence_rows(root.path());
+    print_rows(rows);
+    CHECK(has_row(rows, "Licence", "valid"));
+    CHECK(has_row(rows, "Licensee", "Example plant"));
+    CHECK(has_row(rows, "Features", "DA"));
+    CHECK(has_row(rows, "Nodes", std::string(64, 'b')));
+    CHECK(has_row(rows, "Expires", "2099-12-31"));
+    rows = tool::overview(root.path(), L"SpanComNoSuchService-WP51");
+    CHECK(has_row(rows, "Licence", "licensed to Example plant"));
+    // The running service's view: the trial time left, or that it ended.
+    CreateDirectoryW((root.path() + L"\\data").c_str(), nullptr);
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    const unsigned long long now = (static_cast<unsigned long long>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    CHECK(spancom::test::write_all(root.path() + L"\\data\\status.json",
+                                   "{ \"state\": \"running\", \"written_utc\": " + std::to_string(now) +
+                                       ", \"links\": [], \"licence\": { \"state\": \"trial ended\", "
+                                       "\"problem\": \"no licence file\", \"trial_left_s\": 0 } }"));
+    rows = tool::overview(root.path(), L"SpanComNoSuchService-WP51");
+    print_rows(rows);
+    CHECK(has_row(rows, "Licence", "trial ended"));
+    CHECK(has_row(rows, "Licence", "load a licence"));
+    CHECK(has_row(tool::licence_rows(root.path()), "Service", "trial ended"));
+    CHECK(spancom::test::write_all(root.path() + L"\\data\\status.json",
+                                   "{ \"state\": \"running\", \"written_utc\": " + std::to_string(now) +
+                                       ", \"links\": [], \"licence\": { \"state\": \"trial\", "
+                                       "\"problem\": \"no licence file\", \"trial_left_s\": 3600 } }"));
+    CHECK(has_row(tool::overview(root.path(), L"SpanComNoSuchService-WP51"), "Licence", "trial: 1 h left"));
+}

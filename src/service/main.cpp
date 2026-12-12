@@ -1,7 +1,8 @@
 // SpanCOM OPC Tunneler executable (M-01, WP-2.11; M-12, WP-4.1).
 //
 //   spancom version
-//   spancom console   [--data <folder>]       the host in this console window
+//   spancom console   [--data <folder>] [--trial-seconds <n>]
+//                                             the host in this console window
 //   spancom service   [--data <folder>]       entered by the Service Control Manager
 //   spancom <group> <command> ...             the command line (src/cli, ADR-0033)
 //   spancom help [<group>]
@@ -31,6 +32,7 @@ struct Args {
     std::wstring account;
     std::wstring password;
     std::wstring name = svc::kServiceName;
+    std::uint64_t trial_ms = 0;  // 0: the full trial (WP-5.1)
     bool ok = true;
 };
 
@@ -54,6 +56,15 @@ Args parse(int argc, wchar_t** argv) {
             a.password = v;
         } else if (k == L"--name") {
             a.name = v;
+        } else if (k == L"--trial-seconds") {
+            // A shorter trial session for tests and demonstrations (ADR-0044
+            // point 6); never longer than the 2 hours of LIC-002.
+            const long s = std::wcstol(v.c_str(), nullptr, 10);
+            if (s < 1 || s > 7200) {
+                a.ok = false;
+            } else {
+                a.trial_ms = static_cast<std::uint64_t>(s) * 1000u;
+            }
         } else {
             a.ok = false;
         }
@@ -84,6 +95,7 @@ BOOL WINAPI on_console_event(DWORD type) {
 int run_console(const Args& a) {
     svc::HostOptions o;
     o.data_root = a.data;
+    if (a.trial_ms != 0) o.trial_ms = a.trial_ms;
     svc::Host host(o);
     std::printf("%s\ndata folder: %s\n", spancom::version::full().c_str(),
                 spancom::to_utf8(host.data_root()).c_str());

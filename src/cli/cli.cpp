@@ -195,7 +195,9 @@ const Group kGroups[] = {
      "                                     (the protocol trace of an exposure; applies while running)\n"},
     {"support",
      "  spancom support bundle [--file <zip>]  (configuration, logs, versions and checks; never keys or tokens)\n"},
-    {"licence", "  spancom licence show|load          (WP-5.1)\n"},
+    {"licence",
+     "  spancom licence show               (the licence, this node's fingerprint, the trial time left)\n"
+     "  spancom licence load <file>        (checked against this node first; a bad file is refused)\n"},
 };
 
 const char* const kCommon =
@@ -221,7 +223,7 @@ int usage(std::string* out, const std::wstring& group, const std::string& proble
     if (g != nullptr) {
         out->append(g->usage);
     } else {
-        out->append("  spancom version\n  spancom console [--data <folder>]\n");
+        out->append("  spancom version\n  spancom console [--data <folder>] [--trial-seconds <n>]\n");
         for (const Group& each : kGroups) {
             out->append(each.usage);
         }
@@ -280,8 +282,8 @@ const std::vector<Spec>& specs() {
         {L"log", L"tail", {}, {L"--lines"}, {}, 0, nullptr},
         {L"log", L"trace", {}, {L"--link"}, {}, 2, nullptr},
         {L"support", L"bundle", {}, {L"--file"}, {}, 0, nullptr},
-        {L"licence", L"show", {}, {}, {}, 0, "WP-5.1 (licence)"},
-        {L"licence", L"load", {}, {}, {}, 0, "WP-5.1 (licence)"},
+        {L"licence", L"show", {}, {}, {}, 0, nullptr},
+        {L"licence", L"load", {}, {}, {}, 1, nullptr},
     };
     return s;
 }
@@ -1049,6 +1051,7 @@ int dispatch(const Command& c) {
     if (c.group == L"remote") return cmd_remote(c);
     if (c.group == L"log") return c.sub == L"tail" ? cmd_log_tail(c) : cmd_log_trace(c);
     if (c.group == L"support") return cmd_support_bundle(c);
+    if (c.group == L"licence") return licence_command(c);  // WP-5.1
     if (c.group == L"check") {
         if (c.sub == L"preflight") return cmd_check_preflight(c);
         if (c.sub == L"firewall") return cmd_firewall(c, false);

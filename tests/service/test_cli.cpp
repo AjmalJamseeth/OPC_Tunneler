@@ -153,21 +153,14 @@ TEST_CASE("cli.help_and_usage") {
 }
 
 TEST_CASE("cli.later_packages_answer_code_3") {
-    // ADR-0033: the commands of later packages exist and name the package.
-    struct Later {
-        std::initializer_list<std::wstring> words;
-        const char* wp;
-    };
+    // ADR-0033: the commands of later packages named their package with code
+    // 3. WP-5.1 brought the last of them (licence show and load), so no
+    // command answers 3 any more (changed with WP-5.1; ADR-0044).
     DataRoot root;
-    const Later later[] = {
-          {{L"licence", L"show"}, "WP-5.1"},
-        {{L"licence", L"load"}, "WP-5.1"},
-    };
-    for (const Later& l : later) {
-        std::string out;
-        CHECK_EQ(cli(root, &out, l.words), kLater);
-        CHECK(contains(out, l.wp));
-    }
+    std::string out;
+    CHECK(cli(root, &out, {L"licence", L"show"}) != kLater);
+    CHECK(!contains(out, "WP-5.1"));
+    CHECK(cli(root, &out, {L"licence", L"load"}) == kUsage);
 }
 
 TEST_CASE("cli.config_show_and_validate") {
@@ -510,7 +503,9 @@ TEST_CASE("cli.program_exit_codes") {
     CHECK_EQ(run_exe(L"help"), kOk);
     CHECK_EQ(run_exe(L"nosuch"), kUsage);
     CHECK_EQ(run_exe(L"config validate --data \"" + root.path() + L"\""), kFailed);
-    CHECK_EQ(run_exe(L"licence show"), kLater);
+    // Code 3 (a later package) was checked with "licence show" until WP-5.1
+    // brought that command; it now answers 0 (changed with WP-5.1).
+    CHECK_EQ(run_exe(L"licence show --data \"" + root.path() + L"\""), kOk);
     CHECK(spancom::test::write_config(root, sample("node-a")));
     CHECK_EQ(run_exe(L"config validate --data \"" + root.path() + L"\""), kOk);
     CHECK_EQ(run_exe(L"version"), kOk);
@@ -713,4 +708,51 @@ TEST_CASE("cli.test_inproc32") {
     CHECK(contains(out, "Static.Int4 = 1234"));
     SetEnvironmentVariableW(L"SPANCOM_COM32_HELPER", nullptr);
     CHECK(regsvr32(false));
+}
+
+TEST_CASE("cli.licence_show_and_load") {
+    // WP-5.1 (LIC-001, TC-601, ADR-0044 point 8): show without a licence;
+    // a bad file is refused with the reason and nothing is installed; a good
+    // one is installed and shown.
+    DataRoot root;
+    const std::string fp = spancom::test::make_identity(root, "node-a");
+    CHECK(spancom::test::write_config(root, sample("node-a")));
+    std::string out;
+    CHECK_EQ(cli(root, &out, {L"licence", L"show"}), kOk);
+    CHECK(contains(out, "no licence"));
+    CHECK(contains(out, "trial"));
+    CHECK(contains(out, fp));  // the fingerprint to order a licence with
+    const std::string peer(64, 'b');
+    const std::string good = spancom::test::test_licence({fp, peer});
+    if (good.empty()) {
+        std::printf("    this build trusts another licence key: nothing more to check\n");
+        return;
+    }
+    CHECK(contains(out, "test licence key: not for release"));
+    const std::wstring file = root.path() + L"\\order.lic";
+    const std::wstring installed = root.path() + L"\\licence.lic";
+    std::string altered = good;
+    altered.replace(altered.find("Example plant"), 13, "Example plbnt");
+    CHECK(spancom::test::write_all(file, altered));
+    CHECK_EQ(cli(root, &out, {L"licence", L"load", file}), kFailed);
+    CHECK(contains(out, "the signature does not match"));
+    CHECK(!spancom::test::exists(installed));
+    CHECK(spancom::test::write_all(file, spancom::test::test_licence({std::string(64, 'c'), peer})));
+    CHECK_EQ(cli(root, &out, {L"licence", L"load", file}), kFailed);
+    CHECK(contains(out, "other nodes"));
+    CHECK(spancom::test::write_all(file, spancom::test::test_licence({fp}, "DA", "2020-01-31", "2019-01-01")));
+    CHECK_EQ(cli(root, &out, {L"licence", L"load", file}), kFailed);
+    CHECK(contains(out, "the licence expired on 2020-01-31"));
+    CHECK(!spancom::test::exists(installed));
+    CHECK(spancom::test::write_all(file, good));
+    CHECK_EQ(cli(root, &out, {L"licence", L"load", file}), kOk);
+    CHECK(contains(out, "installed"));
+    CHECK(spancom::test::read_all(installed) == good);
+    CHECK_EQ(cli(root, &out, {L"licence", L"show"}), kOk);
+    CHECK(contains(out, "Example plant"));
+    CHECK(contains(out, "L-TEST-1"));
+    CHECK(contains(out, "DA"));
+    CHECK(contains(out, peer));
+    CHECK(contains(out, "2099-12-31"));
+    CHECK_EQ(cli(root, &out, {L"licence", L"load", root.path() + L"\\missing.lic"}), kFailed);
 }

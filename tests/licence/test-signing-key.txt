@@ -1,0 +1,4 @@
+TEST KEY of this repository (WP-5.1, ADR-0044): for tests only. It is NOT the product's licence key.
+A build that trusts it says "test licence key: not for release", and a release build (SPANCOM_RELEASE=ON) refuses it.
+private: cfed164393d595659f3130d3c6b41704e263e546afc92952dae36c3c22999955
+public: 0437eea1650fff2dfc0aaff68f3397b71e50d68d849972a0bc5a2b975578cf8af2992d57c88987d1dba57cae1a32c51ebcccafceccb62db74512fd12b8b078a28d

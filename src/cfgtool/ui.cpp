@@ -109,6 +109,7 @@ private:
     void build_later(const wchar_t* title, const wchar_t* text);
     void build_monitor();
     void refresh_monitor();
+    void build_licence();  // WP-5.1
     void build_diagnostics();
     void start_link_test();
     void on_link_test_tick();
@@ -143,6 +144,7 @@ private:
     // Fields the handlers read.
     HWND overview_list_ = nullptr;
     HWND mon_list_ = nullptr, mon_server_ = nullptr;  // WP-4.10
+    HWND lic_list_ = nullptr, lic_file_ = nullptr;    // WP-5.1
     int monitor_page_ = -1;
     int selected_ = 0;
     HWND node_name_ = nullptr, role_ = nullptr, log_level_ = nullptr;
@@ -624,6 +626,32 @@ void Tool::refresh_monitor() {
     list_set(mon_list_, lines);
 }
 
+// The Licence tab (Part 2, 7.1; WP-5.1, ADR-0044): licensee, features, nodes,
+// expiry, the trial time left; loading a licence file, which is checked
+// against this node first and refused with the reason.
+void Tool::build_licence() {
+    Page p;
+    p.title = L"Licence";
+    lic_list_ = list(p, 0, 0, 860, 250);
+    label(p, L"Licence file:", 0, 266, 90);
+    lic_file_ = edit(p, 95, 264, 525);
+    button(p, L"Load licence", 630, 262, 110, [this] {
+        act(licence_load(from_utf8(text_of(lic_file_))));
+        refresh_all();
+    });
+    button(p, L"Refresh", 750, 262, 90, [this] { refresh_all(); });
+    label(p, L"Without a licence the tunnel runs fully for 2 hours from each service start; then the links no "
+             L"licence covers stop until the service is restarted. Give this node's fingerprint when ordering "
+             L"a licence.",
+          0, 300, 860);
+    p.refresh = [this] {
+        std::vector<std::wstring> lines;
+        for (const Row& r : licence_rows(options_.root)) lines.push_back(from_utf8(r.label + ":  " + r.value));
+        list_set(lic_list_, lines);
+    };
+    pages_.push_back(p);
+}
+
 void Tool::build_later(const wchar_t* title, const wchar_t* text) {
     Page p;
     p.title = title;
@@ -677,7 +705,7 @@ bool Tool::create_window() {
     build_security();
     build_monitor();
     build_diagnostics();
-    build_later(L"Licence", L"The licence state and loading a licence file come with WP-5.1.");
+    build_licence();
     for (std::size_t i = 0; i < pages_.size(); ++i) {
         TCITEMW item = {};
         item.mask = TCIF_TEXT;

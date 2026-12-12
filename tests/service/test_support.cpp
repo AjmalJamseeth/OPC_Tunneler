@@ -163,6 +163,14 @@ TEST_CASE("support.bundle_has_no_secrets") {
     CHECK(key_file.size() >= 64);
     CHECK(key.ok() && key.value().size() >= 64);
 
+    // WP-5.1 (ADR-0040 point 6, ADR-0044 point 9): an installed licence. It
+    // holds no secret; the signing key's private half never exists on a
+    // node, and the test proves it is not in the bundle.
+    const std::string licence = spancom::test::test_licence({fp, peer});
+    const std::string signing_key = spancom::test::read_all(SPANCOM_TEST_LICENCE_KEY_FILE);
+    const std::size_t priv_at = signing_key.find("private: ");
+    if (!licence.empty()) CHECK(spancom::test::write_all(root.path() + L"\\licence.lic", licence));
+
     const std::wstring zip = root.path() + L"\\bundle.zip";
     CHECK(run_cli(root, &out, {L"support", L"bundle", L"--file", zip}) == 0);
     const std::string z = spancom::test::read_all(zip);
@@ -187,6 +195,11 @@ TEST_CASE("support.bundle_has_no_secrets") {
     CHECK(absent(key_file.substr(key_file.size() / 2 - 16, 32), "key file bytes"));
     if (key.ok()) CHECK(absent(key.value().substr(key.value().size() / 2 - 16, 32), "private key bytes"));
     CHECK(absent("MDMP", "crash dump"));
+    CHECK(priv_at != std::string::npos);
+    if (priv_at != std::string::npos) CHECK(absent(signing_key.substr(priv_at + 9, 64), "licence signing key"));
+    CHECK(entries.count("licence.txt") == 1);
+    std::printf("%s", entries["licence.txt"].c_str());
+    if (!licence.empty()) CHECK(entries["licence.txt"].find("Example plant") != std::string::npos);
     // What support needs is there: the log line with the token removed, this
     // node's and the peer's fingerprints, the system.
     const std::string log = entries["logs/spancom.log"];
