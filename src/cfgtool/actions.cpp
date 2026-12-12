@@ -1,28 +1,281 @@
-// Configuration tool, action layer (M-13, WP-4.2). Not written yet: sub-task 3.
+// Configuration tool, action layer (M-13, WP-4.2; CFG-002; Part 2, 7.1).
 #include "cfgtool/actions.h"
+
+#include <windows.h>
+
+#include <string>
+#include <vector>
+
+#include "cli/cli.h"
+#include "core/config_store.h"
+#include "core/json.h"
+#include "core/log.h"
+#include "core/text.h"
+#include "service/host.h"
+#include "service/service_control.h"
 
 namespace spancom {
 namespace cfgtool {
 
-std::wstring quote_arg(const std::wstring& arg) { return arg; }
-std::wstring command_text(const Words&) { return std::wstring(); }
-Words with_data(Words words, const std::wstring&) { return words; }
-Words config_set(const std::string&, const std::string&) { return Words(); }
-Words service_action(const std::wstring&, const std::wstring&) { return Words(); }
-Words pair_export(const std::string&, const std::string&, unsigned, const std::wstring&) { return Words(); }
-Words pair_import(const std::wstring&, const std::string&) { return Words(); }
-Words pair_revoke(const std::string&) { return Words(); }
-Words expose_add(const std::string&, const std::string&, bool, unsigned) { return Words(); }
-Words expose_remove(const std::string&, const std::string&) { return Words(); }
-Words expose_rule(const std::string&, const std::string&, const std::string&, const std::string&,
-                  const std::string&) {
-    return Words();
+// ---------------------------------------------------------------- quoting
+
+std::wstring quote_arg(const std::wstring& arg) {
+    if (!arg.empty() && arg.find_first_of(L" \t\"") == std::wstring::npos) {
+        return arg;
+    }
+    // The rules of CommandLineToArgvW: backslashes are literal unless they
+    // come before a quote; there they are doubled, and the quote escaped.
+    std::wstring q = L"\"";
+    std::size_t slashes = 0;
+    for (wchar_t ch : arg) {
+        if (ch == L'\\') {
+            ++slashes;
+            continue;
+        }
+        if (ch == L'"') {
+            q.append(slashes * 2 + 1, L'\\');
+            q.push_back(L'"');
+        } else {
+            q.append(slashes, L'\\');
+            q.push_back(ch);
+        }
+        slashes = 0;
+    }
+    q.append(slashes * 2, L'\\');  // before the closing quote
+    q.push_back(L'"');
+    return q;
 }
-Words remote_add(const std::string&, const std::string&, const std::string&) { return Words(); }
-Words remote_remove(const std::string&, const std::string&) { return Words(); }
-std::vector<Words> link_changes(const config::Link&, const config::Link&) { return std::vector<Words>(); }
-Outcome run(const Words&, const std::wstring&) { return Outcome(); }
-std::vector<Row> overview(const std::wstring&, const std::wstring&) { return std::vector<Row>(); }
+
+std::wstring command_text(const Words& words) {
+    std::wstring t = L"spancom";
+    for (const std::wstring& w : words) {
+        t += L" " + quote_arg(w);
+    }
+    return t;
+}
+
+Words with_data(Words words, const std::wstring& root) {
+    if (!root.empty()) {
+        words.push_back(L"--data");
+        words.push_back(root);
+    }
+    return words;
+}
+
+// ---------------------------------------------------------------- actions
+
+namespace {
+
+std::wstring w(const std::string& s) { return from_utf8(s); }
+
+std::string join(const std::vector<std::string>& list) {
+    std::string s;
+    for (const std::string& p : list) {
+        s += (s.empty() ? "" : ",") + p;
+    }
+    return s;
+}
+
+}  // namespace
+
+Words config_set(const std::string& field, const std::string& value) {
+    return {L"config", L"set", w(field), w(value)};
+}
+
+Words service_action(const std::wstring& verb, const std::wstring& service_name) {
+    Words words = {L"service", verb};
+    if (!service_name.empty()) {
+        words.push_back(L"--name");
+        words.push_back(service_name);
+    }
+    return words;
+}
+
+Words pair_export(const std::string& link, const std::string& address, unsigned hours,
+                  const std::wstring& file) {
+    return {L"pair", L"export", L"--link", w(link), L"--address", w(address),
+            L"--file", file, L"--hours", std::to_wstring(hours)};
+}
+
+Words pair_import(const std::wstring& file, const std::string& link) {
+    Words words = {L"pair", L"import", L"--file", file};
+    if (!link.empty()) {
+        words.push_back(L"--link");
+        words.push_back(w(link));
+    }
+    return words;
+}
+
+Words pair_revoke(const std::string& fingerprint) {
+    return {L"pair", L"revoke", L"--fingerprint", w(fingerprint)};
+}
+
+Words expose_add(const std::string& link, const std::string& server, bool read_write,
+                 unsigned buffer_mb) {
+    Words words = {L"expose", L"add", L"--link", w(link), L"--server", w(server)};
+    if (read_write) {
+        words.push_back(L"--read-write");
+    }
+    if (buffer_mb != 0) {
+        words.push_back(L"--buffer-mb");
+        words.push_back(std::to_wstring(buffer_mb));
+    }
+    return words;
+}
+
+Words expose_remove(const std::string& link, const std::string& server) {
+    return {L"expose", L"remove", L"--link", w(link), L"--server", w(server)};
+}
+
+Words expose_rule(const std::string& link, const std::string& server, const std::string& kind,
+                  const std::string& action, const std::string& pattern) {
+    Words words = {L"expose", L"rule", L"--link", w(link), L"--server", w(server), L"--kind", w(kind)};
+    if (action == "clear") {
+        words.push_back(L"--clear");
+    } else {
+        words.push_back(L"--" + w(action));
+        words.push_back(w(pattern));
+    }
+    return words;
+}
+
+Words remote_add(const std::string& link, const std::string& server, const std::string& local_progid) {
+    Words words = {L"remote", L"add", L"--link", w(link), L"--server", w(server)};
+    if (!local_progid.empty()) {
+        words.push_back(L"--progid");
+        words.push_back(w(local_progid));
+    }
+    return words;
+}
+
+Words remote_remove(const std::string& link, const std::string& server) {
+    return {L"remote", L"remove", L"--link", w(link), L"--server", w(server)};
+}
+
+std::vector<Words> link_changes(const config::Link& b, const config::Link& a) {
+    std::vector<Words> out;
+    const std::string p = "links." + b.name + ".";
+    auto num = [&](const char* field, std::uint64_t before, std::uint64_t after) {
+        if (before != after) out.push_back(config_set(p + field, std::to_string(after)));
+    };
+    auto text = [&](const char* field, const std::string& before, const std::string& after) {
+        if (before != after) out.push_back(config_set(p + field, after));
+    };
+    text("address", b.address, a.address);
+    num("port", b.port, a.port);
+    text("peer_fingerprint", b.peer_fingerprint, a.peer_fingerprint);
+    text("allow", join(b.allow), join(a.allow));
+    num("keepalive_ms", b.keepalive_ms, a.keepalive_ms);
+    num("missed", b.missed, a.missed);
+    num("call_timeout_ms", b.call_timeout_ms, a.call_timeout_ms);
+    num("reconnect.first_ms", b.reconnect.first_ms, a.reconnect.first_ms);
+    num("reconnect.max_ms", b.reconnect.max_ms, a.reconnect.max_ms);
+    if (b.compression != a.compression) {
+        out.push_back(config_set(p + "compression", a.compression ? "true" : "false"));
+    }
+    return out;
+}
+
+Outcome run(const Words& words, const std::wstring& root) {
+    Outcome o;
+    const Words full = with_data(words, root);
+    o.command = command_text(full);
+    o.code = cli::run(full, &o.output);
+    return o;
+}
+
+// --------------------------------------------------------------- overview
+
+namespace {
+
+const std::uint64_t kStaleHundredNs = 10ull * 1000ull * 10000ull;  // 10 s
+
+std::string field(const json::Value& o, const char* key) {
+    const json::Value* v = o.find(key);
+    return v != nullptr && v->is_string() ? v->as_string() : std::string();
+}
+
+}  // namespace
+
+std::vector<Row> overview(const std::wstring& root_in, const std::wstring& service_name) {
+    const std::wstring root = root_in.empty() ? service::Host::default_data_root() : root_in;
+    std::vector<Row> rows;
+    const std::wstring path = root + L"\\config.json";
+    config::Config cfg;
+    bool have = false;
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        rows.push_back({"Configuration", to_utf8(path) + " is missing: start with Role and service"});
+    } else {
+        Result<std::string> text = config::read_file(path, 4u * 1024u * 1024u);
+        config::ConfigError ce;
+        if (!text.ok()) {
+            rows.push_back({"Configuration", "cannot be read: " + text.error().to_string()});
+        } else if (!config::parse(text.value(), &cfg, &ce)) {
+            rows.push_back({"Configuration", "refused: " + ce.to_string() +
+                                                 " (fix the file; the service keeps its last good one)"});
+        } else {
+            have = true;
+            rows.push_back({"Configuration", to_utf8(path)});
+        }
+    }
+    if (have) {
+        rows.push_back({"Node", cfg.node_name});
+        rows.push_back({"Role", config::role_name(cfg.role)});
+    }
+    Result<service::ServiceState> st = service::query_service(service_name);
+    rows.push_back({"Service", to_utf8(service_name) + ": " +
+                                   (st.ok() ? service::service_state_name(st.value())
+                                            : "unknown (" + st.error().to_string() + ")")});
+    if (!have) {
+        return rows;
+    }
+    // Live link states from the service's status file, when it is fresh.
+    json::Value status;
+    bool live = false;
+    {
+        Result<std::string> text = config::read_file(root + L"\\data\\status.json", 4u * 1024u * 1024u);
+        json::ParseError pe;
+        if (text.ok() && json::parse(text.value(), &status, &pe) && status.is_object() &&
+            field(status, "state") == "running") {
+            const json::Value* at = status.find("written_utc");
+            live = at != nullptr && at->is_integer() &&
+                   static_cast<std::uint64_t>(at->as_integer()) + kStaleHundredNs >= current_time_utc();
+        }
+    }
+    for (const config::Link& l : cfg.links) {
+        std::string value = l.name + " (" + config::link_mode_name(l.mode) +
+                            (l.address.empty() ? std::string() : " " + l.address) + ", port " +
+                            std::to_string(config::effective_port(l)) + "): ";
+        const json::Value* found = nullptr;
+        const json::Value* links = live ? status.find("links") : nullptr;
+        if (links != nullptr && links->is_array()) {
+            for (const json::Value& s : links->elements()) {
+                if (field(s, "name") == l.name) found = &s;
+            }
+        }
+        if (found == nullptr) {
+            value += "not running";
+        } else {
+            const std::string state = field(*found, "state");
+            value += state;
+            if (!field(*found, "peer_node").empty()) value += ", peer " + field(*found, "peer_node");
+            if (state != "up" && !field(*found, "last_error").empty()) {
+                value += ", last error: " + field(*found, "last_error");
+            }
+        }
+        rows.push_back({"Link", value});
+    }
+    for (const config::Exposure& x : cfg.exposures) {
+        std::string value = x.server + " on " + x.link + ", " + (x.read_only ? "read-only" : "read-write");
+        if (x.buffer.enabled) value += ", buffer " + std::to_string(x.buffer.max_mb) + " MiB";
+        if (x.has_rules) value += ", item rules";
+        rows.push_back({"Exposure", value});
+    }
+    for (const config::Remote& r : cfg.remotes) {
+        rows.push_back({"Remote", r.server + " on " + r.link + ", shown here as " + r.local_progid});
+    }
+    return rows;
+}
 
 }  // namespace cfgtool
 }  // namespace spancom
