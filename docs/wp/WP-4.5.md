@@ -12,13 +12,13 @@ Every OPC server that the client-side node offers locally (each remote) shows an
 |---|---|---|
 | `_SpanCOM.LinkState` | text | `up`, `connecting`, `down`, … as in `spancom check link` |
 | `_SpanCOM.LinkUp` | Boolean | true while the link is up |
-| `_SpanCOM.RoundTripMs` | 4-byte integer | last measured keep-alive round trip, ms |
+| `_SpanCOM.RoundTripMs` | 4-byte integer | last measured keep-alive round trip, ms; -1 while the link is down |
 | `_SpanCOM.LastError` | text | the link's last error, empty when none |
 | `_SpanCOM.ReconnectCount` | 4-byte integer | times the link came up again since the service started |
 | `_SpanCOM.UpTimeS` | 4-byte integer | seconds since the link last came up; 0 while down |
 | `_SpanCOM.PeerName` | text | the server-side node's name |
 | `_SpanCOM.PeerVersion` | text | the server-side node's program version |
-| `_SpanCOM.QueueDepth` | 4-byte integer | messages waiting to be sent on the link |
+| `_SpanCOM.QueueDepth` | 4-byte integer | bytes waiting to be sent on the link |
 | `_SpanCOM.UpdateRate` | 4-byte integer | data changes received from the server side in the last second |
 | `_SpanCOM.ClockOffsetMs` | 4-byte integer | the peer's clock minus this computer's, ms (REL-010) |
 | `_SpanCOM.BufferFill` | 4-byte integer | values delivered from the store-and-forward buffer during the last replay |
@@ -35,7 +35,7 @@ Decisions: ADR-0037 (*provisional*): the item list and types above; "update rate
 - `facade.status_items_browse`: the branch appears at the root of the browse tree next to the real server's branches; inside it, the 13 items; `GetItemID` gives the full ID; with the branch switched off, no branch.
 - `facade.status_items_read_and_add`: added to a group together with real items, the status items get their own handles, the real items still work; synchronous read from cache and device; asynchronous read and refresh; writes refused with `OPC_E_BADRIGHTS`; item properties (type, value, quality, timestamp, rights read-only); the item enumerator lists them.
 - `facade.status_items_validate_and_remove`: validate, set active, set client handles, set data types (converted as for real items), remove.
-- `facade.tc504_status_items_follow_link` (acceptance): a subscription to LinkState, LinkUp, ReconnectCount and RoundTripMs; the link is cut (the relay used by the link tests): LinkState and LinkUp change to down within the detection time; the link comes back: LinkUp true, ReconnectCount one higher, RoundTripMs measured again.
+- `facade.tc504_status_items_follow_link` (acceptance): a subscription to LinkState, LinkUp, ReconnectCount and RoundTripMs; the link is cut (the relay used by the link tests): LinkState and LinkUp change to down and RoundTripMs to -1 within the detection time; the link comes back: LinkUp true, ReconnectCount one higher, RoundTripMs 0 or more again.
 
 ## Sub-tasks
 
@@ -47,3 +47,7 @@ Decisions: ADR-0037 (*provisional*): the item list and types above; "update rate
 6. Browse and properties.
 7. Host wiring: each remote's branch from the configuration.
 8. Full run, analysis, result, merge, progress.
+
+## Record
+
+- **Sub-task 2, tests before the code** (modern build; status source, `create_factory` with a branch, and the item list as empty functions): `0% tests passed, 4 tests failed out of 4`.

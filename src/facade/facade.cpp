@@ -2768,6 +2768,32 @@ private:
 
 // ------------------------------------------------------------ facade
 
+// ------------------------------------------------------------ status items (WP-4.5)
+
+StatusSnapshot status_of(const link::LinkStatus& link, std::uint64_t queued_bytes, std::uint64_t now_ms) {
+    (void)link;
+    (void)queued_bytes;
+    (void)now_ms;
+    return StatusSnapshot();  // WP-4.5 sub-task 3
+}
+
+std::vector<std::wstring> status_item_names() { return std::vector<std::wstring>(); }  // sub-task 3
+
+HRESULT Facade::create_factory(const std::wstring& remote_server, const std::wstring& status_branch,
+                               IClassFactory** out) {
+    (void)status_branch;  // WP-4.5 sub-task 4
+    return create_factory(remote_server, out);
+}
+
+void Facade::set_status_source(std::function<StatusSnapshot()> source) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    status_source_ = std::move(source);
+}
+
+StatusSnapshot Facade::status_snapshot() const { return StatusSnapshot(); }  // sub-task 3
+std::uint32_t Facade::update_rate() const { return 0; }                     // sub-task 3
+std::uint32_t Facade::last_replay_values() const { return 0; }              // sub-task 3
+
 std::shared_ptr<Facade> Facade::create(std::uint32_t call_timeout_ms) {
     return std::shared_ptr<Facade>(new Facade(call_timeout_ms));
 }
