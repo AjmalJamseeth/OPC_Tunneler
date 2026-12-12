@@ -20,8 +20,11 @@ foreach(_src IN LISTS _sources)
     REGEX "^TEST_CASE\\(\"[^\"]+\"\\)")
   foreach(_line IN LISTS _lines)
     string(REGEX REPLACE "^TEST_CASE\\(\"([^\"]+)\"\\).*" "\\1" _name "${_line}")
-    add_test(NAME ${_name} COMMAND spancom_setup_tests ${_name})
-    set_tests_properties(${_name} PROPERTIES RESOURCE_LOCK "setup_entry")
+    # manual.* needs administrator rights: run by tests/service/run-as-service.cmd.
+    if(NOT _name MATCHES "^manual[.]")
+      add_test(NAME ${_name} COMMAND spancom_setup_tests ${_name})
+      set_tests_properties(${_name} PROPERTIES RESOURCE_LOCK "setup_entry")
+    endif()
   endforeach()
 endforeach()
 

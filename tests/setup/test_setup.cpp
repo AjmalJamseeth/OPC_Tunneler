@@ -339,3 +339,65 @@ TEST_CASE("setup.portable") {
     CHECK(!exists(p.dir.path() + L"\\spancom-setup.exe"));
     CHECK(run(p.dir.path() + L"\\spancom.exe", L"version") == 0);
 }
+
+namespace {
+
+bool hklm_entry() {
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, st::kUninstallKey, 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+    RegCloseKey(k);
+    return true;
+}
+
+// 1: the service exists; 0: it does not; -1: cannot tell.
+int product_service() {
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (scm == nullptr) return -1;
+    SC_HANDLE s = OpenServiceW(scm, L"SpanComTunneler", SERVICE_QUERY_STATUS);
+    const int found = s != nullptr ? 1 : 0;
+    if (s != nullptr) CloseServiceHandle(s);
+    CloseServiceHandle(scm);
+    return found;
+}
+
+}  // namespace
+
+TEST_CASE("manual.setup_as_administrator") {
+    // TC-603 with administrator rights (tests/service/run-as-service.cmd and
+    // the lab run): the real "Programs and Features" entry and the service,
+    // installed with a configuration, started, upgraded and removed.
+    if (product_service() != 0 || hklm_entry()) {
+        std::printf("    SpanCOM OPC Tunneler is installed on this computer (or the service cannot be queried):\n"
+                    "    this test does not touch a real installation. Nothing checked.\n");
+        CHECK(product_service() == 0 && !hklm_entry());
+        return;
+    }
+    Folder dir(L"prog");
+    Folder data(L"data");
+    Folder menu(L"menu");
+    Folder cfg(L"cfg");
+    CreateDirectoryW(cfg.path().c_str(), nullptr);
+    CHECK(write_all(cfg.path() + L"\\site.json", valid_config()));
+    const std::wstring log = cfg.path() + L"\\setup.log";
+    const std::wstring common = L"/S /D=\"" + dir.path() + L"\" /DATA=\"" + data.path() + L"\" /MENU=\"" + menu.path() +
+                                L"\" /LOG=\"" + log + L"\"";
+    CHECK(run(SPANCOM_SETUP_PATH, common + L" /CONFIG=\"" + cfg.path() + L"\\site.json\"", log) ==
+          static_cast<DWORD>(st::kOk));
+    CHECK(hklm_entry());
+    CHECK(product_service() == 1);
+    CHECK(run(dir.path() + L"\\spancom.exe", L"service status") == 0);
+    // Upgrade over itself: the service is stopped, replaced and started again.
+    CHECK(run(SPANCOM_SETUP_PATH, common, log) == static_cast<DWORD>(st::kOk));
+    CHECK(read_all(log).find("upgrading from version") != std::string::npos);
+    CHECK(product_service() == 1);
+    // Uninstall: service, entry, programs and data gone.
+    CHECK(run(dir.path() + L"\\spancom-setup.exe", L"/UNINSTALL /S /LOG=\"" + log + L"\"", log) ==
+          static_cast<DWORD>(st::kOk));
+    std::printf("    after uninstall: service %s, entry %s, programs %s, data %s\n",
+                product_service() == 0 ? "gone" : "LEFT", hklm_entry() ? "LEFT" : "gone",
+                exists(dir.path()) ? "LEFT" : "gone", exists(data.path()) ? "LEFT" : "gone");
+    CHECK(product_service() == 0);
+    CHECK(!hklm_entry());
+    CHECK(!exists(dir.path()));
+    CHECK(!exists(data.path()));
+}

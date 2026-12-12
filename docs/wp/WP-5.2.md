@@ -52,3 +52,4 @@ Decision: ADR-0045 (*provisional*): the setup program is written in the project'
   done
   program folder gone, data folder gone, entry gone, menu entry gone
   ```
+- **Sub-task 5, administrator test, lab script, release script:** `manual.setup_as_administrator` (in `tests/service/run-as-service.cmd`) installs with a configuration, checks the machine entry and the running service, upgrades, uninstalls and checks that service, entry, programs and data are gone; it refuses to touch a computer where the product is installed. Run without administrator rights it fails as intended (the silent setup refuses: "administrator rights are needed"). `tests/lab/wp-5.2/run-tc603.cmd` runs TC-603 on a target computer and writes `tc603.log`; it needs administrator rights and has not been run yet (owner action). `installer/make-release.cmd` names the two setup programs by version and build, signs them when a certificate is configured, and writes `dist\SHA256SUMS.txt`.
