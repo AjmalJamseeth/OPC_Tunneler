@@ -39,3 +39,15 @@ Decision: ADR-0042 (*provisional*): what the status file carries, and that the m
   status item ReconnectCount after the restart: 1
   monitor  Link: to-server: up, peer node-a, round trip 1 ms, reconnects 1, waiting 0 bytes
   ```
+- **Sub-task 5, full run** (`build.cmd full`):
+  ```
+  modern-com32:  100% tests passed, 0 tests failed out of 7
+  legacy:        100% tests passed, 0 tests failed out of 366
+  modern:        100% tests passed, 0 tests failed out of 366
+  modern-asan:   100% tests passed, 0 tests failed out of 366
+  ALL STEPS PASSED (full)
+  ```
+
+## Result
+
+Done. DGN-007 holds; the counts equal the status items. Decision ADR-0042 (*provisional*). Phase 4 is complete.
