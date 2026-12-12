@@ -27,3 +27,7 @@ Decision: ADR-0042 (*provisional*): what the status file carries, and that the m
 3. Facade and connector counts; the status file fields.
 4. Monitor rows and the tab.
 5. Full run, analysis, result, merge, progress.
+
+## Record
+
+- **Sub-task 2, tests before the code** (modern build, empty functions): `0% tests passed, 2 tests failed out of 2`.

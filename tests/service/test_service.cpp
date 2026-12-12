@@ -12,6 +12,7 @@
 #include <wrl/client.h>
 
 #include "../opcsim/opcsim_ids.h"
+#include "cfgtool/actions.h"
 #include "opc/opc_da.h"
 #include "service/host.h"
 #include "service/crash.h"
@@ -1054,6 +1055,92 @@ TEST_CASE("service.trace_toggles_while_running") {
         sync.Reset();
         items.Reset();
         c.close();
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    run_opcsim(L"-unregserver");
+}
+
+// ---------------------------------------------------------------- WP-4.10
+
+TEST_CASE("service.monitor_counts_equal_status_items") {
+    // WP-4.10 acceptance (Part 3, 3.5): the monitor's counts equal the status
+    // items, before and after a reconnection.
+    if (GetConsoleWindow() == nullptr) AllocConsole();
+    CHECK(run_opcsim(L"-regserver") == 0);
+    SecondProgId second;
+    spancom::transport::WinsockScope winsock;
+    {
+        LiveNodes nodes(false);
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        LiveClient c;
+        CHECK(SUCCEEDED(c.open(L"SpanCOM.LiveA.Remote")));
+        Microsoft::WRL::ComPtr<spancom::opc::IOPCItemMgt> items;
+        spancom::opc::OPCHANDLE group = 0;
+        DWORD revised = 0;
+        CHECK(c.server && SUCCEEDED(c.server->AddGroup(L"mon", TRUE, 500, 1, nullptr, nullptr, 0, &group, &revised,
+                                                       spancom::opc::IID_IOPCItemMgt,
+                                                       reinterpret_cast<LPUNKNOWN*>(items.GetAddressOf()))));
+        std::wstring ids[5] = {L"Static.Int4", L"Ramp.Int4", L"Writable.Int4", L"_SpanCOM.ReconnectCount",
+                               L"_SpanCOM.LinkState"};
+        spancom::opc::OPCITEMDEF defs[5] = {};
+        for (int i = 0; i < 5; ++i) {
+            defs[i].szItemID = &ids[i][0];
+            defs[i].bActive = TRUE;
+        }
+        spancom::opc::OPCITEMRESULT* res = nullptr;
+        HRESULT* err = nullptr;
+        if (items) CHECK(items->AddItems(5, defs, &res, &err) == S_OK);
+        spancom::opc::OPCHANDLE rc = res ? res[3].hServer : 0;
+        CoTaskMemFree(res);
+        CoTaskMemFree(err);
+        Microsoft::WRL::ComPtr<spancom::opc::IOPCSyncIO> sync;
+        if (items) items.As(&sync);
+        auto reconnect_item = [&]() -> long {
+            spancom::opc::OPCITEMSTATE* st = nullptr;
+            HRESULT* re = nullptr;
+            long v = -1;
+            if (sync && sync->Read(spancom::opc::OPC_DS_DEVICE, 1, &rc, &st, &re) == S_OK && st != nullptr &&
+                st[0].vDataValue.vt == VT_I4) {
+                v = st[0].vDataValue.lVal;
+            }
+            if (st != nullptr) VariantClear(&st[0].vDataValue);
+            CoTaskMemFree(st);
+            CoTaskMemFree(re);
+            return v;
+        };
+        auto row_has = [&](const char* label, const std::string& part) {
+            for (const spancom::cfgtool::Row& r : spancom::cfgtool::monitor(nodes.b.path())) {
+                if (r.label == label && r.value.find(part) != std::string::npos) return true;
+            }
+            return false;
+        };
+        auto print_monitor = [&] {
+            for (const spancom::cfgtool::Row& r : spancom::cfgtool::monitor(nodes.b.path())) {
+                std::printf("    monitor  %s: %s\n", r.label.c_str(), r.value.c_str());
+            }
+        };
+        const long before = reconnect_item();
+        std::printf("    status item ReconnectCount: %ld\n", before);
+        CHECK(before >= 0);
+        CHECK(wait_for([&] { return row_has("Local clients", "to-server: 1 session(s), 1 group(s), 5 item(s)"); },
+                       5000));
+        CHECK(wait_for([&] { return row_has("Link", "reconnects " + std::to_string(before)); }, 5000));
+        print_monitor();
+        // The server side goes away and comes back: one reconnection.
+        CHECK(nodes.pa.ctrl_break());
+        CHECK(nodes.pa.wait(15000) == 0);
+        Child again;
+        CHECK(again.start(L"console --data \"" + nodes.a.path() + L"\""));
+        CHECK(wait_for([&] { return reconnect_item() == before + 1; }, 30000));
+        const long after = reconnect_item();
+        std::printf("    status item ReconnectCount after the restart: %ld\n", after);
+        CHECK(wait_for([&] { return row_has("Link", "reconnects " + std::to_string(after)); }, 5000));
+        print_monitor();
+        sync.Reset();
+        items.Reset();
+        c.close();
+        again.ctrl_break();
+        again.wait(15000);
         if (SUCCEEDED(com)) CoUninitialize();
     }
     run_opcsim(L"-unregserver");

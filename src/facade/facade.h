@@ -82,6 +82,14 @@ public:
     // last full second, and the values delivered in the last replay.
     std::uint32_t update_rate() const;
     std::uint32_t last_replay_values() const;
+    // For the monitor (DGN-007, WP-4.10): the local clients' sessions, their
+    // groups and items (status items included).
+    struct Statistics {
+        std::uint32_t sessions = 0;
+        std::uint32_t groups = 0;
+        std::uint32_t items = 0;
+    };
+    Statistics statistics() const;
     // A group with status items, for the subscription timer (one thread
     // for all groups, started with the first).
     void register_status_group(std::weak_ptr<StatusGroup> group);

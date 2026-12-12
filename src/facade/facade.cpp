@@ -3902,6 +3902,8 @@ StatusSnapshot Facade::status_snapshot() const {
 }
 
 std::uint32_t Facade::update_rate() const { return counters_->rate(); }
+
+Facade::Statistics Facade::statistics() const { return Statistics(); }  // WP-4.10 sub-task 3
 std::uint32_t Facade::last_replay_values() const { return counters_->buffered(); }
 
 std::shared_ptr<Facade> Facade::create(std::uint32_t call_timeout_ms) {

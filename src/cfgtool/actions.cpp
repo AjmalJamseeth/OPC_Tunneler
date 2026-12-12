@@ -335,5 +335,10 @@ std::vector<Row> overview(const std::wstring& root_in, const std::wstring& servi
     return rows;
 }
 
+std::vector<Row> monitor(const std::wstring& root) {
+    (void)root;
+    return std::vector<Row>();  // WP-4.10 sub-task 4
+}
+
 }  // namespace cfgtool
 }  // namespace spancom

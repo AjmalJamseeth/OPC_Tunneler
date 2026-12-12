@@ -73,6 +73,10 @@ struct Row {
 // when empty) and the service's state: role, service, links, exposures,
 // remotes. Problems are rows too ("Configuration: refused: ...").
 std::vector<Row> overview(const std::wstring& root, const std::wstring& service_name);
+// The Monitor tab (DGN-007, WP-4.10, ADR-0042): per link its state and
+// numbers from data\status.json, the local clients' and the peer's sessions,
+// and each exposure's trace switch. "not running" when the file is stale.
+std::vector<Row> monitor(const std::wstring& root);
 
 // What a pairing file says, for confirmation before import: Peer, Address,
 // Port, Fingerprint, Valid until. False with the reason (damaged, expired).
