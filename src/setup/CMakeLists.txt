@@ -44,5 +44,5 @@ set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/setup.rc PROPERTIES OBJE
 add_executable(spancom_setup WIN32 main.cpp ${CMAKE_CURRENT_BINARY_DIR}/setup.rc)
 set_target_properties(spancom_setup PROPERTIES OUTPUT_NAME spancom-setup)
 add_dependencies(spancom_setup spancom_payload)
-target_link_libraries(spancom_setup PRIVATE spancom_setup_lib spancom_build_flags)
+target_link_libraries(spancom_setup PRIVATE spancom_setup_lib spancom_build_flags shell32 user32)
 spancom_gui_executable(spancom_setup SHIPPED)

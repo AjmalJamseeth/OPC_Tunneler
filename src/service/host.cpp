@@ -685,8 +685,31 @@ void Host::remove_stale_registrations(Parts& p, int scope_value) {
     }
 }
 
-Error remove_recorded_registrations(const std::wstring&, bool) {
-    return Error(ErrorCode::internal, "not written yet");  // WP-5.2 sub-task 2
+Error remove_recorded_registrations(const std::wstring& root, bool machine) {
+    const std::wstring file = root + L"\\data\\registered.txt";
+    if (!exists(file)) return Error::success();
+    Result<std::string> text = config::read_file(file, 1u << 20);
+    if (!text.ok()) return text.error();
+    const facade::Scope scope = machine ? facade::Scope::machine : facade::Scope::current_user;
+    Error first;
+    bool any = false;
+    std::size_t pos = 0;
+    const std::string& t = text.value();
+    while (pos < t.size()) {
+        const std::size_t end = t.find('\n', pos);
+        const std::string line = t.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        pos = end == std::string::npos ? t.size() : end + 1;
+        const std::size_t space = line.find(' ');
+        if (space == std::string::npos) continue;
+        CLSID clsid;
+        if (FAILED(CLSIDFromString(from_utf8(line.substr(0, space)).c_str(), &clsid))) continue;
+        const Error e = facade::unregister_class(scope, clsid, from_utf8(line.substr(space + 1)));
+        if (!e.ok() && first.ok()) first = e;
+        any = true;
+    }
+    if (any) facade::remove_app_id(scope);
+    if (first.ok()) first = config::write_file_atomic(file, std::string(), std::wstring());
+    return first;
 }
 
 void Host::post_for_tests(std::function<void()> fn) {

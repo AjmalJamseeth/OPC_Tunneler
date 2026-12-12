@@ -347,6 +347,11 @@ int cmd_service(const Command& c) {
             return fail(c, e);
         }
         c.say("removed: " + to_utf8(c.service_name));
+        // The OPC servers the service registered for the computer (WP-5.2):
+        // without the service nothing can start them.
+        const Error r = service::remove_recorded_registrations(c.root, true);
+        c.say(r.ok() ? std::string("OPC server registrations of the service: removed")
+                     : "OPC server registrations of the service: " + r.to_string());
         return kExitOk;
     }
     if (c.sub == L"start" || c.sub == L"stop") {

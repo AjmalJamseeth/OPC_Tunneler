@@ -41,3 +41,14 @@ Decision: ADR-0045 (*provisional*): the setup program is written in the project'
 ## Record
 
 - **Sub-task 2, tests before the code** (modern build, empty functions; the setup program already carries its 3.9 MB payload): `17% tests passed, 10 tests failed out of 12`. The two that passed are the PE checks of the new test program; every `setup.*` test and `service.remove_recorded_registrations` failed.
+- **Sub-tasks 3 and 4, payload, install, upgrade, uninstall, portable** (committed together, with the registration removal of sub-task 5): setup tests and `service.remove_recorded_registrations` `100% tests passed, 0 tests failed out of 10`. On the first run three failed: the setup program did not create the data folder, so importing a configuration on a first install failed ("cannot create …\data\config.json.tmp … The system cannot find the path specified"); a real first install would have failed the same way. The setup program now creates the data folder. TC-603 output (paths shortened):
+  ```
+  installing version 0.1.0 into %TEMP%\…-prog
+  5 file(s) written
+  spancom config import --file "…\site.json" --data "…-data" -> 0
+  done
+  removing SpanCOM OPC Tunneler from %TEMP%\…-prog
+  removed: %TEMP%\…-data
+  done
+  program folder gone, data folder gone, entry gone, menu entry gone
+  ```
