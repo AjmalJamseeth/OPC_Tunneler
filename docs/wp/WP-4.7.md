@@ -48,3 +48,15 @@ Decision: ADR-0039 (*provisional*): which events, how many days, the wording of 
   the Windows updates of November 2022 or later, or have the OPC client use the authentication level "packet
   integrity"; or connect those clients through the tunnel, so that DCOM stays on one computer (Microsoft KB5004442).
   ```
+- **Sub-task 5, full run** (`build.cmd full`):
+  ```
+  modern-com32:  100% tests passed, 0 tests failed out of 7
+  legacy:        100% tests passed, 0 tests failed out of 355
+  modern:        100% tests passed, 0 tests failed out of 355
+  modern-asan:   100% tests passed, 0 tests failed out of 355
+  ALL STEPS PASSED (full)
+  ```
+
+## Result
+
+Done, with TC-505 half open: the "machine without events" case passes on the build laptop; the "machine with events" case is the owner's lab run, which also confirms the event source name and the order of the names in event 10036. Decision ADR-0039 (*provisional*).
