@@ -161,7 +161,7 @@ TEST_CASE("cli.later_packages_answer_code_3") {
     const Later later[] = {
         {{L"test", L"browse"}, "WP-4.9"},     {{L"test", L"read"}, "WP-4.9"},
         {{L"test", L"subscribe"}, "WP-4.9"},  {{L"test", L"write"}, "WP-4.9"},
-        {{L"support", L"bundle"}, "WP-4.8"},  {{L"licence", L"show"}, "WP-5.1"},
+          {{L"licence", L"show"}, "WP-5.1"},
         {{L"licence", L"load"}, "WP-5.1"},
     };
     for (const Later& l : later) {

@@ -27,7 +27,7 @@ Decision: ADR-0040 (*provisional*).
 
 ## Tests (written first)
 
-- `support.zip_round_trip`: the ZIP writer's output read back by a separate reader in the test (headers, CRC-32, names, contents), and by Windows' own reader (the Shell's ZIP folder) for one file.
+- `support.zip_round_trip`: the ZIP writer's output read back by a separate reader in the test (headers, CRC-32, names, contents), and by Windows' own reader (PowerShell's `Expand-Archive`, on the build laptop) for one file.
 - `support.redaction`: a 64-digit token in a log line is replaced; this node's and a configured peer's fingerprints stay; shorter and longer hexadecimal runs stay.
 - `support.bundle_has_no_secrets` (acceptance): a data folder with an identity, an open pairing token (a pairing file exported), an imported token waiting, a peer, a crash dump, and the token written into the log by hand. The bundle contains `about.txt`, `config.json`, the logs; and nowhere, in any entry: the token, the private key file's bytes, the key itself (as loaded), the dump, or any file from `identity`.
 - `cli.support_bundle`: the command writes the file at `--file` and prints its path; without `--file`, under `data\support`.
@@ -39,3 +39,7 @@ Decision: ADR-0040 (*provisional*).
 3. ZIP writer and redaction.
 4. The bundle; `support bundle`; the tool's button.
 5. Full run, analysis, result, merge, progress.
+
+## Record
+
+- **Sub-task 2, tests before the code** (modern build, empty functions): `support.*` and `cli.support_bundle` 4 of 4 fail. `cli.later_packages_answer_code_3` no longer lists `support bundle`.
