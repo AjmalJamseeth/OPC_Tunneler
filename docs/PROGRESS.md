@@ -4,7 +4,7 @@
 
 **12 December 2026: WP-4.8 (support bundle) finished and merged. Next: WP-4.9 (test client) on branch `wp/4.9-test-client`.**
 
-- **Now:** WP-4.9, sub-task 1 (brief).
+- **Now:** WP-4.9, sub-task 2 (tests first). Brief `docs/wp/WP-4.9.md`, decision ADR-0041 (*provisional*).
 - **Next action:** WP-4.9 brief (Part 3 backlog line 4.9; `spancom test browse|read|subscribe|write`), tests first, then the client.
 - **WP-4.8 in plain words:** `spancom support bundle` (and the tool's button) writes one ZIP with the configuration, logs, status, versions, Windows patch level and the pre-flight and DCOM checks. Keys, pairing tokens and crash dumps are never included (listed by name only), and any pairing token that slipped into a log is replaced with `<removed>`. A test scans the bundle for the key and the token and finds neither. Full run clean: 359/359 in all three builds.
 - **WP-4.7 in plain words:** `spancom check dcom` (and the tool's "DCOM check" button) reads the System log of the last 7 days and one registry setting, and explains Windows DCOM-hardening refusals (Microsoft KB5004442): how many, when, which users and addresses, and the three ways out (update the client computer, have the client use "packet integrity", or keep DCOM on one computer through the tunnel). It only reads. Full run clean: 355/355 in all three builds. TC-505 "machine with events" waits for your lab run (see "Owner actions open").
