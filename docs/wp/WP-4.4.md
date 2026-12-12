@@ -36,3 +36,7 @@ Decisions: ADR-0036 (*provisional*): ending sessions of a changed exposure rathe
 5. Host: watch the file, apply, status fields (M-01); logging level.
 6. Tool and `spancom status`: the new status fields.
 7. Full run in every build, analysis, result in this brief, merge, progress.
+
+## Record
+
+- **Sub-task 2, tests before the code** (modern build, empty functions): `8% tests passed, 11 tests failed out of 12`. The one passing is `config.change_none` (no change found between equal configurations, which the empty function also returns).

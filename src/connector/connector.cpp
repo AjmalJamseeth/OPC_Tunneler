@@ -2527,6 +2527,12 @@ void Connector::on_request(std::uint32_t channel, std::uint16_t type, std::uint3
     s->request(type, request_id, body);
 }
 
+std::size_t Connector::end_sessions_of(const std::wstring& exposure, const std::wstring& reason) {
+    (void)exposure;
+    (void)reason;
+    return 0;  // WP-4.4 sub-task 4
+}
+
 void Connector::end_session(std::uint32_t channel) {
     std::shared_ptr<Session> s;
     {

@@ -144,6 +144,11 @@ public:
     std::uint64_t audit_failures() const { return settings_.audit_failures->load(); }
     // Ends every session and waits for their threads.
     void close_all();
+    // The configuration of an exposure changed or it was removed (CFG-007,
+    // WP-4.4, ADR-0036): each session opened on it, parked ones included,
+    // is sent the shutdown notice with the reason and ended. Sessions on
+    // other exposures are not touched. Returns the number ended.
+    std::size_t end_sessions_of(const std::wstring& exposure, const std::wstring& reason);
 
 private:
     class Session;
