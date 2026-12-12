@@ -6,7 +6,8 @@ rem "build.cmd" has passed:
 rem     tests\service\run-as-service.cmd
 rem It installs spancom.exe as a test service named SpanComTest, starts it,
 rem links a console host to it, checks the Windows recovery actions, and
-rem removes the service again. It takes about a minute. Both builds are run.
+rem removes the service again; then the same through "spancom service install,
+rem start, status, stop, remove" (WP-4.1). About two minutes. Both builds are run.
 
 setlocal EnableExtensions
 cd /d "%~dp0..\.."
@@ -23,6 +24,8 @@ for %%v in (legacy modern) do (
   if exist "build\%%v\tests\service\Release\spancom_service_tests.exe" (
     echo ===== %%v build
     "build\%%v\tests\service\Release\spancom_service_tests.exe" manual.as_windows_service
+    if errorlevel 1 set "RC=1"
+    "build\%%v\tests\service\Release\spancom_service_tests.exe" manual.cli_service_commands
     if errorlevel 1 set "RC=1"
   ) else (
     echo ===== %%v build: not built, skipped

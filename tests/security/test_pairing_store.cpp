@@ -172,3 +172,51 @@ TEST_CASE("security.authorised_peers_store") {
     CHECK(!damaged.load().ok());
     CHECK(damaged.list().empty() && !damaged.contains("to-b", fb));
 }
+
+TEST_CASE("security.pending_tokens_store") {
+    // WP-4.1: the importing node's waiting tokens, one per link, protected
+    // like the other identity files; expired entries are not offered.
+    TempDir dir;
+    const std::wstring path = dir.path() + L"\\pending.dat";
+    const std::string me = sec::current_account_sid().value();
+    const std::uint64_t now = spancom::current_time_utc();
+    {
+        sec::PendingStore s(path, me);
+        CHECK(s.load().ok());  // missing file: empty
+        sec::PendingEnrolment a;
+        a.link = "to-plant";
+        a.fingerprint = std::string(64, 'A');
+        a.token = std::string(64, 'b');
+        a.expires_utc = now + kHour;
+        CHECK(s.put(a).ok());
+        sec::PendingEnrolment old = a;
+        old.link = "to-old";
+        old.expires_utc = now - 1;
+        CHECK(s.put(old).ok());
+        sec::PendingEnrolment bad = a;
+        bad.token = "short";
+        CHECK(!s.put(bad).ok());
+        a.token = std::string(64, 'c');
+        CHECK(s.put(a).ok());  // replaces the entry of the same link
+    }
+    sec::PendingStore s(path, me);
+    CHECK(s.load().ok());
+    CHECK(s.list().size() == 2);
+    sec::PendingEnrolment found;
+    CHECK(s.find("to-plant", now, &found));
+    CHECK_STR_EQ(found.token, std::string(64, 'c'));
+    CHECK_STR_EQ(found.fingerprint, std::string(64, 'a'));  // normalised
+    CHECK(!s.find("to-old", now, &found));                  // expired
+    CHECK(s.remove("to-plant").ok());
+    CHECK(s.remove("to-none").ok());
+    CHECK(!s.find("to-plant", now, &found));
+    // Protected like the other secret files (SEC-010): nothing for Users.
+    const auto acl = sec::file_access_list(path);
+    CHECK(acl.ok());
+    CHECK(acl.ok() && acl.value().find(";;;BU)") == std::string::npos);
+    // A damaged file: an error, and nothing is offered.
+    CHECK(sec::write_secret_file(path, "[ { \"link\": 1 } ]", me).ok());
+    sec::PendingStore d(path, me);
+    CHECK(!d.load().ok());
+    CHECK(d.list().empty());
+}

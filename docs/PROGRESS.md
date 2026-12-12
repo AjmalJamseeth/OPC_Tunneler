@@ -2,13 +2,13 @@
 
 ## Current position
 
-**11 December 2026: Phases 2 and 3 finished (WP-2.6, DA 3.0, parked by the owner until he has the specification); gate G-3 passed. Phase 4 waits for the owner's word (see "Owner actions open").**
+**12 December 2026: Phase 4 under way (owner: "Continue phase 4", ADR-0032). WP-4.1 command line finished and merged.**
 
-- **Now:** stopped, waiting for the owner. Phase 3 is finished. Phase 4 (tools and diagnostics, WP-4.1 first) is outside the owner exception ADR-0027, which covers Phase 3 only.
-- **Next action:** after the owner's reply "continue phase 4", start WP-4.1 (command line, CFG-003, CFG-009) on branch `wp/4.1-command-line`.
+- **Now:** WP-4.2 (configuration tool, plain Win32, CFG-002) on branch `wp/4.2-config-tool`.
+- **Next action:** write the WP-4.2 brief (sub-task 1).
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; the allow-list fix.
-- **Last full run (WP-3.3 merge):** `100% tests passed, 0 tests failed out of 299` in the legacy, modern (on a re-run without rebuilding, see the TC-407 note) and AddressSanitizer builds, 7/7 in modern-com32; all three static-analysis builds clean.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; the allow-list fix.
+- **Last full run (WP-4.1 merge):** `100% tests passed, 0 tests failed out of 312` in the legacy, modern and AddressSanitizer builds (first try, no re-run), 7/7 in modern-com32; all three static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -48,7 +48,7 @@
 - **Service-mode run, WP-2.11 (weekend; about 5 minutes; needs administrator rights).**
   1. Run `build.cmd` and check that it ends with `ALL STEPS PASSED`.
   2. Open a command prompt with "Run as administrator", go to `D:\Dev\OPC_Tunneler`, and run `tests\service\run-as-service.cmd`.
-  3. It installs a test service named SpanComTest, starts it, links to it, checks the Windows recovery actions, and removes it. `RESULT: PASS` at the end means the acceptance test of WP-2.11 passed in service mode. Paste the output to the next session.
+  3. It installs a test service named SpanComTest, starts it, links to it, checks the Windows recovery actions, and removes it; then it does the same with the new commands `spancom service install|start|status|stop|remove` (WP-4.1). `RESULT: PASS` at the end means the acceptance test of WP-2.11 passed in service mode. Paste the output to the next session.
 - **Facade administrator run, WP-2.2 (weekend; about 3 minutes; needs administrator rights).**
   1. In a command prompt opened with "Run as administrator", in `D:\Dev\OPC_Tunneler`, run `tests\facade\run-as-admin.cmd`.
   2. It installs a test service, checks that its OPC server is registered machine-wide (TC-301), stops the service and connects a client, which must make Windows start it (TC-302), removes the registration again, and uninstalls. `RESULT: PASS` at the end; paste the output to the next session.
@@ -76,7 +76,7 @@
   - `docs/adr/ADR-0023-public-groups-absent.md`: confirm that public groups are simply absent (the interfaces are not offered; recommended), or ask for interfaces that answer "not implemented" to every call.
   - `docs/adr/ADR-0024-item-attributes-message.md`: for information. One protocol message added for the item enumerator, so that engineering units come from the real server.
   - `docs/adr/ADR-0016-shared-io-and-timer-threads.md`: for information only. The links share threads instead of one thread per link; nothing visible changes.
-- **Phase 4 before the lab runs? (decision; 1 minute).** Phase 3 is finished (WP-3.1 access rules, WP-3.2 audit log, WP-3.3 store-and-forward buffer). Your exception ADR-0027 covered Phase 3. Phase 4 (command line, configuration tool, pairing wizard, diagnostics) comes next in the plan. Gates G-1 and G-2 are still open (the lab runs and the 24-hour fuzz run). Reply "continue phase 4", or "wait for the lab runs".
+- **OWNER REPLY, 12 December 2026: "Continue phase 4"** — recorded in ADR-0032. Phase 4 goes ahead before the lab runs; gates G-1 and G-2 stay open until they pass.
 - **Store-and-forward: changes in the detection window (for information; a later decision).** When the cable is cut, the plant side notices only after the keep-alive detection time (about 1.6 s in the test). Data changes it sent in that time are lost; the buffer keeps everything after it. The test showed exactly one gap of 100 values. Closing this needs the client side to acknowledge received data: a protocol addition, which a later work package can take up (ADR-0031). Say if it is needed for R1.
 - **Store-and-forward, 5-minute run (TC-409, any time; about 6 minutes).** In a command prompt in `D:\Dev\OPC_Tunneler`, after `build.cmd`, run `tests\facade\run-buffer-5min.cmd`, and paste the line starting "TC-409".
 - **Audit with two Windows accounts, TC-211 (weekend; about 10 minutes; administrator).** The automated test proves the records carry the account each write brings, and that the facade reads the real caller's account. A run with two real Windows users needs a second local user. When convenient: create a local user, run your OPC test client once as yourself and once as that user (Run as different user), write a value each time through the tunnel, and look at `data\audit.log` on the server-side node: each write must show the right account. A later session will prepare a script for this.

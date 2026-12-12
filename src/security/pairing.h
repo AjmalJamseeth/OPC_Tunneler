@@ -130,6 +130,44 @@ private:
     std::vector<AuthorisedPeer> peers_;
 };
 
+// A one-time token from an imported pairing file, waiting for the first
+// connection of its link (importing node; WP-4.1, ADR-0033 point 6).
+struct PendingEnrolment {
+    std::string link;          // the dial link on this node
+    std::string fingerprint;   // the exporter's certificate
+    std::string token;         // 64 hex digits
+    std::uint64_t expires_utc = 0;
+};
+
+const std::size_t kMaxPendingEnrolments = 100;
+
+// The importing node's waiting tokens, in a protected secret file
+// (identity\pending.dat; SEC-010). One entry per link. An empty path keeps
+// them in memory only (tests).
+class PendingStore {
+public:
+    PendingStore(std::wstring path, std::string reader_sid);
+
+    // Reads the file; a missing file is an empty store. A damaged file is an
+    // error and the store stays empty (no token is sent).
+    Error load();
+    // Adds the entry, replacing one for the same link.
+    Error put(const PendingEnrolment& entry);
+    // Removes the link's entry; ok when there is none.
+    Error remove(const std::string& link);
+    // The link's entry when it exists and has not expired.
+    bool find(const std::string& link, std::uint64_t now_utc, PendingEnrolment* out) const;
+    std::vector<PendingEnrolment> list() const;
+
+private:
+    Error save_locked();
+
+    std::wstring path_;
+    std::string reader_sid_;
+    mutable std::mutex mutex_;
+    std::vector<PendingEnrolment> entries_;
+};
+
 // What the link asks about peers during and after the TLS handshake. The
 // node implements it with its stores; calls must be quick and must not wait
 // for the network.

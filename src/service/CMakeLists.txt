@@ -14,5 +14,5 @@ target_link_libraries(spancom_service
   PRIVATE spancom_build_flags dbghelp shell32 advapi32 ole32 oleaut32)
 
 add_executable(spancom main.cpp)
-target_link_libraries(spancom PRIVATE spancom_service spancom_build_flags)
+target_link_libraries(spancom PRIVATE spancom_service spancom_cli spancom_build_flags)
 spancom_console_executable(spancom SHIPPED)
