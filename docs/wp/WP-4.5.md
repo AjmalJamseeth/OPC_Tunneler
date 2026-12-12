@@ -62,3 +62,21 @@ Decisions: ADR-0037 (*provisional*): the item list and types above; "update rate
   ```
   (-1 and 0 are how a Boolean prints as a number: true and false.)
 - **Sub-task 7, host wiring:** each remote's factory gets its `status_branch`, and the facade reads the link and its channel layer. Test first: `service.status_items_through_host` failed (AddItems refused, no branch); with the wiring: `through node B: PeerName node-a, LinkState up`, and service and command-line tests `100% tests passed, 0 tests failed out of 25`.
+- **Sub-task 8, full run** (`build.cmd full`):
+  ```
+  modern-com32:  100% tests passed, 0 tests failed out of 7
+  legacy:        99% tests passed, 4 tests failed out of 342
+                 peer.conformance_oversized_frame, _bad_sequence, _truncated_hello, _unknown_response (SEGFAULT)
+  ```
+  Each of the four could not connect: `Windows error 10048: Only one usage of each socket address ... is normally permitted` — the laptop had run out of local ports after the fuzz tests just before (thousands of connections in seconds). The test helper then used the missing connection (an old weakness of that test, not of the product; noted for a later fix). Run again alone: `100% tests passed, 0 tests failed out of 4`. The rest of the run, repeated from the legacy build on:
+  ```
+  legacy:       100% tests passed, 0 tests failed out of 342
+  modern:       100% tests passed, 0 tests failed out of 342
+  modern-asan:  100% tests passed, 0 tests failed out of 342
+  legacy-analyze / modern-analyze: facade.cpp(1674): warning C6011: Dereferencing NULL pointer 'sr'
+  ```
+  The analysis finding was in the new merge of item results; a null check now guards it, and one analyser false positive in the new test is suppressed as elsewhere in that file. Afterwards: all three analysis builds clean; facade and status tests `100% tests passed, 0 tests failed out of 31` in legacy, modern and AddressSanitizer.
+
+## Result
+
+Done. DGN-001 holds; TC-504 passes. Decision ADR-0037 (*provisional*).

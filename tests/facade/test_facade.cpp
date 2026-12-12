@@ -3894,13 +3894,17 @@ TEST_CASE("facade.status_items_read_and_add") {
             opc::OPCITEMATTRIBUTES* a = nullptr;
             ULONG got = 0;
             attrs->Next(20, &a, &got);
-            for (ULONG i = 0; i < got; ++i) {
-                listed.insert(a[i].szItemID);
+// The enumerator filled every entry it counts; the analyser cannot see that.
+#pragma warning(push)
+#pragma warning(disable : 6001)
+            for (ULONG i = 0; a != nullptr && i < got; ++i) {
+                if (a[i].szItemID != nullptr) listed.insert(a[i].szItemID);
                 CoTaskMemFree(a[i].szItemID);
                 CoTaskMemFree(a[i].szAccessPath);
                 CoTaskMemFree(a[i].pBlob);
                 VariantClear(&a[i].vEUInfo);
             }
+#pragma warning(pop)
             CoTaskMemFree(a);
         }
         CHECK(listed.size() == ids.size());

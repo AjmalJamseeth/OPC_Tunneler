@@ -1656,6 +1656,11 @@ public:
             std::vector<opc::OPCITEMDEF> sub = gather(defs, real);
             hr = add_or_validate_real(static_cast<DWORD>(sub.size()), sub.data(), blob_update, &sr, &se, validate);
             if (FAILED(hr)) return hr;
+            if (sr == nullptr || se == nullptr) {  // never on success; checked all the same
+                CoTaskMemFree(sr);
+                CoTaskMemFree(se);
+                return E_FAIL;
+            }
         }
         *results = co_alloc<opc::OPCITEMRESULT>(n);
         *errors = co_alloc<HRESULT>(n);
@@ -1670,7 +1675,7 @@ public:
             return E_OUTOFMEMORY;
         }
         bool ok = hr == S_OK;
-        for (std::size_t k = 0; k < real.size(); ++k) {
+        for (std::size_t k = 0; sr != nullptr && se != nullptr && k < real.size(); ++k) {
             (*results)[real[k]] = sr[k];  // the blob goes with it
             (*errors)[real[k]] = se[k];
             if (FAILED(se[k])) ok = false;
