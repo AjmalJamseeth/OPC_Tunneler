@@ -46,6 +46,7 @@ Words remote_remove(const std::string& link, const std::string& server);
 
 // The pairing wizard's steps (WP-4.3, CFG-004 to CFG-006).
 Words check_preflight();
+Words check_dcom();  // WP-4.7
 Words check_firewall(const std::string& link);    // link may be empty: all
 Words service_firewall(const std::string& link);  // link may be empty: all
 Words check_link(const std::string& link);
