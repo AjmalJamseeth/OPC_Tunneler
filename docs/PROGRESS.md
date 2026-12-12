@@ -2,18 +2,13 @@
 
 ## Current position
 
-**12 December 2026: Phase 4 started (owner: "Continue phase 4", ADR-0032). WP-4.1 command line in progress.**
+**12 December 2026: Phase 4 under way (owner: "Continue phase 4", ADR-0032). WP-4.1 command line finished and merged.**
 
-- **Now:** WP-4.1 (command line, CFG-003, CFG-009) on branch `wp/4.1-command-line`. Sub-tasks (brief `docs/wp/WP-4.1.md`):
-  - [x] 1. Brief, ADR-0032, ADR-0033, progress.
-  - [x] 2. Tests, with a command-line library that does nothing yet (12 tests `cli.*`, all failing as expected: `0% tests passed, 12 tests failed out of 12`).
-  - [x] 3. Dispatcher, config, expose, remote, service, check, test, later-package commands (10 of 12 `cli.*` pass; the two pairing tests wait for sub-task 4).
-  - [x] 4. Pairing commands and the pending-token file in the host (12 of 12 `cli.*` pass; new `security.pending_tokens_store`).
-  - [ ] 5. Full run in all builds, results, merge.
-- **Next action:** sub-task 5 (full run in all builds).
+- **Now:** WP-4.2 (configuration tool, plain Win32, CFG-002) on branch `wp/4.2-config-tool`.
+- **Next action:** write the WP-4.2 brief (sub-task 1).
 - **Finished:**
-  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; the allow-list fix.
-- **Last full run (WP-3.3 merge):** `100% tests passed, 0 tests failed out of 299` in the legacy, modern (on a re-run without rebuilding, see the TC-407 note) and AddressSanitizer builds, 7/7 in modern-com32; all three static-analysis builds clean.
+  - Phase 0 desk work; WP-1.1 to WP-1.9; WP-2.11; WP-2.1 to WP-2.5; WP-2.7; WP-2.8; WP-2.9; WP-2.12; WP-2.13; WP-2.10; WP-3.1; WP-3.2; WP-3.3; WP-4.1; the allow-list fix.
+- **Last full run (WP-4.1 merge):** `100% tests passed, 0 tests failed out of 312` in the legacy, modern and AddressSanitizer builds (first try, no re-run), 7/7 in modern-com32; all three static-analysis builds clean; `ALL STEPS PASSED (full)`.
 - **Weekend runs for you:**
   - the service-mode run (WP-2.11);
   - the facade administrator run (WP-2.2);
@@ -53,7 +48,7 @@
 - **Service-mode run, WP-2.11 (weekend; about 5 minutes; needs administrator rights).**
   1. Run `build.cmd` and check that it ends with `ALL STEPS PASSED`.
   2. Open a command prompt with "Run as administrator", go to `D:\Dev\OPC_Tunneler`, and run `tests\service\run-as-service.cmd`.
-  3. It installs a test service named SpanComTest, starts it, links to it, checks the Windows recovery actions, and removes it. `RESULT: PASS` at the end means the acceptance test of WP-2.11 passed in service mode. Paste the output to the next session.
+  3. It installs a test service named SpanComTest, starts it, links to it, checks the Windows recovery actions, and removes it; then it does the same with the new commands `spancom service install|start|status|stop|remove` (WP-4.1). `RESULT: PASS` at the end means the acceptance test of WP-2.11 passed in service mode. Paste the output to the next session.
 - **Facade administrator run, WP-2.2 (weekend; about 3 minutes; needs administrator rights).**
   1. In a command prompt opened with "Run as administrator", in `D:\Dev\OPC_Tunneler`, run `tests\facade\run-as-admin.cmd`.
   2. It installs a test service, checks that its OPC server is registered machine-wide (TC-301), stops the service and connects a client, which must make Windows start it (TC-302), removes the registration again, and uninstalls. `RESULT: PASS` at the end; paste the output to the next session.

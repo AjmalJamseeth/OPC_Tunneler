@@ -78,4 +78,34 @@ The pairing library (WP-1.6) could send the importer's one-time token, but nothi
 
 ## Result
 
-(filled in at the end)
+**12 December 2026: acceptance met.** Every command of Part 2, 7.2 has a test (12 tests `cli.*`); every failure case checks its non-zero exit code. A new store test, `security.pending_tokens_store`, was added.
+
+Full run, `build.cmd full`, on the build laptop:
+
+```
+===== modern-com32: configure, build, test
+100% tests passed, 0 tests failed out of 7
+===== legacy: configure, build, test
+100% tests passed, 0 tests failed out of 312
+===== modern: configure, build, test
+100% tests passed, 0 tests failed out of 312
+===== modern-asan: configure, build, test
+100% tests passed, 0 tests failed out of 312
+===== legacy-analyze: static analysis build
+===== modern-com32-analyze: static analysis build
+===== modern-analyze: static analysis build
+ALL STEPS PASSED (full)
+```
+
+Before the implementation the new tests failed: `0% tests passed, 12 tests failed out of 12`.
+
+**Test corrections (disclosed).** Three expectations in the new tests were my own mistakes, corrected in commit 1cffb5b:
+- `config set` was written with invented field names (`node_name`, `role`, `log_level`). The command now uses the file's own names (`node.name`, `node.role`, `service.account`, `service.log_level`; Part 2, Appendix C), and the tests were changed to them.
+- `config show` was checked for a key (`"node_name"`) that the file never had. The check now looks for `"name": "node-a"`.
+- The out-of-range test replaced one character too many, which broke the JSON instead of putting a value out of range.
+
+**Administrator check (owner, with the weekend service run).** `manual.cli_service_commands` installs, starts, queries, stops and removes a test service through `spancom service …`. It is added to `tests\serviceun-as-service.cmd`.
+
+**What waits for later packages:**
+- **Live apply (WP-4.4):** changes made while the service runs apply at its next start, and the command says so.
+- **Code 3 commands:** they answer code 3 until their packages arrive.
