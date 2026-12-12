@@ -40,3 +40,12 @@ Decision: ADR-0044 (*provisional*).
 
 - **Sub-task 2, tests before the code** (modern build, empty functions): `28% tests passed, 18 tests failed out of 25`. The seven that passed: `service.tc601_licence_states`, `service.licence_covers_pair` and `service.licence_without_da_refused` took their "this build trusts another key" path because the test key did not exist yet (they run in full from sub-task 3); the other four are older tests in the selection that this package does not change in substance. `licence.format_limits` ended with 0xC0000409 on the empty functions' results.
 - **Test helper fix:** `Child::ctrl_break` in `tests/service/test_service.cpp` sent Ctrl+Break to process 0 when the child had never started, which reaches every process of the console and ended the test run itself. It now sends only to a started child. No test expectation changed.
+- **Sub-task 3, licence module** (modern build): `100% tests passed, 0 tests failed out of 12` (`licence.*`). The test key was made with `spancom-licence-tool keygen` and is in `tests/licence/test-signing-key.txt`, marked as a test key; `SPANCOM_LICENCE_PUBLIC_KEY` is empty by default, which means the test key, and a release configuration refuses it. Sample reasons:
+  ```
+  licensee changed: the signature does not match: the file was changed after it was signed, or it was signed with another key
+  expired: the licence expired on 2026-11-30
+  other node: this licence is for other nodes (this node's fingerprint bbbb…1111 is not listed)
+  "format" is missing
+  this licence uses format 2, newer than this product understands: update the product
+  line 10 comes after the signature, which does not cover it
+  ```
