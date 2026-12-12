@@ -196,6 +196,57 @@ struct GroupLink {
     }
 };
 
+// ------------------------------------------------------------ counters (WP-4.5)
+
+// For the status items UpdateRate and BufferFill (ADR-0037): data changes
+// received per second, and values received since the link last came up
+// whose timestamps are older than that moment (they waited in the
+// store-and-forward buffer on the server side).
+struct DataCounters {
+    std::mutex mutex;
+    std::uint64_t window_start_ms = 0;
+    std::uint32_t in_window = 0;
+    std::uint32_t last_rate = 0;
+    std::uint64_t up_at_utc = 0;  // FILETIME units; 0: not up yet
+    std::uint32_t buffered_since_up = 0;
+
+    void roll(std::uint64_t now) {
+        if (now - window_start_ms >= 2000) {
+            last_rate = 0;  // nothing at all in the last full second
+            window_start_ms = now;
+            in_window = 0;
+        } else if (now - window_start_ms >= 1000) {
+            last_rate = in_window;
+            window_start_ms += 1000;
+            in_window = 0;
+        }
+    }
+    void on_values(const std::vector<codec::ItemValue>& items) {
+        const std::uint64_t now = link::TimerService::now_ms();
+        std::lock_guard<std::mutex> lock(mutex);
+        roll(now);
+        in_window += static_cast<std::uint32_t>(items.size());
+        if (up_at_utc == 0) return;
+        for (const codec::ItemValue& v : items) {
+            if (v.timestamp != 0 && v.timestamp < up_at_utc) ++buffered_since_up;
+        }
+    }
+    void on_link_up(std::uint64_t now_utc) {
+        std::lock_guard<std::mutex> lock(mutex);
+        up_at_utc = now_utc;
+        buffered_since_up = 0;
+    }
+    std::uint32_t rate() {
+        std::lock_guard<std::mutex> lock(mutex);
+        roll(link::TimerService::now_ms());
+        return last_rate;
+    }
+    std::uint32_t buffered() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return buffered_since_up;
+    }
+};
+
 // ------------------------------------------------------------ session core
 
 struct ServerRecord;
@@ -205,7 +256,8 @@ struct ServerRecord;
 // from a thread of its own, so a slow client delays nobody else).
 class SessionCore {
 public:
-    SessionCore(std::uint32_t channel, std::size_t queue_limit) : channel_(channel), queue_limit_(queue_limit) {
+    SessionCore(std::uint32_t channel, std::size_t queue_limit, std::shared_ptr<DataCounters> counters)
+        : channel_(channel), queue_limit_(queue_limit), counters_(std::move(counters)) {
         thread_ = std::thread([this] { run(); });
     }
     ~SessionCore() { stop(); }
@@ -254,6 +306,7 @@ public:
             codec::ItemValues m;
             codec::CodecError e;
             if (!codec::decode(payload, &m, &e)) return;
+            if (type == msg::kDataChange && counters_) counters_->on_values(m.items);  // WP-4.5
             std::shared_ptr<GroupLink> g = group(m.client_group);
             if (!g) return;
             const bool read = type == msg::kReadComplete;
@@ -609,6 +662,7 @@ private:
     // Review M-07: bytes of data changes waiting, and the merged entries per
     // client group past the limit.
     std::size_t queue_limit_;
+    std::shared_ptr<DataCounters> counters_;  // WP-4.5
     std::size_t queued_bytes_ = 0;
     std::map<opc::OPCHANDLE, std::shared_ptr<codec::ItemValues>> overflow_;
     ComPtr<opc::IOPCShutdown> shutdown_;
@@ -2238,7 +2292,7 @@ public:
         }
         const std::uint64_t generation = facade_->generation();
         const std::uint32_t channel = mux->open_channel();
-        core_ = std::make_shared<SessionCore>(channel, facade_->callback_queue_limit());
+        core_ = std::make_shared<SessionCore>(channel, facade_->callback_queue_limit(), facade_->counters());
         point_.set_core(core_);
         facade_->add_session(channel, core_);
         codec::Open o;
@@ -2771,13 +2825,27 @@ private:
 // ------------------------------------------------------------ status items (WP-4.5)
 
 StatusSnapshot status_of(const link::LinkStatus& link, std::uint64_t queued_bytes, std::uint64_t now_ms) {
-    (void)link;
-    (void)queued_bytes;
-    (void)now_ms;
-    return StatusSnapshot();  // WP-4.5 sub-task 3
+    StatusSnapshot s;
+    s.link_state = link::link_state_name(link.state);
+    s.link_up = link.state == link::LinkState::up;
+    s.round_trip_ms = s.link_up ? static_cast<std::int32_t>(link.rtt_last_ms) : -1;
+    s.last_error = link.last_error;
+    s.reconnects = link.reconnects;
+    s.up_time_s = s.link_up && link.up_since_ms != 0 && now_ms >= link.up_since_ms
+                      ? static_cast<std::uint32_t>((now_ms - link.up_since_ms) / 1000u)
+                      : 0;
+    s.peer_name = link.peer_node_id;
+    s.peer_version = link.peer_build;
+    s.queue_bytes = queued_bytes;
+    s.clock_offset_ms = link.clock_offset_ms;
+    return s;
 }
 
-std::vector<std::wstring> status_item_names() { return std::vector<std::wstring>(); }  // sub-task 3
+std::vector<std::wstring> status_item_names() {
+    return {L"LinkState",   L"LinkUp",     L"RoundTripMs",  L"LastError",     L"ReconnectCount",
+            L"UpTimeS",     L"PeerName",   L"PeerVersion",  L"QueueDepth",    L"UpdateRate",
+            L"ClockOffsetMs", L"BufferFill", L"LicenceState"};
+}
 
 HRESULT Facade::create_factory(const std::wstring& remote_server, const std::wstring& status_branch,
                                IClassFactory** out) {
@@ -2790,9 +2858,24 @@ void Facade::set_status_source(std::function<StatusSnapshot()> source) {
     status_source_ = std::move(source);
 }
 
-StatusSnapshot Facade::status_snapshot() const { return StatusSnapshot(); }  // sub-task 3
-std::uint32_t Facade::update_rate() const { return 0; }                     // sub-task 3
-std::uint32_t Facade::last_replay_values() const { return 0; }              // sub-task 3
+StatusSnapshot Facade::status_snapshot() const {
+    std::function<StatusSnapshot()> source;
+    bool up = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        source = status_source_;
+        up = up_;
+    }
+    if (source) return source();  // outside the lock: it reads the link
+    StatusSnapshot s;
+    s.link_up = up;
+    s.link_state = up ? "up" : "down";
+    if (up) s.round_trip_ms = 0;
+    return s;
+}
+
+std::uint32_t Facade::update_rate() const { return counters_->rate(); }
+std::uint32_t Facade::last_replay_values() const { return counters_->buffered(); }
 
 std::shared_ptr<Facade> Facade::create(std::uint32_t call_timeout_ms) {
     return std::shared_ptr<Facade>(new Facade(call_timeout_ms));
@@ -2800,6 +2883,7 @@ std::shared_ptr<Facade> Facade::create(std::uint32_t call_timeout_ms) {
 
 Facade::Facade(std::uint32_t call_timeout_ms)
     : call_timeout_ms_(call_timeout_ms), worker_state_(std::make_shared<WorkerState>()) {
+    counters_ = std::make_shared<DataCounters>();  // WP-4.5
     std::shared_ptr<WorkerState> w = worker_state_;
     // The worker touches only its own state, so that it may outlive the
     // facade when the last reference goes on it.
@@ -3001,6 +3085,9 @@ void Facade::on_link(bool up) {
         if (up == was) return;
         ++generation_;
         if (up) {
+            FILETIME ft;
+            GetSystemTimeAsFileTime(&ft);
+            counters_->on_link_up((static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime);
             // Rebuilt on the worker: the link's thread must not block.
             std::weak_ptr<Facade> weak = shared_from_this();
             const std::uint64_t g = generation_;

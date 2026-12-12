@@ -21,14 +21,14 @@ Every OPC server that the client-side node offers locally (each remote) shows an
 | `_SpanCOM.QueueDepth` | 4-byte integer | bytes waiting to be sent on the link |
 | `_SpanCOM.UpdateRate` | 4-byte integer | data changes received from the server side in the last second |
 | `_SpanCOM.ClockOffsetMs` | 4-byte integer | the peer's clock minus this computer's, ms (REL-010) |
-| `_SpanCOM.BufferFill` | 4-byte integer | values delivered from the store-and-forward buffer during the last replay |
+| `_SpanCOM.BufferFill` | 4-byte integer | values received since the link last came up that had waited in the store-and-forward buffer (timestamps older than the reconnection) |
 | `_SpanCOM.LicenceState` | text | `not checked` until the licence package (Phase 5) |
 
 Quality is always good: the items describe the tunnel, which the node always knows. Timestamps are this computer's time at the change. A subscribed status item is sent when its value changes, at the group's update rate, like a real item.
 
 The item IDs are the branch name, a dot and the item name. A real item that happens to start with the branch name and a dot is hidden behind the status item of the same name; this is why the branch is configurable (DGN-001).
 
-Decisions: ADR-0037 (*provisional*): the item list and types above; "update rate" read as changes received per second; "buffer fill" read on the client side as the last replay's size, because the buffer itself is on the server side; licence state a placeholder until the licence package.
+Decisions: ADR-0037 (*provisional*): the item list and types above; "update rate" read as changes received per second; "buffer fill" read on the client side as the buffered values received since the last reconnection, because the buffer itself is on the server side; licence state a placeholder until the licence package.
 
 ## Tests (written first)
 
@@ -51,3 +51,4 @@ Decisions: ADR-0037 (*provisional*): the item list and types above; "update rate
 ## Record
 
 - **Sub-task 2, tests before the code** (modern build; status source, `create_factory` with a branch, and the item list as empty functions): `0% tests passed, 4 tests failed out of 4`.
+- **Sub-task 3, status source:** `status_of` (link and channel layer), the item list, and two facade counters (data changes per second; buffered values since the link came up). Facade tests touched by the change still pass (`server_object_loopback`, TC-303 to TC-306, TC-408: 3/3).

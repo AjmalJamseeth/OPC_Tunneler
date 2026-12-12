@@ -32,6 +32,7 @@ namespace spancom {
 namespace facade {
 
 class SessionCore;
+struct DataCounters;
 
 // What the status items show about the link (DGN-001, WP-4.5, ADR-0037),
 // read when a status item is read or the subscription timer looks.
@@ -125,6 +126,12 @@ private:
 
     std::uint32_t call_timeout_ms_;
     std::function<StatusSnapshot()> status_source_;  // under mutex_ (WP-4.5)
+    std::shared_ptr<DataCounters> counters_;         // WP-4.5
+
+public:
+    std::shared_ptr<DataCounters> counters() const { return counters_; }
+
+private:
     std::atomic<std::size_t> callback_queue_limit_{64u * 1024u * 1024u};
     mutable std::mutex mutex_;
     std::shared_ptr<link::Mux> mux_;
